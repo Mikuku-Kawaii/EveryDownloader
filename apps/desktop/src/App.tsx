@@ -32,7 +32,13 @@ export function App() {
       await initApiConnection();
       if (disposed) return;
 
-      await loadInitialData();
+      // Sidecar 冷启动可能耗时 1~2 秒，自动短暂重试避免首屏误报离线
+      for (let attempt = 0; attempt < 6; attempt++) {
+        if (disposed) return;
+        await loadInitialData();
+        if (useAppStore.getState().backendOnline) break;
+        await new Promise((r) => window.setTimeout(r, 600));
+      }
       if (disposed) return;
 
       disconnectWs = connectTaskWebSocket(
