@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { connectTaskWebSocket, initApiConnection } from '@/api/client';
 import { AsmrTreeDialog } from '@/components/AsmrTreeDialog';
 import { OmniBar } from '@/components/OmniBar';
@@ -24,6 +24,8 @@ export function App() {
   const showToast = useAppStore((s) => s.showToast);
   const syncSystemTheme = useAppStore((s) => s.syncSystemTheme);
 
+  const [maximized, setMaximized] = useState(false);
+
   useEffect(() => {
     let disconnectWs: (() => void) | undefined;
     let disposed = false;
@@ -32,7 +34,6 @@ export function App() {
       await initApiConnection();
       if (disposed) return;
 
-      // Sidecar 冷启动可能耗时 1~2 秒，自动短暂重试避免首屏误报离线
       for (let attempt = 0; attempt < 6; attempt++) {
         if (disposed) return;
         await loadInitialData();
@@ -93,18 +94,27 @@ export function App() {
   ]);
 
   return (
-    <div className="ed-shell">
-      <TabBar />
+    <div className="ed-shell" data-maximized={maximized ? 'true' : 'false'}>
+      <TabBar maximized={maximized} onMaximizedChange={setMaximized} />
 
       <main className="ed-stage-sheet">
         <div className="ed-scroll">
           <div className="stage-inner">
             <OmniBar />
 
-            {activeStage === 'anime' && <AnimeStage />}
-            {activeStage === 'movie' && <MovieStage />}
-            {activeStage === 'audio' && <AudioStage />}
-            {activeStage === 'streaming' && <StreamingStage />}
+            {/* 四个主舞台保活挂载：切换便签页时完整保留数据、选中态与筛选状态 */}
+            <div hidden={activeStage !== 'anime'}>
+              <AnimeStage />
+            </div>
+            <div hidden={activeStage !== 'movie'}>
+              <MovieStage active={activeStage === 'movie'} />
+            </div>
+            <div hidden={activeStage !== 'audio'}>
+              <AudioStage active={activeStage === 'audio'} />
+            </div>
+            <div hidden={activeStage !== 'streaming'}>
+              <StreamingStage active={activeStage === 'streaming'} />
+            </div>
           </div>
         </div>
 

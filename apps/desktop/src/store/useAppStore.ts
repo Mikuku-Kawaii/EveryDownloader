@@ -69,15 +69,19 @@ interface ToastState {
   visible: boolean;
 }
 
+type SearchableStage = 'anime' | 'movie' | 'audio';
+
 interface AppState {
   backendOnline: boolean;
   wsConnected: boolean;
 
   activeStage: StageKey;
   audioBranch: 'albums' | 'asmr';
-  omniQuery: string;
-  submittedSearchQuery: string;
-  searchNonce: number;
+
+  /** 按便签页独立记忆搜索词，彻底避免跨页串味 */
+  stageInputs: Record<SearchableStage, string>;
+  stageSubmittedQueries: Record<SearchableStage, string>;
+  stageSearchNonces: Record<SearchableStage, number>;
   sniffResult: SniffResponse | null;
   pendingStreamUrl: string | null;
 
@@ -99,6 +103,7 @@ interface AppState {
   engines: EngineStatus[];
 
   settingsDialogOpen: boolean;
+  settingsInitialTab: 'general' | 'engines' | 'integrations';
   asmrDialogWorkId: string | null;
   asmrDialogFallbackTitle: string | null;
   rssAddDialogOpen: boolean;
@@ -109,8 +114,8 @@ interface AppState {
   setWsConnected: (connected: boolean) => void;
   setActiveStage: (stage: StageKey) => void;
   setAudioBranch: (branch: 'albums' | 'asmr') => void;
-  setOmniQuery: (q: string) => void;
-  submitOmniSearch: (q: string) => void;
+  setStageInput: (stage: SearchableStage, q: string) => void;
+  submitStageSearch: (stage: SearchableStage, q: string) => void;
   setSniffResult: (res: SniffResponse | null) => void;
   setPendingStreamUrl: (url: string | null) => void;
 
@@ -133,6 +138,7 @@ interface AppState {
   deleteTask: (id: string) => Promise<void>;
   pauseAllTasks: () => Promise<void>;
   resumeAllTasks: () => Promise<void>;
+  clearCompletedTasks: () => Promise<void>;
 
   loadInitialData: () => Promise<void>;
   refreshRss: () => Promise<void>;
@@ -146,6 +152,7 @@ interface AppState {
   checkEngineUpdates: () => Promise<void>;
   updateEngine: (name: string) => Promise<void>;
 
+  openSettingsDialog: (tab?: 'general' | 'engines' | 'integrations') => void;
   setSettingsDialogOpen: (open: boolean) => void;
   openAsmrDialog: (workId: string, fallbackTitle?: string) => void;
   closeAsmrDialog: () => void;
@@ -164,9 +171,10 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   activeStage: 'anime',
   audioBranch: 'albums',
-  omniQuery: '',
-  submittedSearchQuery: '',
-  searchNonce: 0,
+
+  stageInputs: { anime: '', movie: '', audio: '' },
+  stageSubmittedQueries: { anime: '', movie: '', audio: '' },
+  stageSearchNonces: { anime: 0, movie: 0, audio: 0 },
   sniffResult: null,
   pendingStreamUrl: null,
 
@@ -194,6 +202,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   engines: [],
 
   settingsDialogOpen: false,
+  settingsInitialTab: 'general',
   asmrDialogWorkId: null,
   asmrDialogFallbackTitle: null,
   rssAddDialogOpen: false,
@@ -202,15 +211,21 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   setBackendOnline: (online) => set({ backendOnline: online }),
   setWsConnected: (connected) => set({ wsConnected: connected }),
-  setActiveStage: (stage) => set({ activeStage: stage }),
+  setActiveStage: (stage) => set({ activeStage: stage, sniffResult: null }),
   setAudioBranch: (branch) => set({ audioBranch: branch }),
-  setOmniQuery: (q) => set({ omniQuery: q }),
-  submitOmniSearch: (q) =>
+
+  setStageInput: (stage, q) =>
     set((s) => ({
-      omniQuery: q,
-      submittedSearchQuery: q.trim(),
-      searchNonce: s.searchNonce + 1,
+      stageInputs: { ...s.stageInputs, [stage]: q },
     })),
+
+  submitStageSearch: (stage, q) =>
+    set((s) => ({
+      stageInputs: { ...s.stageInputs, [stage]: q },
+      stageSubmittedQueries: { ...s.stageSubmittedQueries, [stage]: q.trim() },
+      stageSearchNonces: { ...s.stageSearchNonces, [stage]: s.stageSearchNonces[stage] + 1 },
+    })),
+
   setSniffResult: (res) => set({ sniffResult: res }),
   setPendingStreamUrl: (url) => set({ pendingStreamUrl: url }),
 
@@ -351,6 +366,18 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
+  clearCompletedTasks: async () => {
+    try {
+      const res = await api.clearCompletedTasks();
+      set((s) => ({
+        tasks: s.tasks.filter((t) => t.status !== 'completed' && t.status !== 'cancelled'),
+      }));
+      get().showToast(res.removed > 0 ? `已清理 ${res.removed} 条已完成记录` : '没有可清理的已完成任务');
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : '清理已完成任务失败', 'error');
+    }
+  },
+
   loadInitialData: async () => {
     try {
       const [health, settings, tasksRes, rssRes, enginesRes] = await Promise.all([
@@ -386,7 +413,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       const rssRes = await api.listRss();
       set({ rssList: rssRes.items, rssIntervalMinutes: rssRes.interval_minutes });
     } catch {
-      // 忽略静默错误
+      // 静默
     }
   },
 
@@ -478,6 +505,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
+  openSettingsDialog: (tab = 'general') => set({ settingsDialogOpen: true, settingsInitialTab: tab }),
   setSettingsDialogOpen: (open) => set({ settingsDialogOpen: open }),
 
   openAsmrDialog: (workId, fallbackTitle) =>

@@ -167,6 +167,8 @@ export const api = {
 
   resumeAllTasks: () => request<{ affected: number }>('/api/tasks/resume-all', { method: 'POST' }),
 
+  clearCompletedTasks: () => request<{ removed: number }>('/api/tasks/clear-completed', { method: 'POST' }),
+
   listRss: () => request<RssListResponse>('/api/rss/subscriptions'),
 
   createRss: (payload: {
@@ -281,16 +283,37 @@ export function connectTaskWebSocket(
 }
 
 /** Tauri 原生窗口控制封装（浏览器模式下提供静默反馈） */
-export async function windowAction(action: 'minimize' | 'toggleMaximize' | 'hideToTray'): Promise<boolean> {
+export async function windowAction(
+  action: 'minimize' | 'toggleMaximize' | 'hideToTray' | 'startDragging',
+): Promise<boolean> {
   if (!window.__TAURI_INTERNALS__?.invoke) return false;
   const cmdMap = {
     minimize: 'window_minimize',
     toggleMaximize: 'window_toggle_maximize',
     hideToTray: 'window_hide_to_tray',
+    startDragging: 'window_start_dragging',
   } as const;
   try {
-    await window.__TAURI_INTERNALS__.invoke(cmdMap[action]);
-    return true;
+    const res = await window.__TAURI_INTERNALS__.invoke(cmdMap[action]);
+    return typeof res === 'boolean' ? res : true;
+  } catch {
+    return false;
+  }
+}
+
+export async function isWindowMaximized(): Promise<boolean> {
+  if (!window.__TAURI_INTERNALS__?.invoke) return false;
+  try {
+    return Boolean(await window.__TAURI_INTERNALS__.invoke('window_is_maximized'));
+  } catch {
+    return false;
+  }
+}
+
+export async function openPathInExplorer(path: string): Promise<boolean> {
+  if (!window.__TAURI_INTERNALS__?.invoke) return false;
+  try {
+    return Boolean(await window.__TAURI_INTERNALS__.invoke('open_path_in_explorer', { path }));
   } catch {
     return false;
   }

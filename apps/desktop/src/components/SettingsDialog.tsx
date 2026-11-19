@@ -18,6 +18,7 @@ const ACCENT_SWATCHES: Array<{ key: AccentName; title: string; color: string }> 
 export function SettingsDialog() {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const open = useAppStore((s) => s.settingsDialogOpen);
+  const initialTab = useAppStore((s) => s.settingsInitialTab);
   const setOpen = useAppStore((s) => s.setSettingsDialogOpen);
   const settings = useAppStore((s) => s.settings);
   const saveSettings = useAppStore((s) => s.saveSettings);
@@ -44,12 +45,13 @@ export function SettingsDialog() {
     if (!dlg) return;
     if (open) {
       setDraft(settings);
+      setTab(initialTab);
       void refreshEngines();
       if (!dlg.open) dlg.showModal();
     } else if (dlg.open) {
       dlg.close();
     }
-  }, [open, settings, refreshEngines]);
+  }, [open, initialTab, settings, refreshEngines]);
 
   const sysThemeLabel = getSystemTheme() === 'dark' ? '暗色' : '亮色';
 
