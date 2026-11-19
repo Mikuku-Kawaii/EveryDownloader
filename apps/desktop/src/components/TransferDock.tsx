@@ -33,7 +33,7 @@ function statusRightText(task: DownloadTask): string {
     case 'queued':
       return '排队中';
     default:
-      if (task.files_total > 1) {
+      if (task.files_total != null && task.files_total > 1) {
         return `${task.speed_text} · ${task.files_done}/${task.files_total} 文件`;
       }
       return `${task.speed_text} · ${pct}`;
@@ -210,7 +210,7 @@ export function TransferDock() {
                       <BenchoProgressBar progress={task.progress} status={task.status} />
 
                       <div style={{ fontSize: 11.5, color: task.status === 'failed' ? 'var(--ed-status-danger)' : 'var(--ed-text-muted)' }}>
-                        {task.error_message || task.detail_text || `归档路径：${task.save_path}`}
+                        {task.error_message || task.detail_text || (task.save_path ? `归档路径：${task.save_path}` : '正在准备下载目录')}
                       </div>
                     </div>
                   );
