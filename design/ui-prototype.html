@@ -1,0 +1,2261 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light" data-accent="mono">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="light dark" />
+  <title>EveryDownloader — 便签页式原创布局 × Crisp Layered Craft</title>
+  <style>
+    /* =========================================================================
+       复用 MirLOCI Crisp Layered Craft 色彩阶梯与组件规范（去套娃、清透直给）
+       ========================================================================= */
+    :root {
+      color-scheme: light;
+
+      /* L0–L4 五级物理表面明度阶梯 */
+      --ed-bg-shell: #e8e8ee;
+      --ed-bg-canvas: #f5f5f8;
+      --ed-bg-tray: #e5e5ec;
+      --ed-bg-surface: #ffffff;
+      --ed-bg-elevated: #ffffff;
+      --ed-bg-subtle: #f1f1f5;
+
+      /* 输入控件高隔离层 */
+      --ed-bg-input: #ffffff;
+      --ed-bg-input-well: #f7f7fa;
+      --ed-border-input: #c6c6d2;
+      --ed-border-input-hover: #9898aa;
+      --ed-shadow-input: inset 0 1px 2px rgb(15 15 23 / 0.05), 0 1px 0 rgb(255 255 255 / 0.85);
+      --ed-shadow-search: 0 4px 16px -4px rgb(15 15 23 / 0.07), 0 1px 2px rgb(15 15 23 / 0.05);
+
+      /* 文字层级 */
+      --ed-text-primary: #16161a;
+      --ed-text-secondary: #4e4e58;
+      --ed-text-muted: #7c7c88;
+      --ed-text-disabled: #a1a1ad;
+
+      /* 结构与组件边界 */
+      --ed-border-subtle: rgb(24 24 30 / 0.08);
+      --ed-border-shell: rgb(24 24 30 / 0.11);
+      --ed-border-card: rgb(24 24 30 / 0.095);
+      --ed-border-button: #d2d2dc;
+      --ed-border-strong: rgb(24 24 30 / 0.18);
+      --ed-border-overlay: rgb(24 24 30 / 0.14);
+      --ed-border-focus: #3b6fd4;
+
+      /* 默认 Mono 强调色与交互态 */
+      --ed-accent-solid: #18181b;
+      --ed-accent-gradient: linear-gradient(180deg, #2b2b30 0%, #16161a 100%);
+      --ed-accent-fg: #ffffff;
+      --ed-bg-hover: rgb(24 24 30 / 0.055);
+      --ed-bg-selected: #ffffff;
+      --ed-border-selected: #3b6fd4;
+      --ed-selection-soft: #edf3ff;
+      --ed-selection-ring: rgb(59 111 212 / 0.14);
+      --ed-focus-ring: color-mix(in srgb, var(--ed-border-focus) 22%, transparent);
+
+      /* 克制语义状态色 */
+      --ed-status-success: #1b6b43;
+      --ed-status-success-bg: #e6f4ec;
+      --ed-status-warning: #8a4b00;
+      --ed-status-warn-bg: #f9f0e1;
+      --ed-status-info: #245b91;
+      --ed-status-info-bg: #e9f2fb;
+
+      /* 投影阶梯 */
+      --ed-shadow-pill: 0 1px 2.5px rgb(15 15 23 / 0.08), 0 0 0 0.5px rgb(15 15 23 / 0.06);
+      --ed-shadow-button: 0 1px 2px rgb(15 15 23 / 0.06), inset 0 1px 0 rgb(255 255 255 / 0.85);
+      --ed-shadow-button-active: 0 0 1px rgb(15 15 23 / 0.08), inset 0 1px 2px rgb(15 15 23 / 0.09);
+      --ed-shadow-card: 0 1px 2px rgb(15 15 23 / 0.045), 0 6px 16px -6px rgb(15 15 23 / 0.04);
+      --ed-shadow-stack:
+        0 -3px 0 -1px var(--ed-bg-surface),
+        0 -3px 0 0 var(--ed-border-strong),
+        0 -6px 0 -2px color-mix(in srgb, var(--ed-bg-surface) 88%, var(--ed-bg-shell)),
+        0 -6px 0 -1px var(--ed-border-card),
+        var(--ed-shadow-card);
+      --ed-shadow-overlay: 0 18px 44px -8px rgb(15 15 23 / 0.18), 0 3px 10px -2px rgb(15 15 23 / 0.07);
+      --ed-shadow-dock: 0 16px 40px -6px rgb(15 15 23 / 0.22), 0 2px 8px rgb(15 15 23 / 0.08), 0 0 0 1px var(--ed-border-overlay);
+      --ed-overlay-backdrop: rgb(12 12 16 / 0.36);
+
+      /* 尺度与缓动 */
+      --ed-control-height: 32px;
+      --ed-radius-control: 7px;
+      --ed-radius-md: 10px;
+      --ed-radius-lg: 12px;
+      --ed-scrollbar-thumb: #84848d;
+      --ed-font-ui: 'Segoe UI', 'Microsoft YaHei UI', system-ui, -apple-system, sans-serif;
+      --ed-font-mono: 'Cascadia Code', 'JetBrains Mono', Consolas, monospace;
+      --ed-duration-fast: 130ms;
+      --ed-ease-std: cubic-bezier(0.2, 0, 0, 1);
+      --ed-dock-ease: cubic-bezier(0.22, 1, 0.36, 1);
+
+      font-family: var(--ed-font-ui);
+      font-size: 14px;
+      line-height: 1.57;
+      text-autospace: normal;
+      text-spacing-trim: trim-start;
+      color: var(--ed-text-primary);
+      background: var(--ed-bg-shell);
+    }
+
+    :root[data-theme='dark'] {
+      color-scheme: dark;
+      --ed-bg-shell: #0a0a0d;
+      --ed-bg-canvas: #131318;
+      --ed-bg-tray: #0e0e12;
+      --ed-bg-surface: #1b1b22;
+      --ed-bg-elevated: #22222b;
+      --ed-bg-subtle: #16161c;
+
+      --ed-bg-input: #111116;
+      --ed-bg-input-well: #121218;
+      --ed-border-input: rgb(255 255 255 / 0.17);
+      --ed-border-input-hover: rgb(255 255 255 / 0.28);
+      --ed-shadow-input: inset 0 1px 2px rgb(0 0 0 / 0.5), 0 1px 0 rgb(255 255 255 / 0.04);
+      --ed-shadow-search: 0 8px 24px -6px rgb(0 0 0 / 0.55), inset 0 1px 0 rgb(255 255 255 / 0.06);
+
+      --ed-text-primary: #f4f4f6;
+      --ed-text-secondary: #a6a6b2;
+      --ed-text-muted: #787885;
+      --ed-text-disabled: #52525e;
+
+      --ed-border-subtle: rgb(255 255 255 / 0.08);
+      --ed-border-shell: rgb(255 255 255 / 0.10);
+      --ed-border-card: rgb(255 255 255 / 0.095);
+      --ed-border-button: rgb(255 255 255 / 0.15);
+      --ed-border-strong: rgb(255 255 255 / 0.20);
+      --ed-border-overlay: rgb(255 255 255 / 0.15);
+      --ed-border-focus: #7aa7eb;
+
+      --ed-accent-solid: #f4f4f5;
+      --ed-accent-gradient: linear-gradient(180deg, #fafafa 0%, #e4e4e7 100%);
+      --ed-accent-fg: #141417;
+      --ed-bg-hover: rgb(255 255 255 / 0.065);
+      --ed-bg-selected: #24242d;
+      --ed-border-selected: #7aa7eb;
+      --ed-selection-soft: #1b283d;
+      --ed-selection-ring: rgb(122 167 235 / 0.18);
+      --ed-focus-ring: color-mix(in srgb, var(--ed-border-focus) 26%, transparent);
+
+      --ed-status-success: #86d4a8;
+      --ed-status-success-bg: #192e23;
+      --ed-status-warning: #e7bc72;
+      --ed-status-warn-bg: #332a1b;
+      --ed-status-info: #99c7f5;
+      --ed-status-info-bg: #182738;
+
+      --ed-shadow-pill: 0 1px 3px rgb(0 0 0 / 0.48), inset 0 1px 0 rgb(255 255 255 / 0.09);
+      --ed-shadow-button: 0 1px 2px rgb(0 0 0 / 0.36), inset 0 1px 0 rgb(255 255 255 / 0.08);
+      --ed-shadow-button-active: 0 0 1px rgb(0 0 0 / 0.45), inset 0 1px 2px rgb(0 0 0 / 0.42);
+      --ed-shadow-card: 0 2px 8px rgb(0 0 0 / 0.32), inset 0 1px 0 rgb(255 255 255 / 0.05);
+      --ed-shadow-stack:
+        0 -3px 0 -1px var(--ed-bg-surface),
+        0 -3px 0 0 var(--ed-border-strong),
+        0 -6px 0 -2px color-mix(in srgb, var(--ed-bg-surface) 84%, #000),
+        0 -6px 0 -1px var(--ed-border-card),
+        var(--ed-shadow-card);
+      --ed-shadow-overlay: 0 20px 50px rgb(0 0 0 / 0.6), inset 0 1px 0 rgb(255 255 255 / 0.08);
+      --ed-shadow-dock: 0 20px 52px rgb(0 0 0 / 0.65), inset 0 1px 0 rgb(255 255 255 / 0.08), 0 0 0 1px var(--ed-border-overlay);
+      --ed-overlay-backdrop: rgb(0 0 0 / 0.56);
+      --ed-scrollbar-thumb: #6c6c76;
+    }
+
+    :root[data-accent='cobalt']  { --ed-accent-solid: #2158c5; --ed-accent-fg: #fff; --ed-border-focus: #3b76e6; --ed-border-selected: #3b76e6; }
+    :root[data-accent='emerald'] { --ed-accent-solid: #146c4b; --ed-accent-fg: #fff; --ed-border-focus: #2a936a; --ed-border-selected: #2a936a; }
+    :root[data-accent='amber']   { --ed-accent-solid: #d99b26; --ed-accent-fg: #1d1400; --ed-border-focus: #b87a0e; --ed-border-selected: #b87a0e; }
+    :root[data-accent='violet']  { --ed-accent-solid: #6d3ca6; --ed-accent-fg: #fff; --ed-border-focus: #8e56cf; --ed-border-selected: #8e56cf; }
+    :root[data-accent='crimson'] { --ed-accent-solid: #a62b49; --ed-accent-fg: #fff; --ed-border-focus: #c84666; --ed-border-selected: #c84666; }
+    :root[data-accent='slate']   { --ed-accent-solid: #465a70; --ed-accent-fg: #fff; --ed-border-focus: #5c7896; --ed-border-selected: #5c7896; }
+    :root[data-accent]:not([data-accent='mono']) {
+      --ed-accent-gradient: linear-gradient(180deg, color-mix(in srgb, var(--ed-accent-solid) 90%, #fff), var(--ed-accent-solid));
+    }
+
+    /* 无箭头 4px 细滚动条 */
+    ::-webkit-scrollbar { width: 8px; height: 8px; }
+    ::-webkit-scrollbar-button { display: none; width: 0; height: 0; }
+    ::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
+    ::-webkit-scrollbar-thumb {
+      border-radius: 999px;
+      border: 2px solid transparent;
+      background-clip: content-box;
+      background-color: color-mix(in srgb, var(--ed-scrollbar-thumb) 65%, transparent);
+    }
+    ::-webkit-scrollbar-thumb:hover { border-width: 1.5px; background-color: var(--ed-scrollbar-thumb); }
+    @supports not selector(::-webkit-scrollbar) {
+      :root { scrollbar-width: thin; scrollbar-color: var(--ed-scrollbar-thumb) transparent; }
+    }
+
+    *, *::before, *::after { box-sizing: border-box; }
+    html, body { height: 100%; margin: 0; overflow: hidden; }
+    button, input, select, textarea { font: inherit; color: inherit; }
+    button { cursor: pointer; }
+    h1, h2, h3, p { margin: 0; }
+    h1, h2, h3 { text-wrap: balance; }
+    .mono, td, kbd, time, output { font-variant-numeric: tabular-nums; }
+    .mono { font-family: var(--ed-font-mono); }
+    :focus-visible { outline: 2px solid var(--ed-border-focus); outline-offset: -1px; }
+
+    /* =========================================================================
+       基础控件规范：高隔离输入、微立体按钮、圆点徽标、分段进度条
+       ========================================================================= */
+    :where(input:not([type='checkbox'], [type='radio'], [type='range']), select, textarea) {
+      min-inline-size: 0;
+      max-inline-size: 100%;
+      min-block-size: var(--ed-control-height);
+      background: var(--ed-bg-input);
+      border: 1px solid var(--ed-border-input);
+      border-radius: var(--ed-radius-control);
+      box-shadow: var(--ed-shadow-input);
+      padding: 0.35rem 0.68rem;
+      transition: background-color var(--ed-duration-fast) var(--ed-ease-std),
+                  border-color var(--ed-duration-fast) var(--ed-ease-std),
+                  box-shadow var(--ed-duration-fast) var(--ed-ease-std);
+    }
+    :is(.ml-dialog, .dropdown-popover, .ed-card)
+      :where(input:not([type='checkbox'], [type='radio'], [type='range']), select, textarea) {
+      background: var(--ed-bg-input-well);
+    }
+    :where(input:not([type='checkbox'], [type='radio'], [type='range']), select, textarea):hover:not(:disabled) {
+      border-color: var(--ed-border-input-hover);
+    }
+    :where(input:not([type='checkbox'], [type='radio'], [type='range']), select, textarea):is(:focus, :focus-visible) {
+      background: var(--ed-bg-surface);
+      border-color: var(--ed-border-focus);
+      outline: none;
+      box-shadow: 0 0 0 3px var(--ed-focus-ring), var(--ed-shadow-input);
+    }
+    input[type='checkbox'], input[type='radio'] {
+      min-block-size: auto;
+      accent-color: var(--ed-accent-solid);
+      cursor: pointer;
+    }
+
+    .ml-button {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      min-block-size: var(--ed-control-height);
+      border: 1px solid var(--ed-border-button);
+      border-radius: var(--ed-radius-control);
+      box-shadow: var(--ed-shadow-button);
+      padding: 0.28rem 0.78rem;
+      font-size: 13px;
+      font-weight: 500;
+      white-space: nowrap;
+      flex-shrink: 0;
+      background: linear-gradient(
+        180deg,
+        var(--ed-bg-elevated) 0%,
+        color-mix(in srgb, var(--ed-bg-surface) 97%, var(--ed-text-primary)) 100%
+      );
+      color: var(--ed-text-primary);
+      transition: translate 110ms var(--ed-dock-ease),
+                  background var(--ed-duration-fast) var(--ed-ease-std),
+                  border-color var(--ed-duration-fast) var(--ed-ease-std);
+    }
+    .ml-button:hover:not(:disabled) { background: var(--ed-bg-subtle); border-color: var(--ed-border-input-hover); }
+    .ml-button:active:not(:disabled) { translate: 0 0.5px; box-shadow: var(--ed-shadow-button-active); }
+    .ml-button.primary {
+      background: var(--ed-accent-gradient);
+      color: var(--ed-accent-fg);
+      border-color: color-mix(in srgb, var(--ed-accent-solid) 85%, #000);
+      box-shadow: 0 1px 2px rgb(0 0 0 / 0.2), inset 0 1px 0 rgb(255 255 255 / 0.18);
+    }
+    .ml-button.primary:hover:not(:disabled) { filter: brightness(1.06); }
+    .ml-button.primary:active:not(:disabled) { translate: 0 0.5px; filter: brightness(0.96); }
+    .ml-button.sm { min-block-size: 27px; block-size: 27px; padding: 0 10px; font-size: 12px; }
+    .ml-button.ghost { background: transparent; border-color: transparent; box-shadow: none; color: var(--ed-text-secondary); }
+    .ml-button.ghost:hover { background: var(--ed-bg-hover); color: var(--ed-text-primary); }
+    .ml-button svg { width: 15px; height: 15px; flex-shrink: 0; }
+    .filter-count {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 16px;
+      height: 16px;
+      padding: 0 5px;
+      border-radius: 999px;
+      background: var(--ed-accent-solid);
+      color: var(--ed-accent-fg);
+      font-size: 10.5px;
+      font-weight: 600;
+      line-height: 1;
+      font-variant-numeric: tabular-nums;
+    }
+    .ml-button.has-filter {
+      border-color: var(--ed-border-selected);
+      background: var(--ed-bg-surface);
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11.5px;
+      font-weight: 500;
+      line-height: 1.4;
+      white-space: nowrap;
+      font-variant-numeric: tabular-nums;
+      background: var(--ed-bg-subtle);
+      border: 1px solid var(--ed-border-subtle);
+      color: var(--ed-text-secondary);
+    }
+    .badge.dot::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+    .badge.success { background: var(--ed-status-success-bg); color: var(--ed-status-success); border-color: color-mix(in srgb, var(--ed-status-success) 22%, transparent); }
+    .badge.warn    { background: var(--ed-status-warn-bg); color: var(--ed-status-warning); border-color: color-mix(in srgb, var(--ed-status-warning) 22%, transparent); }
+    .badge.info    { background: var(--ed-status-info-bg); color: var(--ed-status-info); border-color: color-mix(in srgb, var(--ed-status-info) 22%, transparent); }
+
+    .ed-card {
+      background: var(--ed-bg-surface);
+      border: 1px solid var(--ed-border-card);
+      border-radius: var(--ed-radius-lg);
+      box-shadow: var(--ed-shadow-card);
+      transition: border-color var(--ed-duration-fast) var(--ed-ease-std), box-shadow var(--ed-duration-fast) var(--ed-ease-std);
+    }
+    .ed-card.selectable { cursor: pointer; }
+    .ed-card.selectable:hover { border-color: var(--ed-border-strong); }
+    .ed-card.selected {
+      border-color: var(--ed-border-selected);
+      box-shadow: 0 0 0 3px var(--ed-selection-ring), var(--ed-shadow-card);
+    }
+    .ed-card.stack { box-shadow: var(--ed-shadow-stack); margin-top: 6px; }
+
+    /* 干净的单层列表分隔行（拒绝白套灰套白） */
+    .flat-list { display: flex; flex-direction: column; }
+    .flat-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      padding: 11px 0;
+      border-bottom: 1px solid var(--ed-border-subtle);
+    }
+    .flat-row:first-child { padding-top: 2px; }
+    .flat-row:last-child { border-bottom: 0; padding-bottom: 2px; }
+    .flat-row-info strong { display: block; font-size: 13px; font-weight: 500; }
+    .flat-row-info small { display: block; font-size: 12px; color: var(--ed-text-muted); margin-top: 1px; }
+
+    .calm-actions { opacity: 0; pointer-events: none; transition: opacity 150ms ease; }
+    :is(.ed-card, tr):is(:hover, :focus-within, .selected) .calm-actions { opacity: 1; pointer-events: auto; }
+    @media (hover: none) { .calm-actions { opacity: 1; pointer-events: auto; } }
+
+    .bencho-segments { display: flex; gap: 3px; height: 7px; width: 100%; }
+    .bencho-seg { flex: 1; border-radius: 999px; background: var(--ed-bg-tray); }
+    .bencho-seg.filled { background: var(--ed-accent-solid); }
+    .bencho-seg.partial { background: linear-gradient(90deg, var(--ed-accent-solid) 55%, var(--ed-bg-tray) 55%); }
+
+    /* =========================================================================
+       核心架构：顶部「物理便签页标签栏」无缝贯通下方主舞台
+       ========================================================================= */
+    .ed-shell {
+      display: flex;
+      flex-direction: column;
+      height: 100dvh;
+      width: 100vw;
+      background: var(--ed-bg-shell);
+      position: relative;
+      overflow: hidden;
+    }
+
+    /* 1. 顶部便签页栏 (44px, L0 底座，标签底部紧贴主画布) */
+    .ed-tabbar {
+      flex: 0 0 44px;
+      height: 44px;
+      display: flex;
+      align-items: flex-end;
+      justify-content: space-between;
+      padding: 0 0 0 14px;
+      background: var(--ed-bg-shell);
+      user-select: none;
+      position: relative;
+      z-index: 5;
+    }
+
+    .tabbar-left {
+      display: flex;
+      align-items: flex-end;
+      gap: 16px;
+      height: 100%;
+      min-width: 0;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      height: 44px;
+      padding-right: 4px;
+      flex-shrink: 0;
+    }
+    .brand-mark {
+      width: 24px;
+      height: 24px;
+      border-radius: 7px;
+      background: var(--ed-accent-gradient);
+      color: var(--ed-accent-fg);
+      display: grid;
+      place-items: center;
+      box-shadow: var(--ed-shadow-pill);
+    }
+    .brand-mark svg { width: 13px; height: 13px; }
+    .brand-title { font-weight: 700; font-size: 13.5px; letter-spacing: -0.02em; }
+
+    /* 便签页式主频道标签组（与下方 L1 画布物理贯通 + 双向平滑外翻底角） */
+    .folder-tabs {
+      display: flex;
+      align-items: flex-end;
+      gap: 2px;
+      height: 36px;
+    }
+    .folder-tab {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      height: 35px;
+      padding: 0 18px;
+      border: 1px solid transparent;
+      border-bottom: 0;
+      border-radius: 10px 10px 0 0;
+      background: transparent;
+      color: var(--ed-text-secondary);
+      font-size: 13px;
+      font-weight: 500;
+      white-space: nowrap;
+      transition: background-color 140ms ease, color 140ms ease;
+    }
+    .folder-tab svg { width: 15px; height: 15px; opacity: 0.78; }
+    .folder-tab:hover:not([aria-selected='true']) {
+      background: color-mix(in srgb, var(--ed-bg-canvas) 48%, transparent);
+      color: var(--ed-text-primary);
+    }
+
+    /* 未激活标签之间的精致短竖分隔线 */
+    .folder-tab + .folder-tab::before {
+      content: '';
+      position: absolute;
+      left: -1.5px;
+      top: 9px;
+      bottom: 9px;
+      width: 1px;
+      background: var(--ed-border-strong);
+      opacity: 0.45;
+      pointer-events: none;
+    }
+    .folder-tab[aria-selected='true']::before,
+    .folder-tab[aria-selected='true'] + .folder-tab::before,
+    .folder-tab:hover::before,
+    .folder-tab:hover + .folder-tab::before {
+      opacity: 0;
+    }
+
+    /* 激活态便签页：底色与主画布完全一致，向下覆盖 1px 顶边线无缝衔接！ */
+    .folder-tab[aria-selected='true'] {
+      height: 36px;
+      margin-bottom: -1px;
+      padding-bottom: 1px;
+      background: var(--ed-bg-canvas);
+      color: var(--ed-text-primary);
+      font-weight: 600;
+      border-color: var(--ed-border-shell);
+      z-index: 3;
+      box-shadow: 0 -1px 4px rgb(15 15 23 / 0.04);
+    }
+    .folder-tab[aria-selected='true'] svg { opacity: 1; }
+
+    /* 激活便签页左右两侧经典物理外翻小圆角（Chrome / Arc 便签页质感） */
+    .tab-curve-l, .tab-curve-r {
+      position: absolute;
+      bottom: 0;
+      width: 10px;
+      height: 10px;
+      pointer-events: none;
+      opacity: 0;
+    }
+    .folder-tab[aria-selected='true'] .tab-curve-l,
+    .folder-tab[aria-selected='true'] .tab-curve-r {
+      opacity: 1;
+    }
+    .tab-curve-l { left: -10px; }
+    .tab-curve-r { right: -10px; }
+
+    .tabbar-right {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      height: 44px;
+    }
+    .icon-btn-30 {
+      display: inline-grid;
+      place-items: center;
+      width: 30px;
+      height: 30px;
+      border: 0;
+      border-radius: 7px;
+      background: transparent;
+      color: var(--ed-text-secondary);
+      transition: background-color 120ms ease, color 120ms ease;
+    }
+    .icon-btn-30:hover { background: var(--ed-bg-hover); color: var(--ed-text-primary); }
+    .icon-btn-30 svg { width: 15.5px; height: 15.5px; }
+
+    .win-controls { display: flex; margin-left: 4px; height: 44px; }
+    .win-controls button {
+      width: 42px;
+      height: 44px;
+      border: 0;
+      background: transparent;
+      color: var(--ed-text-secondary);
+      display: grid;
+      place-items: center;
+    }
+    .win-controls button:hover { background: var(--ed-bg-hover); color: var(--ed-text-primary); }
+    .win-controls .win-close:hover { background: #c42b1c; color: #fff; }
+    .win-controls svg { width: 12px; height: 12px; }
+
+    /* 2. 主画布舞台（顶边与激活便签页无缝贯通！） */
+    .ed-stage-sheet {
+      flex: 1;
+      min-block-size: 0;
+      background: var(--ed-bg-canvas);
+      border-top: 1px solid var(--ed-border-shell);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      position: relative;
+      z-index: 2;
+    }
+
+    .ed-scroll {
+      flex: 1;
+      min-block-size: 0;
+      overflow-y: auto;
+      padding: 20px 28px 104px;
+    }
+    .stage-inner {
+      max-width: 1240px;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+    }
+
+    /* =========================================================================
+       单层简洁万能搜索条（去掉多余的灰底套娃！）
+       ========================================================================= */
+    .omni-wrap { display: flex; flex-direction: column; gap: 8px; }
+    .omni-wrap[hidden] { display: none; }
+    .omni-card {
+      background: var(--ed-bg-surface);
+      border: 1px solid var(--ed-border-input);
+      border-radius: 12px;
+      box-shadow: var(--ed-shadow-search);
+      padding: 6px 8px 6px 14px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      transition: border-color 140ms ease, box-shadow 140ms ease;
+    }
+    .omni-card:focus-within {
+      border-color: var(--ed-border-focus);
+      box-shadow: 0 0 0 3px var(--ed-focus-ring), var(--ed-shadow-search);
+    }
+    .omni-card svg { width: 16px; height: 16px; color: var(--ed-text-muted); flex-shrink: 0; }
+    .omni-card input {
+      flex: 1;
+      min-block-size: 32px;
+      border: 0;
+      background: transparent;
+      box-shadow: none;
+      padding: 0;
+      font-size: 13.5px;
+      color: var(--ed-text-primary);
+    }
+    .omni-card input:is(:hover, :focus, :focus-visible) { border: 0; background: transparent; box-shadow: none; outline: none; }
+    .omni-kbd {
+      font: 500 10.5px/1.5 var(--ed-font-ui);
+      color: var(--ed-text-muted);
+      background: var(--ed-bg-subtle);
+      border: 1px solid var(--ed-border-subtle);
+      border-radius: 5px;
+      padding: 1px 6px;
+      flex-shrink: 0;
+    }
+
+    /* 原地快速嗅探条 */
+    .sniff-ribbon {
+      background: var(--ed-bg-surface);
+      border-radius: 11px;
+      border: 1px solid var(--ed-border-selected);
+      box-shadow: 0 0 0 2.5px var(--ed-selection-ring);
+      padding: 10px 14px;
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .sniff-ribbon.visible { display: flex; }
+
+    .omni-hints {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 0 4px;
+      font-size: 12px;
+      color: var(--ed-text-muted);
+      flex-wrap: wrap;
+    }
+    .hint-chips { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+    .hint-chip {
+      border: 0;
+      background: transparent;
+      color: var(--ed-text-secondary);
+      font-size: 12px;
+      padding: 2px 8px;
+      border-radius: 6px;
+    }
+    .hint-chip:hover { background: var(--ed-bg-hover); color: var(--ed-text-primary); }
+
+    /* =========================================================================
+       四大舞台样式
+       ========================================================================= */
+    .stage-view { display: none; flex-direction: column; gap: 16px; }
+    .stage-view.active { display: flex; }
+
+    .section-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    .pill-btn {
+      height: 28px;
+      padding: 0 11px;
+      border-radius: 999px;
+      border: 1px solid var(--ed-border-subtle);
+      background: var(--ed-bg-surface);
+      color: var(--ed-text-secondary);
+      font-size: 12px;
+      font-weight: 500;
+      transition: border-color 120ms ease, color 120ms ease, background-color 120ms ease;
+    }
+    .pill-btn:hover { border-color: var(--ed-border-strong); color: var(--ed-text-primary); }
+    .pill-btn[aria-pressed='true'] {
+      background: var(--ed-accent-solid);
+      color: var(--ed-accent-fg);
+      border-color: transparent;
+    }
+
+    .inline-switch {
+      display: inline-flex;
+      gap: 4px;
+      align-items: center;
+    }
+
+    /* 动画舞台：支持右侧 RSS 卡片丝滑折叠！ */
+    .anime-layout {
+      display: flex;
+      gap: 16px;
+      align-items: flex-start;
+    }
+    .anime-table-col {
+      flex: 1;
+      min-width: 0;
+    }
+    .rss-panel-wrap {
+      flex: 0 0 296px;
+      width: 296px;
+      overflow: hidden;
+      transition: flex-basis 240ms var(--ed-dock-ease), width 240ms var(--ed-dock-ease), opacity 180ms ease;
+    }
+    .rss-panel-wrap.collapsed {
+      flex-basis: 0;
+      width: 0;
+      opacity: 0;
+      margin-left: -16px;
+      pointer-events: none;
+    }
+    .rss-card-inner {
+      width: 296px;
+      padding: 14px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    /* BoardUI 无框极简表格 */
+    .compact-table { width: 100%; border-collapse: collapse; }
+    .compact-table th {
+      text-align: left;
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--ed-text-muted);
+      padding: 10px 14px;
+      border-bottom: 1px solid var(--ed-border-subtle);
+    }
+    .compact-table td {
+      padding: 11px 14px;
+      border-bottom: 1px solid var(--ed-border-subtle);
+      vertical-align: middle;
+    }
+    .compact-table tr:last-child td { border-bottom: 0; }
+    .compact-table tbody tr { cursor: pointer; transition: background-color 110ms ease; }
+    .compact-table tbody tr:hover { background: var(--ed-bg-hover); }
+    .compact-table tbody tr.selected { background: var(--ed-selection-soft); }
+    .row-title { font-size: 13.5px; font-weight: 500; line-height: 1.4; }
+    .row-meta { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 4px; }
+
+    /* 电影·字幕黄金双栏 */
+    .movie-pair-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1.55fr) minmax(300px, 1fr);
+      gap: 16px;
+      align-items: start;
+    }
+    .sub-pair-panel { position: sticky; top: 0; padding: 15px 16px; display: grid; gap: 12px; }
+    .sub-card {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      padding: 10px 12px;
+      border-radius: 10px;
+      background: var(--ed-bg-input-well);
+      border: 1px solid var(--ed-border-subtle);
+      cursor: pointer;
+    }
+    .sub-card:hover { border-color: var(--ed-border-strong); background: var(--ed-bg-surface); }
+    .sub-card:has(input:checked) {
+      background: var(--ed-bg-surface);
+      border-color: var(--ed-border-selected);
+      box-shadow: 0 0 0 2.5px var(--ed-selection-ring);
+    }
+
+    /* 专辑 / 音频 & ASMR 网格 */
+    .album-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(228px, 1fr)); gap: 16px; }
+    .asmr-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(276px, 1fr)); gap: 16px; }
+    .art-cover {
+      height: 164px;
+      border-radius: 11px 11px 0 0;
+      border-bottom: 1px solid var(--ed-border-subtle);
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+    }
+    .art-cover.wide { height: 144px; }
+    .art-stone { background: linear-gradient(155deg, #e7e5e4, #d6d3d1); color: #292524; }
+    .art-slate { background: linear-gradient(155deg, #e2e8f0, #cbd5e1); color: #0f172a; }
+    .art-sage  { background: linear-gradient(155deg, #e3ebe6, #c9d8cf); color: #143326; }
+    .art-sand  { background: linear-gradient(155deg, #efe8dc, #dfd2be); color: #3d2c14; }
+    .art-plum  { background: linear-gradient(155deg, #ebe5f0, #d6cae0); color: #2e1d3d; }
+    :root[data-theme='dark'] .art-stone { background: linear-gradient(155deg, #27272a, #1c1c20); color: #e4e4e7; }
+    :root[data-theme='dark'] .art-slate { background: linear-gradient(155deg, #1e2430, #151922); color: #e2e8f0; }
+    :root[data-theme='dark'] .art-sage  { background: linear-gradient(155deg, #1b2822, #141d19); color: #d1fae5; }
+    :root[data-theme='dark'] .art-sand  { background: linear-gradient(155deg, #2b241b, #1d1812); color: #f5e6cc; }
+    :root[data-theme='dark'] .art-plum  { background: linear-gradient(155deg, #261f2e, #191420); color: #e9d5ff; }
+    .cover-pill {
+      font-family: var(--ed-font-mono);
+      font-size: 11px;
+      font-weight: 600;
+      padding: 2px 7px;
+      border-radius: 6px;
+      background: rgb(255 255 255 / 0.78);
+      color: #16161a;
+    }
+    :root[data-theme='dark'] .cover-pill { background: rgb(16 16 21 / 0.78); color: #f4f4f6; }
+    .cover-word { font-size: 22px; font-weight: 700; letter-spacing: -0.04em; opacity: 0.24; align-self: flex-end; line-height: 1; }
+    .card-content { padding: 12px 14px; display: flex; flex-direction: column; gap: 6px; flex: 1; }
+    .card-foot { margin-top: auto; padding-top: 8px; display: flex; justify-content: space-between; align-items: center; font-size: 12px; color: var(--ed-text-muted); }
+
+    /* =========================================================================
+       全新重做：流媒体解析工作台（去套娃、左预览分P卡 + 右规格矩阵控制卡）
+       ========================================================================= */
+    .stream-url-bar {
+      background: var(--ed-bg-surface);
+      border: 1px solid var(--ed-border-input);
+      border-radius: 12px;
+      box-shadow: var(--ed-shadow-search);
+      padding: 8px 10px 8px 14px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .stream-url-bar:focus-within {
+      border-color: var(--ed-border-focus);
+      box-shadow: 0 0 0 3px var(--ed-focus-ring), var(--ed-shadow-search);
+    }
+    .stream-url-bar input {
+      flex: 1;
+      border: 0;
+      background: transparent;
+      box-shadow: none;
+      padding: 0;
+      font-family: var(--ed-font-mono);
+      font-size: 13px;
+    }
+    .stream-url-bar input:is(:hover, :focus, :focus-visible) { border: 0; background: transparent; box-shadow: none; outline: none; }
+
+    .stream-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1.15fr) minmax(340px, 1fr);
+      gap: 16px;
+      align-items: start;
+    }
+
+    .video-preview-hero {
+      aspect-ratio: 16 / 9;
+      border-radius: 11px 11px 0 0;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      border-bottom: 1px solid var(--ed-border-subtle);
+      position: relative;
+    }
+    .play-emblem {
+      align-self: center;
+      width: 48px;
+      height: 48px;
+      border-radius: 999px;
+      background: rgb(255 255 255 / 0.85);
+      color: #16161a;
+      display: grid;
+      place-items: center;
+      box-shadow: 0 6px 20px rgb(0 0 0 / 0.14);
+    }
+    :root[data-theme='dark'] .play-emblem { background: rgb(24 24 30 / 0.85); color: #f4f4f6; }
+
+    /* 分 P / 播放列表剧集勾选列表 */
+    .episode-list {
+      display: flex;
+      flex-direction: column;
+      margin-top: 4px;
+    }
+    .episode-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 9px 0;
+      border-bottom: 1px solid var(--ed-border-subtle);
+      font-size: 12.5px;
+      cursor: pointer;
+    }
+    .episode-row:last-child { border-bottom: 0; padding-bottom: 0; }
+    .episode-row label { display: flex; align-items: center; gap: 9px; min-width: 0; cursor: pointer; flex: 1; }
+    .episode-row .ep-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+    /* 可视化画质规格矩阵（取代窄小下拉框！） */
+    .quality-matrix {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+    }
+    .quality-tile {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      padding: 10px 12px;
+      border-radius: 10px;
+      border: 1px solid var(--ed-border-card);
+      background: var(--ed-bg-input-well);
+      text-align: left;
+      transition: border-color 120ms ease, background-color 120ms ease, box-shadow 120ms ease;
+    }
+    .quality-tile:hover { border-color: var(--ed-border-strong); background: var(--ed-bg-surface); }
+    .quality-tile[aria-pressed='true'] {
+      background: var(--ed-bg-surface);
+      border-color: var(--ed-border-selected);
+      box-shadow: 0 0 0 2.5px var(--ed-selection-ring);
+    }
+    .quality-tile strong { font-size: 13px; font-weight: 600; display: flex; justify-content: space-between; align-items: center; }
+    .quality-tile small { font-size: 11.5px; color: var(--ed-text-muted); }
+
+    /* =========================================================================
+       底部悬浮传输坞 + 上拉队列抽屉
+       ========================================================================= */
+    .transfer-dock-wrap {
+      position: absolute;
+      inset: auto 20px 16px 20px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      pointer-events: none;
+      z-index: 20;
+    }
+    .transfer-dock {
+      pointer-events: auto;
+      width: min(820px, 100%);
+      border-radius: 16px;
+      background: color-mix(in srgb, var(--ed-bg-elevated) 92%, transparent);
+      backdrop-filter: blur(18px);
+      box-shadow: var(--ed-shadow-dock);
+      overflow: hidden;
+    }
+    .dock-bar {
+      height: 52px;
+      padding: 0 12px 0 16px;
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      cursor: pointer;
+      user-select: none;
+    }
+    .dock-bar:hover { background: var(--ed-bg-hover); }
+    .dock-headline { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+    .dock-headline-top { display: flex; justify-content: space-between; align-items: center; gap: 10px; font-size: 12.5px; }
+    .dock-headline-top strong { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+    .dock-sheet { display: grid; grid-template-rows: 0fr; transition: grid-template-rows 240ms var(--ed-dock-ease); }
+    .transfer-dock.expanded .dock-sheet { grid-template-rows: 1fr; }
+    .dock-sheet-inner { overflow: hidden; border-top: 1px solid transparent; }
+    .transfer-dock.expanded .dock-sheet-inner { border-top-color: var(--ed-border-subtle); }
+    .dock-sheet-head {
+      padding: 10px 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      background: var(--ed-bg-subtle);
+      border-bottom: 1px solid var(--ed-border-subtle);
+    }
+    .dock-task-list { max-height: 300px; overflow-y: auto; padding: 10px 14px 14px; display: grid; gap: 8px; }
+    .dock-task-item {
+      padding: 11px 13px;
+      border-radius: 10px;
+      background: var(--ed-bg-surface);
+      border: 1px solid var(--ed-border-subtle);
+      display: grid;
+      gap: 7px;
+    }
+
+    /* Popover 与原生 Dialog */
+    .dropdown-popover {
+      position: fixed;
+      margin: 0;
+      inline-size: min(310px, calc(100vw - 24px));
+      padding: 14px;
+      border: 1px solid var(--ed-border-overlay);
+      border-radius: 13px;
+      background: color-mix(in srgb, var(--ed-bg-elevated) 97%, transparent);
+      backdrop-filter: blur(16px);
+      color: var(--ed-text-primary);
+      box-shadow: var(--ed-shadow-overlay);
+    }
+    .dropdown-popover:popover-open { display: grid; gap: 12px; }
+    .ml-field { display: grid; gap: 5px; }
+    .ml-field > span { font-size: 12px; font-weight: 500; color: var(--ed-text-secondary); }
+
+    .ml-dialog {
+      inline-size: min(44rem, calc(100% - 2rem));
+      max-block-size: calc(100dvh - 3rem);
+      margin: auto;
+      padding: 0;
+      overflow: hidden;
+      border: 1px solid var(--ed-border-overlay);
+      border-radius: 14px;
+      background: var(--ed-bg-elevated);
+      color: var(--ed-text-primary);
+      box-shadow: var(--ed-shadow-overlay);
+    }
+    .ml-dialog[open] { display: flex; flex-direction: column; }
+    .ml-dialog:modal { overscroll-behavior: contain; }
+    .ml-dialog::backdrop {
+      background: var(--ed-overlay-backdrop);
+      backdrop-filter: blur(4px);
+      overflow: hidden;
+      overscroll-behavior: contain;
+    }
+    .ml-dialog-head { padding: 14px 18px; border-bottom: 1px solid var(--ed-border-subtle); display: flex; align-items: center; justify-content: space-between; }
+    .ml-dialog-body { padding: 16px 18px; overflow-y: auto; display: grid; gap: 14px; }
+    .ml-dialog-footer { padding: 12px 18px; border-top: 1px solid var(--ed-border-subtle); display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+
+    .tree-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 9px 2px;
+      border-bottom: 1px solid var(--ed-border-subtle);
+      font-size: 12.5px;
+    }
+    .tree-item:last-child { border-bottom: 0; }
+    .tree-item label { display: flex; align-items: center; gap: 8px; cursor: pointer; }
+
+    .accent-swatches { display: flex; gap: 8px; align-items: center; }
+    .swatch {
+      width: 22px;
+      height: 22px;
+      border-radius: 999px;
+      border: 2px solid transparent;
+      padding: 0;
+      box-shadow: inset 0 0 0 1px rgb(0 0 0 / 0.16);
+    }
+    .swatch[aria-pressed='true'] { border-color: var(--ed-text-primary); box-shadow: 0 0 0 2px var(--ed-bg-surface) inset; }
+
+    .ml-toast {
+      position: fixed;
+      right: 22px;
+      top: 54px;
+      z-index: 99;
+      padding: 8px 14px;
+      border-radius: 10px;
+      background: var(--ed-bg-elevated);
+      border: 1px solid var(--ed-border-overlay);
+      box-shadow: var(--ed-shadow-overlay);
+      font-size: 12.5px;
+      opacity: 0;
+      transform: translateY(-6px);
+      pointer-events: none;
+      transition: opacity 160ms ease, transform 160ms var(--ed-dock-ease);
+    }
+    .ml-toast.show { opacity: 1; transform: translateY(0); }
+
+    @media (max-width: 960px) {
+      .anime-layout { flex-direction: column; }
+      .rss-panel-wrap, .rss-card-inner { width: 100%; flex-basis: auto; }
+      .movie-pair-grid, .stream-grid { grid-template-columns: 1fr; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { transition-duration: 0.01ms !important; }
+    }
+  </style>
+</head>
+<body>
+  <div class="ed-shell">
+    <!-- ==================== 1. 44px 顶部便签页式标签栏 (L0) ==================== -->
+    <header class="ed-tabbar">
+      <div class="tabbar-left">
+        <div class="brand">
+          <div class="brand-mark">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+          </div>
+          <span class="brand-title">EveryDownloader</span>
+        </div>
+
+        <!-- 便签页式物理标签（与下方画布无缝融合） -->
+        <nav class="folder-tabs" role="tablist" aria-label="媒体便签页" id="folderTabs">
+          <button type="button" class="folder-tab" role="tab" data-stage="anime" aria-selected="true">
+            <svg class="tab-curve-l" viewBox="0 0 10 10"><path d="M10 0 L10 10 L0 10 A10 10 0 0 0 10 0 Z" fill="var(--ed-bg-canvas)"/></svg>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="2" y="7" width="20" height="15" rx="2"/><polyline points="17 2 12 7 7 2"/></svg>
+            <span>动画</span>
+            <svg class="tab-curve-r" viewBox="0 0 10 10"><path d="M0 0 L0 10 L10 10 A10 10 0 0 1 0 0 Z" fill="var(--ed-bg-canvas)"/></svg>
+          </button>
+
+          <button type="button" class="folder-tab" role="tab" data-stage="movie" aria-selected="false">
+            <svg class="tab-curve-l" viewBox="0 0 10 10"><path d="M10 0 L10 10 L0 10 A10 10 0 0 0 10 0 Z" fill="var(--ed-bg-canvas)"/></svg>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="2" y="2" width="20" height="20" rx="2.18"/><line x1="7" y1="2" x2="7" y2="22"/><line x1="17" y1="2" x2="17" y2="22"/><line x1="2" y1="12" x2="22" y2="12"/></svg>
+            <span>电影·字幕</span>
+            <svg class="tab-curve-r" viewBox="0 0 10 10"><path d="M0 0 L0 10 L10 10 A10 10 0 0 1 0 0 Z" fill="var(--ed-bg-canvas)"/></svg>
+          </button>
+
+          <button type="button" class="folder-tab" role="tab" data-stage="audio" aria-selected="false">
+            <svg class="tab-curve-l" viewBox="0 0 10 10"><path d="M10 0 L10 10 L0 10 A10 10 0 0 0 10 0 Z" fill="var(--ed-bg-canvas)"/></svg>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="2"/></svg>
+            <span>专辑·音频</span>
+            <svg class="tab-curve-r" viewBox="0 0 10 10"><path d="M0 0 L0 10 L10 10 A10 10 0 0 1 0 0 Z" fill="var(--ed-bg-canvas)"/></svg>
+          </button>
+
+          <button type="button" class="folder-tab" role="tab" data-stage="streaming" aria-selected="false">
+            <svg class="tab-curve-l" viewBox="0 0 10 10"><path d="M10 0 L10 10 L0 10 A10 10 0 0 0 10 0 Z" fill="var(--ed-bg-canvas)"/></svg>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><polygon points="6 3 20 12 6 21 6 3"/></svg>
+            <span>流媒体</span>
+            <svg class="tab-curve-r" viewBox="0 0 10 10"><path d="M0 0 L0 10 L10 10 A10 10 0 0 1 0 0 Z" fill="var(--ed-bg-canvas)"/></svg>
+          </button>
+        </nav>
+      </div>
+
+      <div class="tabbar-right">
+        <button type="button" class="badge dot success" id="proxyBadge" style="cursor:pointer;" title="切换代理状态">代理 :7897</button>
+        <button type="button" class="icon-btn-30" id="themeToggleBtn" title="切换亮色 / 暗色模式" aria-label="切换主题">
+          <svg id="themeIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
+        </button>
+        <button type="button" class="icon-btn-30" id="openSettingsBtn" title="设置与引擎中心" aria-label="打开设置">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        </button>
+        <div class="win-controls" aria-label="窗口控制">
+          <button type="button" aria-label="最小化"><svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.2"><path d="M2 6h8"/></svg></button>
+          <button type="button" aria-label="最大化"><svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.2"><rect x="2" y="2" width="8" height="8" rx="1"/></svg></button>
+          <button type="button" class="win-close" aria-label="最小化到托盘"><svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.2"><path d="M2.5 2.5 9.5 9.5M9.5 2.5l-7 7"/></svg></button>
+        </div>
+      </div>
+    </header>
+
+    <!-- ==================== 2. 主画布舞台 (L1，顶边与便签页无缝衔接) ==================== -->
+    <main class="ed-stage-sheet">
+      <div class="ed-scroll">
+        <div class="stage-inner">
+          <!-- 单层干净的万能搜索 / 即粘即下条（流媒体页自动隐藏避免双框打架） -->
+          <section class="omni-wrap" id="globalOmniWrap" aria-label="万能检索与链接嗅探">
+            <div class="omni-card">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+              <input id="omniInput" type="search" placeholder="搜索番剧 / 电影 / 无损专辑 / RJ号，或直接粘贴 B站 · YouTube · Magnet 链接即粘即下…" />
+              <span class="omni-kbd">Ctrl K</span>
+              <button type="button" class="ml-button primary sm" id="omniActionBtn">检索 / 嗅探</button>
+            </div>
+
+            <div class="sniff-ribbon" id="sniffRibbon">
+              <div style="display:flex;align-items:center;gap:10px;min-width:0;">
+                <span class="badge dot info" id="sniffEngineBadge">BBDown · B站专精</span>
+                <strong style="font-size:13px;" id="sniffTitle">已识别 B站 4K 视频链接</strong>
+              </div>
+              <div style="display:flex;gap:6px;">
+                <button type="button" class="ml-button sm" id="sniffDetailBtn">进入解析台</button>
+                <button type="button" class="ml-button primary sm" id="sniffDownloadBtn">立即入队</button>
+              </div>
+            </div>
+
+            <div class="omni-hints">
+              <div class="hint-chips">
+                <span>即粘即下示例：</span>
+                <button type="button" class="hint-chip" onclick="simulatePaste('https://www.bilibili.com/video/BV1xx411c7mD')">B站 4K 链接</button>
+                <button type="button" class="hint-chip" onclick="simulatePaste('RJ01184290')">asmr.one RJ号</button>
+                <button type="button" class="hint-chip" onclick="simulatePaste('magnet:?xt=urn:btih:8A92F4C1E0B7')">Magnet 磁力链</button>
+                <button type="button" class="hint-chip" onclick="simulatePaste('https://www.youtube.com/watch?v=asmr_3dio_rain')">YouTube 链接</button>
+              </div>
+              <span>剪贴板自动嗅探已开启</span>
+            </div>
+          </section>
+
+          <!-- ==================== 舞台 1：动画（含可折叠的简洁 RSS 单层白卡） ==================== -->
+          <section class="stage-view active" id="stage-anime">
+            <div class="section-bar">
+              <div style="display:flex;gap:5px;flex-wrap:wrap;" role="group" aria-label="星期筛选">
+                <button type="button" class="pill-btn" aria-pressed="true" onclick="selectGroup(this)">全部</button>
+                <button type="button" class="pill-btn" aria-pressed="false" onclick="selectGroup(this)">周一</button>
+                <button type="button" class="pill-btn" aria-pressed="false" onclick="selectGroup(this)">周二</button>
+                <button type="button" class="pill-btn" aria-pressed="false" onclick="selectGroup(this)">周三</button>
+                <button type="button" class="pill-btn" aria-pressed="false" onclick="selectGroup(this)">周四</button>
+                <button type="button" class="pill-btn" aria-pressed="false" onclick="selectGroup(this)">周五</button>
+                <button type="button" class="pill-btn" aria-pressed="false" onclick="selectGroup(this)">周末</button>
+                <button type="button" class="pill-btn" aria-pressed="false" onclick="selectGroup(this)">完结合集</button>
+              </div>
+
+              <div style="display:flex;align-items:center;gap:6px;">
+                <div class="inline-switch">
+                  <button type="button" class="pill-btn" aria-pressed="true" onclick="selectGroup(this)">全部源</button>
+                  <button type="button" class="pill-btn" aria-pressed="false" onclick="selectGroup(this)">Nyaa</button>
+                  <button type="button" class="pill-btn" aria-pressed="false" onclick="selectGroup(this)">Mikan</button>
+                </div>
+                <button type="button" class="ml-button sm" id="filterBtn-anime" onclick="openStageFilter(this, 'anime')">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><line x1="21" x2="14" y1="4" y2="4"/><line x1="10" x2="3" y1="4" y2="4"/><line x1="21" x2="12" y1="12" y2="12"/><line x1="8" x2="3" y1="12" y2="12"/><line x1="21" x2="16" y1="20" y2="20"/><line x1="12" x2="3" y1="20" y2="20"/><line x1="14" x2="14" y1="2" y2="6"/><line x1="8" x2="8" y1="10" y2="14"/><line x1="16" x2="16" y1="18" y2="22"/></svg>
+                  <span>筛选</span>
+                </button>
+                <!-- 一键折叠 / 展开右侧 RSS 追番卡片 -->
+                <button type="button" class="ml-button sm" id="toggleRssBtn" onclick="toggleRssPanel()" title="折叠或展开 Mikan RSS 追番面板">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M15 3v18"/></svg>
+                  <span id="toggleRssLabel">收起追番</span>
+                </button>
+              </div>
+            </div>
+
+            <div class="anime-layout">
+              <div class="anime-table-col">
+                <div class="ed-card" style="overflow:hidden;">
+                  <table class="compact-table">
+                    <thead>
+                      <tr>
+                        <th>动画发行标题（自动提取字幕组 / 清晰度）</th>
+                        <th style="width:76px;">源站</th>
+                        <th style="width:86px;">体积</th>
+                        <th style="width:76px;">做种</th>
+                        <th style="width:100px;text-align:right;">操作</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr class="selected">
+                        <td>
+                          <div class="row-title">[LoliHouse] 葬送的芙莉莲 / Sousou no Frieren - 01-28 [WebRip 1080p HEVC-10bit 简繁内封]</div>
+                          <div class="row-meta"><span class="badge">LoliHouse</span><span class="badge">1080P HEVC</span><span class="badge">简繁双语</span></div>
+                        </td>
+                        <td><span class="badge">Nyaa</span></td>
+                        <td class="mono">14.6 GiB</td>
+                        <td><span class="badge dot success">428</span></td>
+                        <td style="text-align:right;">
+                          <button type="button" class="ml-button primary sm calm-actions" onclick="enqueueTask('葬送的芙莉莲 01-28 [LoliHouse]', 'aria2c · BT')">下载</button>
+                        </td>
+                      </tr>
+                      <tr>
+                        <td>
+                          <div class="row-title">[ANi] 胆大党 / Dandadan - 08 [1080P][Baha][WEB-DL][AAC AVC][CHT]</div>
+                          <div class="row-meta"><span class="badge">ANi</span><span class="badge">1080P</span><span class="badge">繁中</span></div>
+                        </td>
+                        <td><span class="badge">Mikan</span></td>
+                        <td class="mono">486 MiB</td>
+                        <td><span class="badge dot success">912</span></td>
+                        <td style="text-align:right;">
+                          <button type="button" class="ml-button primary sm calm-actions" onclick="enqueueTask('胆大党 EP08 [ANi]', 'aria2c · BT')">下载</button>
+                        </td>
+                      </tr>
+                      <tr>
+                        <td>
+                          <div class="row-title">[VCB-Studio] 孤独摇滚！ / Bocchi the Rock! [Ma10p_1080p][BDRip][FLAC]</div>
+                          <div class="row-meta"><span class="badge">VCB-Studio</span><span class="badge">BDRip</span><span class="badge">FLAC</span></div>
+                        </td>
+                        <td><span class="badge">Nyaa</span></td>
+                        <td class="mono">22.4 GiB</td>
+                        <td><span class="badge dot success">276</span></td>
+                        <td style="text-align:right;">
+                          <button type="button" class="ml-button primary sm calm-actions" onclick="enqueueTask('孤独摇滚 BDRip [VCB-Studio]', 'aria2c · BT')">下载</button>
+                        </td>
+                      </tr>
+                      <tr>
+                        <td>
+                          <div class="row-title">[桜都字幕组] 迷宫饭 / Dungeon Meshi [01-24][1080p][简体内嵌]</div>
+                          <div class="row-meta"><span class="badge">桜都字幕组</span><span class="badge">1080P</span><span class="badge">完结</span></div>
+                        </td>
+                        <td><span class="badge">Mikan</span></td>
+                        <td class="mono">11.8 GiB</td>
+                        <td><span class="badge dot success">318</span></td>
+                        <td style="text-align:right;">
+                          <button type="button" class="ml-button primary sm calm-actions" onclick="enqueueTask('迷宫饭 01-24 [桜都字幕组]', 'aria2c · BT')">下载</button>
+                        </td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              <!-- 彻底去掉三层灰壳套娃：单层干净白卡 + 细横线列表 + 支持丝滑折叠 -->
+              <aside class="rss-panel-wrap" id="rssPanelWrap" aria-label="Mikan RSS 自动追番">
+                <div class="ed-card rss-card-inner">
+                  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+                    <div style="display:flex;align-items:center;gap:8px;">
+                      <strong style="font-size:13.5px;">Mikan RSS 追番</strong>
+                      <span class="badge dot success">30m</span>
+                    </div>
+                    <button type="button" class="icon-btn-30" style="width:26px;height:26px;" onclick="toggleRssPanel()" title="折叠面板" aria-label="折叠追番面板">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="m9 18 6-6-6-6"/></svg>
+                    </button>
+                  </div>
+
+                  <div class="flat-list">
+                    <div class="flat-row">
+                      <div class="flat-row-info">
+                        <strong>胆大党 · ANi 1080P</strong>
+                        <small class="mono">已拉取至 EP08 · 周四更新</small>
+                      </div>
+                      <input type="checkbox" checked aria-label="启用胆大党追番" />
+                    </div>
+                    <div class="flat-row">
+                      <div class="flat-row-info">
+                        <strong>葬送的芙莉莲 · LoliHouse</strong>
+                        <small class="mono">已完结 · 全 28 话</small>
+                      </div>
+                      <input type="checkbox" checked aria-label="启用芙莉莲追番" />
+                    </div>
+                    <div class="flat-row">
+                      <div class="flat-row-info">
+                        <strong>迷宫饭 · 桜都字幕组</strong>
+                        <small class="mono">已完结 · 全 24 话</small>
+                      </div>
+                      <input type="checkbox" aria-label="启用迷宫饭追番" />
+                    </div>
+                  </div>
+
+                  <button type="button" class="ml-button sm" style="width:100%;" onclick="showToast('已立即拉取 Mikan RSS 最新更新')">立即同步 RSS</button>
+                </div>
+              </aside>
+            </div>
+          </section>
+
+          <!-- ==================== 舞台 2：电影与字幕（62/38 黄金双栏配对台） ==================== -->
+          <section class="stage-view" id="stage-movie">
+            <div class="section-bar">
+              <div style="display:flex;gap:5px;flex-wrap:wrap;" role="group" aria-label="电影清晰度快筛">
+                <button type="button" class="pill-btn" aria-pressed="true" onclick="selectGroup(this)">全部画质</button>
+                <button type="button" class="pill-btn" aria-pressed="false" onclick="selectGroup(this)">4K REMUX</button>
+                <button type="button" class="pill-btn" aria-pressed="false" onclick="selectGroup(this)">4K WEB-DL</button>
+                <button type="button" class="pill-btn" aria-pressed="false" onclick="selectGroup(this)">1080P BluRay</button>
+              </div>
+              <div style="display:flex;align-items:center;gap:6px;">
+                <div class="inline-switch">
+                  <button type="button" class="pill-btn" aria-pressed="true" onclick="selectGroup(this)">SubHD 主源</button>
+                  <button type="button" class="pill-btn" aria-pressed="false" onclick="selectGroup(this)">Zimuku</button>
+                  <button type="button" class="pill-btn" aria-pressed="false" onclick="selectGroup(this)">OpenSubtitles</button>
+                </div>
+                <button type="button" class="ml-button sm" id="filterBtn-movie" onclick="openStageFilter(this, 'movie')">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><line x1="21" x2="14" y1="4" y2="4"/><line x1="10" x2="3" y1="4" y2="4"/><line x1="21" x2="12" y1="12" y2="12"/><line x1="8" x2="3" y1="12" y2="12"/><line x1="21" x2="16" y1="20" y2="20"/><line x1="12" x2="3" y1="20" y2="20"/><line x1="14" x2="14" y1="2" y2="6"/><line x1="8" x2="8" y1="10" y2="14"/><line x1="16" x2="16" y1="18" y2="22"/></svg>
+                  <span>筛选</span>
+                </button>
+              </div>
+            </div>
+
+            <div class="ed-card" style="padding:15px 18px;display:flex;align-items:center;gap:16px;flex-wrap:wrap;">
+              <div class="art-sand" style="width:60px;height:86px;border-radius:8px;border:1px solid var(--ed-border-card);display:grid;place-items:center;font-weight:700;font-size:12px;flex-shrink:0;">DUNE II</div>
+              <div style="flex:1;min-width:240px;">
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                  <h2 style="font-size:16px;">沙丘 2 · Dune: Part Two (2024)</h2>
+                  <span class="badge mono">IMDb tt15239678</span>
+                  <span class="badge">TMDB ★ 8.5</span>
+                  <span class="badge dot success">SubHD 命中 14 份字幕</span>
+                </div>
+                <p style="font-size:12.5px;color:var(--ed-text-secondary);margin-top:5px;">
+                  左侧点选 The Pirate Bay 电影发行版，右侧同步配对 SubHD / Zimuku 字幕，一键合并下单并自动解压同名绑定。
+                </p>
+              </div>
+            </div>
+
+            <div class="movie-pair-grid">
+              <div class="ed-card" style="overflow:hidden;">
+                <table class="compact-table">
+                  <thead>
+                    <tr>
+                      <th>The Pirate Bay (apibay) 发行版本</th>
+                      <th style="width:82px;">体积</th>
+                      <th style="width:74px;">做种</th>
+                    </tr>
+                  </thead>
+                  <tbody id="movieSeedRows">
+                    <tr class="selected" onclick="selectMovieSeed(this, 'Dune.Part.Two.2024.2160p.UHD.BluRay.REMUX (68.2 GiB)')">
+                      <td>
+                        <div class="row-title">Dune.Part.Two.2024.2160p.UHD.BluRay.REMUX.DV.HDR.TrueHD.7.1</div>
+                        <div class="row-meta"><span class="badge">4K REMUX</span><span class="badge">Dolby Vision</span><span class="badge">Atmos 7.1</span></div>
+                      </td>
+                      <td class="mono">68.2 GiB</td>
+                      <td><span class="badge dot success">512</span></td>
+                    </tr>
+                    <tr onclick="selectMovieSeed(this, 'Dune.Part.Two.2024.1080p.BluRay.x265-QxR (6.4 GiB)')">
+                      <td>
+                        <div class="row-title">Dune.Part.Two.2024.1080p.BluRay.x265.10bit.DDP5.1-QxR</div>
+                        <div class="row-meta"><span class="badge">1080P</span><span class="badge">x265 10bit</span><span class="badge">高性价比</span></div>
+                      </td>
+                      <td class="mono">6.4 GiB</td>
+                      <td><span class="badge dot success">1,240</span></td>
+                    </tr>
+                    <tr onclick="selectMovieSeed(this, 'Dune.Part.Two.2024.2160p.WEB-DL.H265.DDP5.1 (18.9 GiB)')">
+                      <td>
+                        <div class="row-title">Dune.Part.Two.2024.2160p.MA.WEB-DL.DDP5.1.Atmos.DV.H.265</div>
+                        <div class="row-meta"><span class="badge">4K WEB-DL</span><span class="badge">杜比视界</span></div>
+                      </td>
+                      <td class="mono">18.9 GiB</td>
+                      <td><span class="badge dot success">890</span></td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+
+              <aside class="ed-card sub-pair-panel">
+                <div style="display:flex;justify-content:space-between;align-items:center;">
+                  <strong style="font-size:14px;">配套字幕配对板</strong>
+                  <span class="badge dot info">主源 SubHD</span>
+                </div>
+                <div style="font-size:12px;color:var(--ed-text-secondary);">
+                  配对目标：<strong id="selectedMovieLabel" style="color:var(--ed-text-primary);">Dune.Part.Two.2024.2160p.UHD.BluRay.REMUX (68.2 GiB)</strong>
+                </div>
+
+                <div style="display:grid;gap:8px;">
+                  <label class="sub-card">
+                    <input type="radio" name="pairSub" checked />
+                    <div>
+                      <div style="font-size:12.5px;font-weight:600;">沙丘2.BluRay.简英双语特效.ass</div>
+                      <div class="row-meta"><span class="badge">SubHD</span><span class="badge dot success">匹配 98%</span><span class="badge">ASS</span></div>
+                    </div>
+                  </label>
+                  <label class="sub-card">
+                    <input type="radio" name="pairSub" />
+                    <div>
+                      <div style="font-size:12.5px;font-weight:600;">Dune.Part.Two.官方中英双语.srt</div>
+                      <div class="row-meta"><span class="badge">SubHD</span><span class="badge">匹配 94%</span><span class="badge">SRT</span></div>
+                    </div>
+                  </label>
+                  <label class="sub-card">
+                    <input type="radio" name="pairSub" />
+                    <div>
+                      <div style="font-size:12.5px;font-weight:600;">沙丘2.繁英精校双语.ass</div>
+                      <div class="row-meta"><span class="badge">Zimuku 备用</span><span class="badge">匹配 89%</span></div>
+                    </div>
+                  </label>
+                </div>
+
+                <button type="button" class="ml-button primary" style="width:100%;" onclick="enqueueTask(document.getElementById('selectedMovieLabel').textContent + ' + SubHD 双语字幕', 'aria2c + SubHD')">
+                  视频 + 所选字幕合并下载
+                </button>
+                <small style="font-size:11.5px;color:var(--ed-text-muted);">自动解压、转 UTF-8 编码并按主文件名同目录绑定。</small>
+              </aside>
+            </div>
+          </section>
+
+          <!-- ==================== 舞台 3：专辑 / 音频 & 下属 ASMR 唱片舞台 ==================== -->
+          <section class="stage-view" id="stage-audio">
+            <div class="section-bar">
+              <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+                <div class="inline-switch" role="group" aria-label="音频子频道">
+                  <button type="button" class="pill-btn" id="tabAlbums" aria-pressed="true" onclick="switchAudioBranch('albums')">无损专辑 / OST</button>
+                  <button type="button" class="pill-btn" id="tabAsmr" aria-pressed="false" onclick="switchAudioBranch('asmr')">下属 · ASMR 音声</button>
+                </div>
+                <span style="font-size:12.5px;color:var(--ed-text-muted);" id="audioBranchHint">聚合 Nyaa Audio · KHInsider · Bandcamp · Soulseek (slskd)</span>
+              </div>
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                <div style="display:flex;gap:5px;" id="audioSourceFilters">
+                  <button type="button" class="pill-btn" aria-pressed="true" onclick="selectGroup(this)">全部</button>
+                  <button type="button" class="pill-btn" aria-pressed="false" onclick="selectGroup(this)">Nyaa Audio</button>
+                  <button type="button" class="pill-btn" aria-pressed="false" onclick="selectGroup(this)">KHInsider</button>
+                  <button type="button" class="pill-btn" aria-pressed="false" onclick="selectGroup(this)">Soulseek</button>
+                </div>
+                <button type="button" class="ml-button sm" id="filterBtn-audio" onclick="openStageFilter(this, currentAudioBranch === 'asmr' ? 'asmr' : 'audio')">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><line x1="21" x2="14" y1="4" y2="4"/><line x1="10" x2="3" y1="4" y2="4"/><line x1="21" x2="12" y1="12" y2="12"/><line x1="8" x2="3" y1="12" y2="12"/><line x1="21" x2="16" y1="20" y2="20"/><line x1="12" x2="3" y1="20" y2="20"/><line x1="14" x2="14" y1="2" y2="6"/><line x1="8" x2="8" y1="10" y2="14"/><line x1="16" x2="16" y1="18" y2="22"/></svg>
+                  <span>筛选</span>
+                </button>
+              </div>
+            </div>
+
+            <div class="album-grid" id="audioBranchAlbums">
+              <article class="ed-card selectable stack">
+                <div class="art-cover art-sage">
+                  <div style="display:flex;justify-content:space-between;"><span class="cover-pill">Nyaa Audio</span><span class="badge">FLAC 24bit</span></div>
+                  <div class="cover-word">KESSOKU</div>
+                </div>
+                <div class="card-content">
+                  <strong style="font-size:13.5px;">結束バンド (Kessoku Band)</strong>
+                  <span style="font-size:12px;color:var(--ed-text-secondary);">结束乐队 · 14 首 · 含扫图 Booklet</span>
+                  <div class="card-foot">
+                    <span class="mono">1.12 GiB</span>
+                    <button type="button" class="ml-button primary sm calm-actions" onclick="enqueueTask('結束バンド [FLAC 24bit]', 'aria2c · Audio')">下载并打标签</button>
+                  </div>
+                </div>
+              </article>
+
+              <article class="ed-card selectable stack">
+                <div class="art-cover art-stone">
+                  <div style="display:flex;justify-content:space-between;"><span class="cover-pill">KHInsider</span><span class="badge">FLAC</span></div>
+                  <div class="cover-word">NIER</div>
+                </div>
+                <div class="card-content">
+                  <strong style="font-size:13.5px;">NieR:Automata OST</strong>
+                  <span style="font-size:12px;color:var(--ed-text-secondary);">Keiichi Okabe · 3 Discs · 46 曲</span>
+                  <div class="card-foot">
+                    <span class="mono">1.48 GiB</span>
+                    <button type="button" class="ml-button primary sm calm-actions" onclick="enqueueTask('NieR:Automata OST [FLAC]', 'HTTP · 文件树')">直链批量下</button>
+                  </div>
+                </div>
+              </article>
+
+              <article class="ed-card selectable stack">
+                <div class="art-cover art-slate">
+                  <div style="display:flex;justify-content:space-between;"><span class="cover-pill">Soulseek</span><span class="badge">FLAC 16bit</span></div>
+                  <div class="cover-word">RAM</div>
+                </div>
+                <div class="card-content">
+                  <strong style="font-size:13.5px;">Random Access Memories</strong>
+                  <span style="font-size:12px;color:var(--ed-text-secondary);">Daft Punk · MusicBrainz 已校验</span>
+                  <div class="card-foot">
+                    <span class="mono">945 MiB</span>
+                    <button type="button" class="ml-button primary sm calm-actions" onclick="enqueueTask('Random Access Memories [FLAC]', 'slskd · P2P')">P2P 拉取</button>
+                  </div>
+                </div>
+              </article>
+
+              <article class="ed-card selectable stack">
+                <div class="art-cover art-sand">
+                  <div style="display:flex;justify-content:space-between;"><span class="cover-pill">Bandcamp</span><span class="badge">FLAC / Opus</span></div>
+                  <div class="cover-word">HOLLOW</div>
+                </div>
+                <div class="card-content">
+                  <strong style="font-size:13.5px;">Hollow Knight Soundtrack</strong>
+                  <span style="font-size:12px;color:var(--ed-text-secondary);">Christopher Larkin · 26 曲</span>
+                  <div class="card-foot">
+                    <span class="mono">620 MiB</span>
+                    <button type="button" class="ml-button primary sm calm-actions" onclick="enqueueTask('Hollow Knight OST', 'yt-dlp · Audio')">提取专辑</button>
+                  </div>
+                </div>
+              </article>
+            </div>
+
+            <div class="asmr-grid" id="audioBranchAsmr" style="display:none;">
+              <article class="ed-card selectable" onclick="openAsmrModal('RJ01184290', '雨夜咖啡馆与温柔耳语 · 立体声助眠体验')">
+                <div class="art-cover wide art-plum">
+                  <div style="display:flex;justify-content:space-between;align-items:center;">
+                    <span class="cover-pill">RJ01184290</span>
+                    <span class="badge dot success">含 LRC 字幕</span>
+                  </div>
+                  <div class="cover-word">ASMR.ONE</div>
+                </div>
+                <div class="card-content">
+                  <strong style="font-size:13.5px;">雨夜咖啡馆与温柔耳语 · 立体声助眠体验</strong>
+                  <span style="font-size:12px;color:var(--ed-text-secondary);">白露音声社 · CV: 花泽 / 茅野 · 02:14:30</span>
+                  <div class="card-foot">
+                    <span class="mono">FLAC · MP3 · WAV</span>
+                    <button type="button" class="ml-button primary sm calm-actions">过滤文件树</button>
+                  </div>
+                </div>
+              </article>
+
+              <article class="ed-card selectable" onclick="openAsmrModal('RJ01249031', '深海图书馆 · 翻书声与轻柔采耳 (双耳录)')">
+                <div class="art-cover wide art-slate">
+                  <div style="display:flex;justify-content:space-between;align-items:center;">
+                    <span class="cover-pill">RJ01249031</span>
+                    <span class="badge dot success">含 LRC 字幕</span>
+                  </div>
+                  <div class="cover-word">BINAURAL</div>
+                </div>
+                <div class="card-content">
+                  <strong style="font-size:13.5px;">深海图书馆 · 翻书声与轻柔采耳 (双耳录)</strong>
+                  <span style="font-size:12px;color:var(--ed-text-secondary);">月光工坊 · CV: 悠木 · 01:48:10</span>
+                  <div class="card-foot">
+                    <span class="mono">FLAC · MP3</span>
+                    <button type="button" class="ml-button primary sm calm-actions">过滤文件树</button>
+                  </div>
+                </div>
+              </article>
+
+              <article class="ed-card selectable" onclick="enqueueTask('3Dio 轻柔雨声与耳畔低语 2h [YTB ASMR]', 'yt-dlp · Audio')">
+                <div class="art-cover wide art-stone">
+                  <div style="display:flex;justify-content:space-between;align-items:center;">
+                    <span class="cover-pill">YouTube ASMR</span>
+                    <span class="badge">仅提取音频</span>
+                  </div>
+                  <div class="cover-word">3DIO</div>
+                </div>
+                <div class="card-content">
+                  <strong style="font-size:13.5px;">[ASMR] 3Dio 轻柔雨声与耳畔低语 2 小时</strong>
+                  <span style="font-size:12px;color:var(--ed-text-secondary);">Whisper Studio · 自动归档 Audio/ASMR/</span>
+                  <div class="card-foot">
+                    <span class="mono">Opus / FLAC</span>
+                    <button type="button" class="ml-button primary sm calm-actions">提取音频</button>
+                  </div>
+                </div>
+              </article>
+            </div>
+          </section>
+
+          <!-- ==================== 舞台 4：全新重做流媒体工作台（无双框、无套娃、左预览分P + 右画质矩阵） ==================== -->
+          <section class="stage-view" id="stage-streaming">
+            <!-- 唯一干净的流媒体链接粘贴条 -->
+            <div style="display:flex;flex-direction:column;gap:8px;">
+              <div class="stream-url-bar">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" style="width:16px;height:16px;color:var(--ed-text-muted);flex-shrink:0;"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+                <input id="streamUrlInput" type="url" value="https://www.bilibili.com/video/BV1xx411c7mD" placeholder="粘贴 B站、YouTube、Bandcamp 视频或播放列表链接…" aria-label="流媒体链接" />
+                <span class="badge dot info" id="streamEnginePill">BBDown · B站</span>
+                <button type="button" class="ml-button sm" id="filterBtn-streaming" onclick="openStageFilter(this, 'streaming')">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><line x1="21" x2="14" y1="4" y2="4"/><line x1="10" x2="3" y1="4" y2="4"/><line x1="21" x2="12" y1="12" y2="12"/><line x1="8" x2="3" y1="12" y2="12"/><line x1="21" x2="16" y1="20" y2="20"/><line x1="12" x2="3" y1="20" y2="20"/><line x1="14" x2="14" y1="2" y2="6"/><line x1="8" x2="8" y1="10" y2="14"/><line x1="16" x2="16" y1="18" y2="22"/></svg>
+                  <span>解析筛选</span>
+                </button>
+                <button type="button" class="ml-button primary sm" onclick="parseStreamFromBar()">解析轨道</button>
+              </div>
+              <div class="omni-hints">
+                <div class="hint-chips">
+                  <span>快速切换示例：</span>
+                  <button type="button" class="hint-chip" onclick="fillStreamDemo('bili')">B站 4K 多P合集</button>
+                  <button type="button" class="hint-chip" onclick="fillStreamDemo('ytb')">YouTube 4K HDR</button>
+                  <button type="button" class="hint-chip" onclick="fillStreamDemo('ytb-asmr')">YouTube ASMR 仅音频</button>
+                </div>
+                <span id="streamCookieHint">大会员 Cookie 有效 · 支持 4K / 杜比 / 无水印</span>
+              </div>
+            </div>
+
+            <!-- 左预览+分P勾选卡 | 右画质矩阵+下载控制卡 -->
+            <div class="stream-grid">
+              <!-- 左卡：16:9 媒体预览 + 分 P / 播放列表剧集勾选 -->
+              <article class="ed-card" style="overflow:hidden;">
+                <div class="video-preview-hero art-slate" id="streamHeroArt">
+                  <div style="display:flex;justify-content:space-between;align-items:center;">
+                    <span class="cover-pill" id="streamPlatformTag">BILIBILI · BV1xx411c7mD</span>
+                    <span class="cover-pill" id="streamDurTag">14:28</span>
+                  </div>
+                  <div class="play-emblem" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" fill="currentColor" style="width:18px;height:18px;margin-left:2px;"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+                  </div>
+                  <div style="display:flex;gap:6px;">
+                    <span class="badge" style="background:rgb(255 255 255 / 0.8);color:#16161a;" id="streamCodecBadge">HEVC 10bit · 60fps</span>
+                    <span class="badge" style="background:rgb(255 255 255 / 0.8);color:#16161a;" id="streamAudioBadge">杜比全景声</span>
+                  </div>
+                </div>
+
+                <div style="padding:15px 18px;display:flex;flex-direction:column;gap:12px;">
+                  <div>
+                    <h2 style="font-size:15.5px;line-height:1.4;" id="streamMetaTitle">【4K60帧杜比视界】日本秋日京都漫步实拍 · 沉浸白噪音</h2>
+                    <div style="font-size:12px;color:var(--ed-text-secondary);margin-top:4px;" id="streamMetaSub">UP主: 映像研究所 · 2026-10-18 · 归档至 Streaming/Bilibili/</div>
+                  </div>
+
+                  <div style="border-top:1px solid var(--ed-border-subtle);padding-top:11px;">
+                    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+                      <strong style="font-size:12.5px;color:var(--ed-text-secondary);" id="streamPlaylistHeading">分 P / 合集列表（已选 2 / 3）</strong>
+                      <button type="button" class="ml-button sm ghost" onclick="toggleAllEpisodes()">全选 / 反选</button>
+                    </div>
+                    <div class="episode-list" id="streamEpisodeList">
+                      <div class="episode-row">
+                        <label><input type="checkbox" class="ep-chk" checked /> <span class="mono" style="color:var(--ed-text-muted);">P01</span> <span class="ep-name">岚山竹林清晨雨声实拍</span></label>
+                        <span class="mono" style="color:var(--ed-text-muted);">05:12</span>
+                      </div>
+                      <div class="episode-row">
+                        <label><input type="checkbox" class="ep-chk" checked /> <span class="mono" style="color:var(--ed-text-muted);">P02</span> <span class="ep-name">清水寺红叶黄昏慢走</span></label>
+                        <span class="mono" style="color:var(--ed-text-muted);">04:48</span>
+                      </div>
+                      <div class="episode-row">
+                        <label><input type="checkbox" class="ep-chk" /> <span class="mono" style="color:var(--ed-text-muted);">P03</span> <span class="ep-name">鸭川夜色与水流白噪音</span></label>
+                        <span class="mono" style="color:var(--ed-text-muted);">04:28</span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </article>
+
+              <!-- 右卡：可视化画质规格矩阵 + 附属资产勾选 + 下单 -->
+              <aside class="ed-card" style="padding:16px 18px;display:flex;flex-direction:column;gap:16px;">
+                <div>
+                  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:9px;">
+                    <strong style="font-size:13.5px;">选择输出画质 / 轨道</strong>
+                    <span class="mono" style="font-size:11.5px;color:var(--ed-text-muted);">FFmpeg 自动混流</span>
+                  </div>
+                  <div class="quality-matrix" id="qualityMatrix" role="group" aria-label="画质规格选择">
+                    <button type="button" class="quality-tile" aria-pressed="true" onclick="selectQuality(this, '4K HDR 60fps', '约 1.42 GB')">
+                      <strong><span>4K HDR</span><span class="mono" style="font-size:11px;font-weight:500;">60fps</span></strong>
+                      <small>HEVC 10bit · 约 1.42 GB</small>
+                    </button>
+                    <button type="button" class="quality-tile" aria-pressed="false" onclick="selectQuality(this, '1080P 高码率', '约 480 MB')">
+                      <strong><span>1080P60</span><span class="mono" style="font-size:11px;font-weight:500;">AVC</span></strong>
+                      <small>高码率兼容 · 约 480 MB</small>
+                    </button>
+                    <button type="button" class="quality-tile" aria-pressed="false" onclick="selectQuality(this, '720P 轻量版', '约 190 MB')">
+                      <strong><span>720P</span><span class="mono" style="font-size:11px;font-weight:500;">MP4</span></strong>
+                      <small>省流快速 · 约 190 MB</small>
+                    </button>
+                    <button type="button" class="quality-tile" aria-pressed="false" onclick="selectQuality(this, '仅提取音频 (FLAC/Opus)', '约 86 MB')">
+                      <strong><span>仅提取音频</span><span class="mono" style="font-size:11px;font-weight:500;">AUDIO</span></strong>
+                      <small>FLAC / Opus · 约 86 MB</small>
+                    </button>
+                  </div>
+                </div>
+
+                <div style="border-top:1px solid var(--ed-border-subtle);padding-top:12px;">
+                  <strong style="font-size:13px;display:block;margin-bottom:6px;">附属资产与归档</strong>
+                  <div class="flat-list">
+                    <label class="flat-row" style="cursor:pointer;">
+                      <div class="flat-row-info"><strong>下载封面与元数据</strong><small>内嵌封面图与标题信息</small></div>
+                      <input type="checkbox" checked />
+                    </label>
+                    <label class="flat-row" style="cursor:pointer;">
+                      <div class="flat-row-info"><strong>下载多语字幕</strong><small>优先简中 / 双语 SRT</small></div>
+                      <input type="checkbox" checked />
+                    </label>
+                    <label class="flat-row" style="cursor:pointer;">
+                      <div class="flat-row-info"><strong>B站弹幕转为 ASS 字幕</strong><small>适配 PotPlayer / MPV 本地外挂</small></div>
+                      <input type="checkbox" checked />
+                    </label>
+                    <label class="flat-row" style="cursor:pointer;">
+                      <div class="flat-row-info"><strong>归档至「专辑 · ASMR」目录</strong><small>用于 YouTube 助眠音频整理</small></div>
+                      <input type="checkbox" id="routeAsmrCheck" />
+                    </label>
+                  </div>
+                </div>
+
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding-top:4px;">
+                  <div>
+                    <div style="font-size:11.5px;color:var(--ed-text-muted);">预估总大小</div>
+                    <strong class="mono" style="font-size:14px;" id="streamEstSize">约 1.42 GB</strong>
+                  </div>
+                  <div style="display:flex;gap:8px;">
+                    <button type="button" class="ml-button" onclick="showToast('已刷新视频轨道清单')">重扫</button>
+                    <button type="button" class="ml-button primary" onclick="enqueueTask(document.getElementById('streamMetaTitle').textContent + ' [' + currentQualityLabel + ']', document.getElementById('streamEnginePill').textContent)">加入传输坞</button>
+                  </div>
+                </div>
+              </aside>
+            </div>
+          </section>
+        </div>
+      </div>
+
+      <!-- ==================== 底部悬浮传输坞 + 上拉全量队列 ==================== -->
+      <div class="transfer-dock-wrap">
+        <section class="transfer-dock" id="transferDock" aria-label="底部传输坞与下载队列">
+          <div class="dock-sheet">
+            <div class="dock-sheet-inner">
+              <div class="dock-sheet-head">
+                <div style="display:flex;align-items:center;gap:10px;">
+                  <strong style="font-size:13px;">全部传输任务</strong>
+                  <span class="badge mono" id="dockTotalBadge">3 项进行中 · 磁盘剩余 418 GB</span>
+                </div>
+                <div style="display:flex;gap:6px;">
+                  <button type="button" class="ml-button sm ghost" onclick="showToast('已暂停全部活动传输')">全部暂停</button>
+                  <button type="button" class="ml-button sm ghost" onclick="toggleDock(false)">收起</button>
+                </div>
+              </div>
+              <div class="dock-task-list" id="dockTaskList">
+                <div class="dock-task-item">
+                  <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;">
+                    <div style="display:flex;align-items:center;gap:7px;min-width:0;">
+                      <span class="badge dot info">aria2c + SubHD</span>
+                      <strong style="font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">Dune.Part.Two.2024.1080p.BluRay + SubHD 简英双语.ass</strong>
+                    </div>
+                    <span class="mono" style="font-size:12px;color:var(--ed-text-secondary);">14.2 MB/s · 62%</span>
+                  </div>
+                  <div class="bencho-segments">
+                    <div class="bencho-seg filled"></div><div class="bencho-seg filled"></div><div class="bencho-seg filled"></div><div class="bencho-seg filled"></div><div class="bencho-seg filled"></div><div class="bencho-seg filled"></div><div class="bencho-seg partial"></div><div class="bencho-seg"></div><div class="bencho-seg"></div><div class="bencho-seg"></div>
+                  </div>
+                  <div style="font-size:11.5px;color:var(--ed-text-muted);">3.97 / 6.40 GiB · 配套字幕已就绪，完成后自动同名绑定</div>
+                </div>
+
+                <div class="dock-task-item">
+                  <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;">
+                    <div style="display:flex;align-items:center;gap:7px;min-width:0;">
+                      <span class="badge dot success">HTTP · 文件树</span>
+                      <strong style="font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">RJ01184290 - 雨夜咖啡馆与温柔耳语 [仅 FLAC + LRC]</strong>
+                    </div>
+                    <span class="mono" style="font-size:12px;color:var(--ed-text-secondary);">6.4 MB/s · 14/20 文件</span>
+                  </div>
+                  <div class="bencho-segments">
+                    <div class="bencho-seg filled"></div><div class="bencho-seg filled"></div><div class="bencho-seg filled"></div><div class="bencho-seg filled"></div><div class="bencho-seg filled"></div><div class="bencho-seg filled"></div><div class="bencho-seg filled"></div><div class="bencho-seg partial"></div><div class="bencho-seg"></div><div class="bencho-seg"></div>
+                  </div>
+                  <div style="font-size:11.5px;color:var(--ed-text-muted);">归档至 Audio/ASMR/ · 已自动跳过 1.84 GB WAV 目录</div>
+                </div>
+
+                <div class="dock-task-item">
+                  <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;">
+                    <div style="display:flex;align-items:center;gap:7px;min-width:0;">
+                      <span class="badge dot warn">BBDown · 混流</span>
+                      <strong style="font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">【4K60帧杜比视界】日本秋日京都漫步实拍 (3P合集)</strong>
+                    </div>
+                    <span class="mono" style="font-size:12px;color:var(--ed-text-secondary);">FFmpeg 混流 · 91%</span>
+                  </div>
+                  <div class="bencho-segments">
+                    <div class="bencho-seg filled"></div><div class="bencho-seg filled"></div><div class="bencho-seg filled"></div><div class="bencho-seg filled"></div><div class="bencho-seg filled"></div><div class="bencho-seg filled"></div><div class="bencho-seg filled"></div><div class="bencho-seg filled"></div><div class="bencho-seg filled"></div><div class="bencho-seg partial"></div>
+                  </div>
+                  <div style="font-size:11.5px;color:var(--ed-text-muted);">P03 无损封装与弹幕转 ASS 进行中</div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="dock-bar" id="dockToggleBar" role="button" tabindex="0" aria-expanded="false">
+            <span class="badge dot success">↓ 24.8 MB/s</span>
+            <div class="dock-headline">
+              <div class="dock-headline-top">
+                <strong id="dockLeadTitle">Dune.Part.Two.2024.1080p.BluRay + SubHD 简英双语.ass</strong>
+                <span class="mono" style="color:var(--ed-text-muted);" id="dockLeadCount">3 项进行中 · 62%</span>
+              </div>
+              <div class="bencho-segments" style="height:5px;">
+                <div class="bencho-seg filled"></div><div class="bencho-seg filled"></div><div class="bencho-seg filled"></div><div class="bencho-seg filled"></div><div class="bencho-seg filled"></div><div class="bencho-seg filled"></div><div class="bencho-seg partial"></div><div class="bencho-seg"></div><div class="bencho-seg"></div><div class="bencho-seg"></div>
+              </div>
+            </div>
+            <button type="button" class="ml-button sm" tabindex="-1">
+              <span id="dockBtnText">展开队列</span>
+              <svg id="dockChevronSvg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="transition:transform 200ms ease;"><path d="m18 15-6-6-6 6"/></svg>
+            </button>
+          </div>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <!-- 原生 Popover 动态筛选菜单（每个页面展示各自专属筛选字段） -->
+  <div id="filterPopover" popover="auto" class="dropdown-popover">
+    <div style="display:flex;justify-content:space-between;align-items:center;">
+      <strong style="font-size:13px;" id="filterPopoverTitle">筛选条件</strong>
+      <button type="button" class="ml-button sm ghost" onclick="resetStageFilter()">重置</button>
+    </div>
+    <div id="filterPopoverFields" style="display:grid;gap:10px;"></div>
+    <div style="display:flex;justify-content:flex-end;gap:6px;">
+      <button type="button" class="ml-button sm" onclick="filterPopover.hidePopover()">关闭</button>
+      <button type="button" class="ml-button primary sm" onclick="applyStageFilter()">应用筛选</button>
+    </div>
+  </div>
+
+  <!-- 原生 Dialog 1：ASMR 文件树选择弹窗（简洁平铺行，拒绝套娃） -->
+  <dialog id="asmrDialog" class="ml-dialog" closedby="any" aria-labelledby="asmrDialogTitle">
+    <div class="ml-dialog-head">
+      <h2 id="asmrDialogTitle" style="font-size:15px;">RJ01184290 · 文件树过滤下载</h2>
+      <form method="dialog">
+        <button type="submit" value="close" class="icon-btn-30" aria-label="关闭">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        </button>
+      </form>
+    </div>
+    <div class="ml-dialog-body">
+      <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">
+        <span style="font-size:13px;color:var(--ed-text-secondary);" id="asmrWorkName">雨夜咖啡馆与温柔耳语</span>
+        <div class="inline-switch">
+          <button type="button" class="pill-btn" aria-pressed="true" onclick="applyAsmrPreset(this, 'flac')">仅 FLAC + LRC</button>
+          <button type="button" class="pill-btn" aria-pressed="false" onclick="applyAsmrPreset(this, 'mp3')">轻量 MP3</button>
+          <button type="button" class="pill-btn" aria-pressed="false" onclick="applyAsmrPreset(this, 'all')">全选含 WAV</button>
+        </div>
+      </div>
+      <div id="asmrTreeNodes">
+        <div class="tree-item" data-kind="wav">
+          <label><input type="checkbox" class="asmr-check" data-mb="1840" /> WAV 无损原盘目录 (12 文件)</label>
+          <span class="mono" style="color:var(--ed-text-muted);">1.84 GB</span>
+        </div>
+        <div class="tree-item" data-kind="flac">
+          <label><input type="checkbox" class="asmr-check" data-mb="620" checked autofocus /> FLAC 无损目录 (12 文件)</label>
+          <span class="mono" style="color:var(--ed-text-muted);">620 MB</span>
+        </div>
+        <div class="tree-item" data-kind="mp3">
+          <label><input type="checkbox" class="asmr-check" data-mb="185" /> MP3 320kbps 目录 (12 文件)</label>
+          <span class="mono" style="color:var(--ed-text-muted);">185 MB</span>
+        </div>
+        <div class="tree-item" data-kind="lrc">
+          <label><input type="checkbox" class="asmr-check" data-mb="1" checked /> 中日双语 LRC / VTT 字幕 (12 文件)</label>
+          <span class="mono" style="color:var(--ed-text-muted);">1.2 MB</span>
+        </div>
+        <div class="tree-item" data-kind="img">
+          <label><input type="checkbox" class="asmr-check" data-mb="14" checked /> 封面与特典插画 (.jpg / .png)</label>
+          <span class="mono" style="color:var(--ed-text-muted);">14 MB</span>
+        </div>
+      </div>
+    </div>
+    <div class="ml-dialog-footer">
+      <span class="mono" style="font-size:12.5px;color:var(--ed-text-secondary);" id="asmrTotalSize">已选 635 MB → Audio/ASMR/</span>
+      <form method="dialog" style="display:flex;gap:8px;">
+        <button type="submit" value="cancel" class="ml-button">取消</button>
+        <button type="submit" value="confirm" class="ml-button primary">加入传输坞</button>
+      </form>
+    </div>
+  </dialog>
+
+  <!-- 原生 Dialog 2：设置与引擎中心（简洁平铺分隔，去灰壳套娃） -->
+  <dialog id="settingsDialog" class="ml-dialog" closedby="any" aria-labelledby="settingsDialogTitle">
+    <div class="ml-dialog-head">
+      <h2 id="settingsDialogTitle" style="font-size:15px;">设置与核心引擎中心</h2>
+      <form method="dialog">
+        <button type="submit" value="close" class="icon-btn-30" aria-label="关闭设置">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        </button>
+      </form>
+    </div>
+    <div class="ml-dialog-body">
+      <div class="flat-list">
+        <div class="flat-row">
+          <div class="flat-row-info">
+            <strong>外观模式</strong>
+            <small>亮色与暗色均独立遵循 L0–L4 五级表面阶梯</small>
+          </div>
+          <div class="inline-switch">
+            <button type="button" class="pill-btn" id="dlgLightBtn" aria-pressed="true" onclick="setTheme('light')">亮色</button>
+            <button type="button" class="pill-btn" id="dlgDarkBtn" aria-pressed="false" onclick="setTheme('dark')">暗色</button>
+          </div>
+        </div>
+        <div class="flat-row">
+          <div class="flat-row-info">
+            <strong>主题强调色</strong>
+            <small>默认 Mono 极简中性色；支持六套克制强调色</small>
+          </div>
+          <div class="accent-swatches">
+            <button type="button" class="swatch" aria-pressed="true" title="Mono" style="background:#18181b;" onclick="setAccent('mono', this)"></button>
+            <button type="button" class="swatch" aria-pressed="false" title="Cobalt" style="background:#2158c5;" onclick="setAccent('cobalt', this)"></button>
+            <button type="button" class="swatch" aria-pressed="false" title="Emerald" style="background:#146c4b;" onclick="setAccent('emerald', this)"></button>
+            <button type="button" class="swatch" aria-pressed="false" title="Amber" style="background:#d99b26;" onclick="setAccent('amber', this)"></button>
+            <button type="button" class="swatch" aria-pressed="false" title="Violet" style="background:#6d3ca6;" onclick="setAccent('violet', this)"></button>
+            <button type="button" class="swatch" aria-pressed="false" title="Crimson" style="background:#a62b49;" onclick="setAccent('crimson', this)"></button>
+            <button type="button" class="swatch" aria-pressed="false" title="Slate" style="background:#465a70;" onclick="setAccent('slate', this)"></button>
+          </div>
+        </div>
+        <div class="flat-row">
+          <div class="flat-row-info">
+            <strong>网络代理</strong>
+            <small>用于 Nyaa、The Pirate Bay、YouTube 与 asmr.one</small>
+          </div>
+          <input type="text" value="http://127.0.0.1:7897" style="width:210px;" aria-label="代理地址" />
+        </div>
+        <div class="flat-row">
+          <div class="flat-row-info">
+            <strong>可热更新核心引擎池</strong>
+            <small>aria2c · yt-dlp · BBDown · FFmpeg（无需重装客户端即可更新）</small>
+          </div>
+          <button type="button" class="ml-button sm" onclick="showToast('已校验 4 个核心引擎：均为最新稳定版')">检查更新</button>
+        </div>
+      </div>
+    </div>
+    <div class="ml-dialog-footer">
+      <span style="font-size:12px;color:var(--ed-text-muted);">所有偏好仅保存至本地 SQLite</span>
+      <form method="dialog"><button type="submit" value="save" class="ml-button primary">完成</button></form>
+    </div>
+  </dialog>
+
+  <div class="ml-toast" id="mlToast" role="status" aria-live="polite"></div>
+
+  <script>
+    // 1. 顶部便签页切换（流媒体页自动隐藏上方检索条避免双输入框打架）
+    const globalOmniWrap = document.getElementById('globalOmniWrap');
+    function switchStage(target) {
+      document.querySelectorAll('#folderTabs .folder-tab').forEach(t =>
+        t.setAttribute('aria-selected', String(t.dataset.stage === target))
+      );
+      document.querySelectorAll('.stage-view').forEach(v =>
+        v.classList.toggle('active', v.id === `stage-${target}`)
+      );
+      globalOmniWrap.hidden = (target === 'streaming');
+    }
+    document.querySelectorAll('#folderTabs .folder-tab').forEach(tab => {
+      tab.addEventListener('click', () => switchStage(tab.dataset.stage));
+    });
+
+    // 2. 动画页右侧 Mikan RSS 追番卡片折叠 / 展开
+    function toggleRssPanel() {
+      const wrap = document.getElementById('rssPanelWrap');
+      const collapsed = wrap.classList.toggle('collapsed');
+      document.getElementById('toggleRssLabel').textContent = collapsed ? '展开追番' : '收起追番';
+    }
+
+    // 3. 万能检索与原地嗅探
+    const omniInput = document.getElementById('omniInput');
+    const sniffRibbon = document.getElementById('sniffRibbon');
+    const sniffBadge = document.getElementById('sniffEngineBadge');
+    const sniffTitle = document.getElementById('sniffTitle');
+    let currentSniff = null;
+
+    function evaluateOmni(val) {
+      const s = val.trim();
+      if (!s) { sniffRibbon.classList.remove('visible'); currentSniff = null; return; }
+      if (s.includes('bilibili.com') || s.includes('b23.tv')) {
+        currentSniff = { engine: 'BBDown · B站专精', title: '已嗅探 B站 4K 多P视频：日本秋日京都漫步实拍', action: 'bili' };
+      } else if (/^RJ\d+/i.test(s) || s.includes('asmr.one')) {
+        currentSniff = { engine: 'asmr.one · Kikoeru API', title: `已识别音声作品 ${s.toUpperCase()}（支持过滤 FLAC + LRC）`, action: 'asmr', code: s.toUpperCase() };
+      } else if (s.startsWith('magnet:?')) {
+        currentSniff = { engine: 'aria2c · Magnet', title: '已识别磁力链接，可立即推送至 BT 引擎', action: 'download' };
+      } else if (s.includes('youtube.com') || s.includes('youtu.be')) {
+        currentSniff = { engine: 'yt-dlp · 流媒体', title: '已嗅探 YouTube 链接，支持原画混流或仅音频提取', action: 'ytb' };
+      } else {
+        sniffRibbon.classList.remove('visible'); currentSniff = null; return;
+      }
+      sniffBadge.textContent = currentSniff.engine;
+      sniffTitle.textContent = currentSniff.title;
+      sniffRibbon.classList.add('visible');
+    }
+    omniInput.addEventListener('input', () => evaluateOmni(omniInput.value));
+    function simulatePaste(text) { omniInput.value = text; omniInput.focus(); evaluateOmni(text); }
+    document.getElementById('sniffDownloadBtn').addEventListener('click', () => {
+      if (!currentSniff) return;
+      if (currentSniff.action === 'asmr') openAsmrModal(currentSniff.code || 'RJ01184290', '雨夜咖啡馆与温柔耳语 · 立体声助眠体验');
+      else enqueueTask(currentSniff.title, currentSniff.engine);
+      omniInput.value = '';
+      sniffRibbon.classList.remove('visible');
+    });
+    document.getElementById('sniffDetailBtn').addEventListener('click', () => {
+      if (!currentSniff) return;
+      if (currentSniff.action === 'asmr') openAsmrModal(currentSniff.code || 'RJ01184290', '雨夜咖啡馆与温柔耳语 · 立体声助眠体验');
+      else {
+        switchStage('streaming');
+        fillStreamDemo(currentSniff.action === 'ytb' ? 'ytb-asmr' : 'bili');
+      }
+      sniffRibbon.classList.remove('visible');
+    });
+    document.getElementById('omniActionBtn').addEventListener('click', () => {
+      if (currentSniff) document.getElementById('sniffDownloadBtn').click();
+      else showToast(`已检索：${omniInput.value || '最新热门资源'}`);
+    });
+
+    // 4. 通用分组胶囊
+    function selectGroup(btn) {
+      btn.parentElement.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', 'false'));
+      btn.setAttribute('aria-pressed', 'true');
+    }
+
+    // 5. 电影配对联动
+    function selectMovieSeed(row, label) {
+      document.querySelectorAll('#movieSeedRows tr').forEach(r => r.classList.remove('selected'));
+      row.classList.add('selected');
+      document.getElementById('selectedMovieLabel').textContent = label;
+    }
+
+    // 6. 专辑 ⇄ 下属 ASMR
+    let currentAudioBranch = 'albums';
+    function switchAudioBranch(branch) {
+      currentAudioBranch = branch;
+      const isAsmr = branch === 'asmr';
+      document.getElementById('tabAlbums').setAttribute('aria-pressed', String(!isAsmr));
+      document.getElementById('tabAsmr').setAttribute('aria-pressed', String(isAsmr));
+      document.getElementById('audioBranchAlbums').style.display = isAsmr ? 'none' : 'grid';
+      document.getElementById('audioBranchAsmr').style.display = isAsmr ? 'grid' : 'none';
+      document.getElementById('audioBranchHint').textContent = isAsmr
+        ? '专辑下属分类 · 对接 asmr.one (Kikoeru API) 文件树与 YouTube ASMR'
+        : '聚合 Nyaa Audio · KHInsider · Bandcamp · Soulseek (slskd)';
+      document.getElementById('audioSourceFilters').innerHTML = isAsmr
+        ? '<button type="button" class="pill-btn" aria-pressed="true" onclick="selectGroup(this)">全部</button><button type="button" class="pill-btn" aria-pressed="false" onclick="selectGroup(this)">asmr.one</button><button type="button" class="pill-btn" aria-pressed="false" onclick="selectGroup(this)">仅带 LRC</button><button type="button" class="pill-btn" aria-pressed="false" onclick="selectGroup(this)">YouTube</button>'
+        : '<button type="button" class="pill-btn" aria-pressed="true" onclick="selectGroup(this)">全部</button><button type="button" class="pill-btn" aria-pressed="false" onclick="selectGroup(this)">Nyaa Audio</button><button type="button" class="pill-btn" aria-pressed="false" onclick="selectGroup(this)">KHInsider</button><button type="button" class="pill-btn" aria-pressed="false" onclick="selectGroup(this)">Soulseek</button>';
+    }
+
+    // 7. 全新流媒体工作台交互（规格矩阵 + 多P勾选）
+    let currentQualityLabel = '4K HDR 60fps';
+    function selectQuality(btn, label, estSize) {
+      document.querySelectorAll('#qualityMatrix .quality-tile').forEach(t => t.setAttribute('aria-pressed', 'false'));
+      btn.setAttribute('aria-pressed', 'true');
+      currentQualityLabel = label;
+      document.getElementById('streamEstSize').textContent = estSize;
+    }
+    function toggleAllEpisodes() {
+      const boxes = [...document.querySelectorAll('.ep-chk')];
+      const allChecked = boxes.every(b => b.checked);
+      boxes.forEach(b => b.checked = !allChecked);
+      updateEpisodeCount();
+    }
+    function updateEpisodeCount() {
+      const boxes = [...document.querySelectorAll('.ep-chk')];
+      const count = boxes.filter(b => b.checked).length;
+      document.getElementById('streamPlaylistHeading').textContent = `分 P / 合集列表（已选 ${count} / ${boxes.length}）`;
+    }
+    document.addEventListener('change', (e) => { if (e.target.classList.contains('ep-chk')) updateEpisodeCount(); });
+
+    function fillStreamDemo(kind) {
+      const inp = document.getElementById('streamUrlInput');
+      const pill = document.getElementById('streamEnginePill');
+      const ptag = document.getElementById('streamPlatformTag');
+      const dur = document.getElementById('streamDurTag');
+      const title = document.getElementById('streamMetaTitle');
+      const sub = document.getElementById('streamMetaSub');
+      const hero = document.getElementById('streamHeroArt');
+      const asmrChk = document.getElementById('routeAsmrCheck');
+      if (kind === 'bili') {
+        inp.value = 'https://www.bilibili.com/video/BV1xx411c7mD';
+        pill.textContent = 'BBDown · B站';
+        ptag.textContent = 'BILIBILI · BV1xx411c7mD';
+        dur.textContent = '14:28';
+        title.textContent = '【4K60帧杜比视界】日本秋日京都漫步实拍 · 沉浸白噪音';
+        sub.textContent = 'UP主: 映像研究所 · 2026-10-18 · 归档至 Streaming/Bilibili/';
+        hero.className = 'video-preview-hero art-slate';
+        asmrChk.checked = false;
+      } else if (kind === 'ytb') {
+        inp.value = 'https://www.youtube.com/watch?v=studio_4k_master';
+        pill.textContent = 'yt-dlp · YouTube';
+        ptag.textContent = 'YOUTUBE · 4K HDR';
+        dur.textContent = '42:10';
+        title.textContent = 'Studio Live Session — 4K HDR 60fps Master Recording';
+        sub.textContent = 'Channel: Music Lab · 多语言字幕可用 · 归档至 Streaming/YouTube/';
+        hero.className = 'video-preview-hero art-sage';
+        asmrChk.checked = false;
+      } else {
+        inp.value = 'https://www.youtube.com/watch?v=asmr_3dio_rain';
+        pill.textContent = 'yt-dlp · ASMR 音频';
+        ptag.textContent = 'YOUTUBE · ASMR';
+        dur.textContent = '02:00:00';
+        title.textContent = '[ASMR] 3Dio 轻柔雨声与耳畔低语 2 小时助眠音频';
+        sub.textContent = 'Channel: Whisper Studio · 自动归档至 Audio/ASMR/';
+        hero.className = 'video-preview-hero art-plum';
+        asmrChk.checked = true;
+        const audioTile = document.querySelectorAll('#qualityMatrix .quality-tile')[3];
+        selectQuality(audioTile, '仅提取音频 (FLAC/Opus)', '约 86 MB');
+      }
+    }
+    function parseStreamFromBar() {
+      const v = document.getElementById('streamUrlInput').value;
+      if (v.includes('bilibili') || v.includes('b23.tv')) fillStreamDemo('bili');
+      else if (v.toLowerCase().includes('asmr')) fillStreamDemo('ytb-asmr');
+      else fillStreamDemo('ytb');
+      showToast('已解析音视频轨道与剧集列表');
+    }
+
+    // 8. 底部悬浮传输坞
+    const transferDock = document.getElementById('transferDock');
+    const dockToggleBar = document.getElementById('dockToggleBar');
+    function toggleDock(force) {
+      const expanded = force !== undefined ? force : !transferDock.classList.contains('expanded');
+      transferDock.classList.toggle('expanded', expanded);
+      dockToggleBar.setAttribute('aria-expanded', String(expanded));
+      document.getElementById('dockBtnText').textContent = expanded ? '收起队列' : '展开队列';
+      document.getElementById('dockChevronSvg').style.transform = expanded ? 'rotate(180deg)' : 'rotate(0deg)';
+    }
+    dockToggleBar.addEventListener('click', () => toggleDock());
+    dockToggleBar.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleDock(); } });
+
+    let activeTasks = 3;
+    function enqueueTask(title, engine) {
+      activeTasks++;
+      document.getElementById('dockLeadTitle').textContent = title;
+      document.getElementById('dockLeadCount').textContent = `${activeTasks} 项进行中 · 12%`;
+      document.getElementById('dockTotalBadge').textContent = `${activeTasks} 项进行中 · 磁盘剩余 418 GB`;
+      const row = document.createElement('div');
+      row.className = 'dock-task-item';
+      row.innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;">
+          <div style="display:flex;align-items:center;gap:7px;min-width:0;">
+            <span class="badge dot info">${engine}</span>
+            <strong style="font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${title}</strong>
+          </div>
+          <span class="mono" style="font-size:12px;color:var(--ed-text-secondary);">9.2 MB/s · 12%</span>
+        </div>
+        <div class="bencho-segments">
+          <div class="bencho-seg filled"></div><div class="bencho-seg partial"></div><div class="bencho-seg"></div><div class="bencho-seg"></div><div class="bencho-seg"></div><div class="bencho-seg"></div><div class="bencho-seg"></div><div class="bencho-seg"></div><div class="bencho-seg"></div><div class="bencho-seg"></div>
+        </div>
+        <div style="font-size:11.5px;color:var(--ed-text-muted);">已派发至 ${engine}，下载完成后将自动归档</div>
+      `;
+      document.getElementById('dockTaskList').prepend(row);
+      showToast(`已加入底部传输坞：${title}`);
+    }
+
+    // 9. ASMR 文件树 Dialog 与设置 Dialog
+    const asmrDialog = document.getElementById('asmrDialog');
+    let curAsmr = '';
+    function openAsmrModal(rj, name) {
+      curAsmr = `${rj} - ${name}`;
+      document.getElementById('asmrDialogTitle').textContent = `${rj} · 文件树过滤下载`;
+      document.getElementById('asmrWorkName').textContent = name;
+      updateAsmrSize();
+      asmrDialog.showModal();
+    }
+    function applyAsmrPreset(btn, preset) {
+      selectGroup(btn);
+      document.querySelectorAll('#asmrTreeNodes .tree-item').forEach(node => {
+        const k = node.dataset.kind;
+        const chk = node.querySelector('input');
+        if (preset === 'flac') chk.checked = (k === 'flac' || k === 'lrc' || k === 'img');
+        else if (preset === 'mp3') chk.checked = (k === 'mp3' || k === 'lrc' || k === 'img');
+        else chk.checked = true;
+      });
+      updateAsmrSize();
+    }
+    function updateAsmrSize() {
+      let mb = 0;
+      document.querySelectorAll('.asmr-check:checked').forEach(c => mb += Number(c.dataset.mb || 0));
+      const str = mb >= 1024 ? `${(mb / 1024).toFixed(2)} GB` : `${mb} MB`;
+      document.getElementById('asmrTotalSize').textContent = `已选 ${str} → Audio/ASMR/`;
+    }
+    document.querySelectorAll('.asmr-check').forEach(c => c.addEventListener('change', updateAsmrSize));
+    asmrDialog.addEventListener('close', () => {
+      const v = asmrDialog.returnValue;
+      asmrDialog.returnValue = '';
+      if (v === 'confirm') enqueueTask(curAsmr, 'HTTP · 文件树');
+    });
+
+    const settingsDialog = document.getElementById('settingsDialog');
+    document.getElementById('openSettingsBtn').addEventListener('click', () => settingsDialog.showModal());
+    settingsDialog.addEventListener('close', () => { settingsDialog.returnValue = ''; });
+
+    function setTheme(theme) {
+      document.documentElement.dataset.theme = theme;
+      document.getElementById('dlgLightBtn').setAttribute('aria-pressed', String(theme === 'light'));
+      document.getElementById('dlgDarkBtn').setAttribute('aria-pressed', String(theme === 'dark'));
+      document.getElementById('themeIcon').innerHTML = theme === 'dark'
+        ? '<circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/>'
+        : '<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>';
+    }
+    document.getElementById('themeToggleBtn').addEventListener('click', () => {
+      setTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark');
+    });
+    function setAccent(accent, btn) {
+      document.documentElement.dataset.accent = accent;
+      document.querySelectorAll('.swatch').forEach(s => s.setAttribute('aria-pressed', 'false'));
+      btn.setAttribute('aria-pressed', 'true');
+      showToast(`已切换强调色：${accent}`);
+    }
+    document.getElementById('proxyBadge').addEventListener('click', (e) => {
+      const b = e.currentTarget;
+      const isOn = b.classList.toggle('success');
+      b.textContent = isOn ? '代理 :7897' : '直连模式';
+      showToast(isOn ? '已开启本地代理 (127.0.0.1:7897)' : '已切换为直连模式');
+    });
+
+    // 10. 每页专属动态 Popover 筛选菜单（精准锚定 + 已选计数角标）
+    const STAGE_FILTERS = {
+      anime: {
+        title: '动画 · 筛选条件',
+        fields: [
+          { label: '分辨率与封装', options: ['全部规格', '1080P HEVC-10bit', '4K / BDRip 无损', '720P 轻量'] },
+          { label: '字幕语言', options: ['全部字幕', '简繁双语内封', '仅简体中文', '外挂 / 生肉 Raw'] },
+          { label: '排序方式', options: ['做种数优先', '最新发布时间', '文件体积升序'] }
+        ]
+      },
+      movie: {
+        title: '电影与字幕 · 筛选条件',
+        fields: [
+          { label: '发行画质', options: ['全部画质', '2160p UHD REMUX / DV', '2160p WEB-DL', '1080p BluRay x265'] },
+          { label: '字幕匹配语言', options: ['简英双语优先', '仅简体中文', '繁英双语', '不限语言'] },
+          { label: '最低做种数', options: ['不限', '≥ 50 做种', '≥ 200 高速做种'] }
+        ]
+      },
+      audio: {
+        title: '专辑 / 音频 · 筛选条件',
+        fields: [
+          { label: '音质规格', options: ['全部音质', 'Hi-Res FLAC 24bit', '无损 FLAC 16bit / WAV', 'MP3 320kbps'] },
+          { label: '音乐类别', options: ['全部类别', '二次元 / ACG / 游戏 OST', '欧美 / 流行 / 电子', '古典 / 爵士'] },
+          { label: '附属内容', options: ['不限', '仅看含扫图 Booklet / CUE', '仅看 MusicBrainz 已匹配'] }
+        ]
+      },
+      asmr: {
+        title: 'ASMR 音声 · 筛选条件',
+        fields: [
+          { label: '字幕要求', options: ['仅看带 LRC / VTT 字幕', '全部作品'] },
+          { label: '默认文件树过滤', options: ['仅 FLAC + LRC（跳过 WAV）', '轻量 MP3 + LRC', '保留全部原盘文件'] },
+          { label: '排序方式', options: ['销量 / 热度优先', '最新上架', '好评率优先'] }
+        ]
+      },
+      streaming: {
+        title: '流媒体解析 · 轨道筛选',
+        fields: [
+          { label: '视频编码优先', options: ['HEVC (H.265) 优先', 'AV1 优先', 'AVC (H.264) 强兼容'] },
+          { label: '音频轨道优先', options: ['杜比全景声 / Hi-Res 优先', '无损 FLAC / 最高 Opus', '标准 AAC'] },
+          { label: '下载代理策略', options: ['按站点规则自动分流', '强制走本地代理', '强制直连'] }
+        ]
+      }
+    };
+
+    const filterPopover = document.getElementById('filterPopover');
+    let activeFilterBtn = null;
+    let activeFilterKey = 'anime';
+
+    function openStageFilter(btn, key) {
+      activeFilterBtn = btn;
+      activeFilterKey = key;
+      const cfg = STAGE_FILTERS[key] || STAGE_FILTERS.anime;
+      document.getElementById('filterPopoverTitle').textContent = cfg.title;
+      document.getElementById('filterPopoverFields').innerHTML = cfg.fields.map(f => `
+        <label class="ml-field">
+          <span>${f.label}</span>
+          <select>${f.options.map(o => `<option>${o}</option>`).join('')}</select>
+        </label>
+      `).join('');
+
+      const r = btn.getBoundingClientRect();
+      filterPopover.style.top = `${Math.round(r.bottom + 6)}px`;
+      filterPopover.style.left = `${Math.max(12, Math.min(r.right - 310, window.innerWidth - 322))}px`;
+      filterPopover.showPopover();
+    }
+
+    function applyStageFilter() {
+      const selects = [...document.querySelectorAll('#filterPopoverFields select')];
+      const activeCount = selects.filter(s => s.selectedIndex > 0).length;
+      if (activeFilterBtn) {
+        activeFilterBtn.classList.toggle('has-filter', activeCount > 0);
+        const oldBadge = activeFilterBtn.querySelector('.filter-count');
+        if (oldBadge) oldBadge.remove();
+        if (activeCount > 0) {
+          const badge = document.createElement('span');
+          badge.className = 'filter-count';
+          badge.textContent = String(activeCount);
+          activeFilterBtn.appendChild(badge);
+        }
+      }
+      filterPopover.hidePopover();
+      showToast(activeCount > 0 ? `已应用 ${activeCount} 项筛选条件` : '已恢复默认筛选');
+    }
+
+    function resetStageFilter() {
+      document.querySelectorAll('#filterPopoverFields select').forEach(s => s.selectedIndex = 0);
+      applyStageFilter();
+    }
+
+    if (!('closedBy' in HTMLDialogElement.prototype)) {
+      const outside = (e, d) => {
+        const r = d.getBoundingClientRect();
+        return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+      };
+      for (const dlg of document.querySelectorAll('dialog[closedby="any"]')) {
+        let downOut = false;
+        dlg.addEventListener('pointerdown', e => { downOut = outside(e, dlg); });
+        dlg.addEventListener('pointerup', e => { if (downOut && outside(e, dlg)) dlg.close(); });
+      }
+    }
+
+    window.addEventListener('keydown', (e) => {
+      if ((e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === 'k' || e.key.toLowerCase() === 'f')) {
+        e.preventDefault();
+        if (!globalOmniWrap.hidden) omniInput.focus();
+        else document.getElementById('streamUrlInput').focus();
+      }
+    });
+
+    let toastTimer;
+    function showToast(msg) {
+      const el = document.getElementById('mlToast');
+      el.textContent = msg;
+      el.classList.add('show');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => el.classList.remove('show'), 2400);
+    }
+  </script>
+</body>
+</html>

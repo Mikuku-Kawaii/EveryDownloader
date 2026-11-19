@@ -1,0 +1,3 @@
+interface:
+  display_name: "MirLOCI UI 组件开发"
+  short_description: "开发和验证 MirLOCI 共享组件、语义主题、焦点与资源生命周期"
