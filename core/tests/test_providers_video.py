@@ -152,7 +152,7 @@ async def test_mikan_search_and_classic_feed(query, path, params):
 @pytest.mark.parametrize(("provider", "url", "query", "count"), [
     (NyaaProvider(), "https://nyaa.si/", "", 2),
     (MikanProvider(), "https://mikanani.me/RSS/Classic", "", 2),
-    (TpbProvider(), "https://apibay.org/q.php", _DUNE, 3),
+    (TpbProvider(), "https://apibay.org/q.php", _DUNE, 1),
 ])
 async def test_torrent_sources_fall_back_on_timeout(provider, url, query, count):
     """超时返回明确的失败状态和不可误用的离线样本。"""
@@ -179,7 +179,7 @@ async def test_apibay_magnet_tags_seeders_and_quality_filters():
     with respx.mock as mock:
         mock.get("https://apibay.org/q.php", params={"q": _DUNE, "cat": "200"}).respond(json=_TPB)
         provider = TpbProvider()
-        items, health = await provider.search(_DUNE, {}, 1, _SETTINGS)
+        items, health = await provider.search(f"  {_DUNE}  ", {}, 1, _SETTINGS)
         web, _ = await provider.search(_DUNE, {"quality": "2160p WEB-DL", "min_seeders": 800}, 1, _SETTINGS)
         bluray, _ = await provider.search(_DUNE, {"quality": "1080p BluRay x265", "min_seeders": 1000}, 1, _SETTINGS)
         empty, empty_health = await provider.search(_DUNE, {"quality": "4K REMUX", "min_seeders": 700}, 1, _SETTINGS)
@@ -192,6 +192,42 @@ async def test_apibay_magnet_tags_seeders_and_quality_filters():
     magnet = parse_qs(urlsplit(items[0].download_payload.magnet).query)
     assert magnet["xt"] == [f"urn:btih:{_HASH.lower()}"] and magnet["dn"] == [_TPB[0]["name"]]
     assert len(magnet["tr"]) >= 1 and magnet["tr"][0].startswith("udp://")
+
+
+@pytest.mark.parametrize("query", ["", " \t "])
+async def test_apibay_loads_popular_hd_movies_for_blank_query(query):
+    """空关键词读取高清电影热门榜，并保留接口顺序。"""
+    with respx.mock as mock:
+        route = mock.get("https://apibay.org/precompiled/data_top100_207.json").respond(json=_TPB)
+        items, health = await TpbProvider().search(query, {}, 1, _SETTINGS)
+    assert route.call_count == 1 and not route.calls.last.request.url.query
+    assert health.ok and health.count == 3
+    assert [item.title for item in items] == [row["name"] for row in _TPB if row["id"] != "0"]
+    assert all(item.download_payload.magnet for item in items)
+
+
+async def test_apibay_popular_movies_snapshot_and_title_filtering():
+    """热门榜不可达时显示五部不同电影，搜索时按片名筛选。"""
+    provider = TpbProvider()
+    with respx.mock as mock:
+        mock.get("https://apibay.org/precompiled/data_top100_207.json").mock(side_effect=httpx.ConnectError)
+        mock.get("https://apibay.org/q.php").mock(side_effect=httpx.ConnectError)
+        items, health = await provider.search(" \t ", {}, 1, _SETTINGS)
+        assert not health.ok and len(items) == health.count == 5
+        assert "离线快照" in health.message
+        assert all(item.metadata.model_extra["is_fallback"] is True for item in items)
+        assert all(not item.download_payload.magnet and not item.download_payload.torrent_url for item in items)
+        titles = [
+            "Oppenheimer (2023)", "Interstellar (2014)", "Blade Runner 2049 (2017)",
+            "Spirited Away (2001)", "Dune: Part Two (2024)",
+        ]
+        assert all(title in item.title for title, item in zip(titles, items))
+
+        for query, index in (("  STELLAR ", 1), ("dUnE", 4), ("沙丘", 4), ("Dune Part Two", 4)):
+            matches, _ = await provider.search(query, {}, 1, _SETTINGS)
+            assert matches == [items[index]]
+        missing, _ = await provider.search("未收录的电影", {}, 1, _SETTINGS)
+        assert missing == []
 
 
 async def test_tmdb_uses_localized_search_and_external_ids():

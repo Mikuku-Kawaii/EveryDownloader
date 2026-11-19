@@ -337,6 +337,14 @@ class TaskOrchestrator:
                 await self.db.delete_task(task_id)
                 await self.events.task_deleted(task_id, await self._summary_locked())
 
+    async def clear_completed(self) -> int:
+        """清理已完成和已取消的任务记录，并广播最新任务快照。"""
+        async with self._commands, self._lock:
+            removed = await self.db.clear_completed()
+            snapshot = await self._list_locked()
+            await self.events.broadcast({"type": "snapshot", **snapshot.model_dump(mode="json")})
+            return removed
+
     async def pause_all(self) -> int:
         """暂停所有正在排队或执行的任务。"""
         async with self._commands:
