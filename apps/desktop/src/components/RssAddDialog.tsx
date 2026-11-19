@@ -1,0 +1,152 @@
+import { useEffect, useRef, useState } from 'react';
+import { X } from 'lucide-react';
+import { api } from '@/api/client';
+import { useAppStore } from '@/store/useAppStore';
+import { attachDialogLightDismissFallback } from '@/utils/dialogFallback';
+
+export function RssAddDialog() {
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const open = useAppStore((s) => s.rssAddDialogOpen);
+  const setOpen = useAppStore((s) => s.setRssAddDialogOpen);
+  const refreshRss = useAppStore((s) => s.refreshRss);
+  const showToast = useAppStore((s) => s.showToast);
+
+  const [title, setTitle] = useState('');
+  const [subgroup, setSubgroup] = useState('LoliHouse');
+  const [feedUrl, setFeedUrl] = useState('');
+  const [includeRegex, setIncludeRegex] = useState('1080P');
+  const [scheduleHint, setScheduleHint] = useState('每周更新');
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    const dlg = dialogRef.current;
+    if (!dlg) return;
+    return attachDialogLightDismissFallback(dlg);
+  }, []);
+
+  useEffect(() => {
+    const dlg = dialogRef.current;
+    if (!dlg) return;
+    if (open) {
+      if (!dlg.open) dlg.showModal();
+    } else if (dlg.open) {
+      dlg.close();
+    }
+  }, [open]);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!title.trim() || !feedUrl.trim()) {
+      showToast('请填写番剧标题和 Mikan RSS 地址', 'warn');
+      return;
+    }
+    setSaving(true);
+    try {
+      await api.createRss({
+        title: title.trim(),
+        subgroup: subgroup.trim() || '全部字幕组',
+        feed_url: feedUrl.trim(),
+        include_regex: includeRegex.trim(),
+        schedule_hint: scheduleHint.trim() || '定时同步',
+      });
+      await refreshRss();
+      showToast(`已添加追番订阅：${title.trim()}`, 'success');
+      setTitle('');
+      setFeedUrl('');
+      setOpen(false);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '添加订阅失败', 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <dialog
+      ref={dialogRef}
+      className="ml-dialog"
+      style={{ inlineSize: 'min(34rem, calc(100% - 2rem))' }}
+      {...({ closedby: 'any' } as Record<string, unknown>)}
+      aria-labelledby="rssAddTitle"
+      onClose={() => setOpen(false)}
+    >
+      <div className="ml-dialog-head">
+        <h2 id="rssAddTitle" style={{ fontSize: 15 }}>
+          添加 Mikan RSS 自动追番
+        </h2>
+        <button type="button" className="icon-btn-30" aria-label="关闭" onClick={() => setOpen(false)}>
+          <X />
+        </button>
+      </div>
+
+      <form onSubmit={(e) => void handleSubmit(e)}>
+        <div className="ml-dialog-body">
+          <label className="ml-field">
+            <span>番剧与规则名称</span>
+            <input
+              type="text"
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              placeholder="例如：胆大党 · ANi 1080P"
+              required
+            />
+          </label>
+
+          <label className="ml-field">
+            <span>Mikan RSS Feed URL</span>
+            <input
+              type="url"
+              value={feedUrl}
+              onChange={(e) => setFeedUrl(e.target.value)}
+              placeholder="https://mikanani.me/RSS/Bangumi?bangumiId=..."
+              required
+            />
+          </label>
+
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+            <label className="ml-field">
+              <span>字幕组</span>
+              <input
+                type="text"
+                value={subgroup}
+                onChange={(e) => setSubgroup(e.target.value)}
+                placeholder="LoliHouse / ANi"
+              />
+            </label>
+            <label className="ml-field">
+              <span>更新周期标注</span>
+              <input
+                type="text"
+                value={scheduleHint}
+                onChange={(e) => setScheduleHint(e.target.value)}
+                placeholder="周四更新"
+              />
+            </label>
+          </div>
+
+          <label className="ml-field">
+            <span>包含关键词 / 正则过滤（可选）</span>
+            <input
+              type="text"
+              value={includeRegex}
+              onChange={(e) => setIncludeRegex(e.target.value)}
+              placeholder="1080P|HEVC"
+            />
+          </label>
+        </div>
+
+        <div className="ml-dialog-footer">
+          <span style={{ fontSize: 12, color: 'var(--ed-text-muted)' }}>每 30 分钟自动拉取匹配新话</span>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button type="button" className="ml-button" onClick={() => setOpen(false)}>
+              取消
+            </button>
+            <button type="submit" className="ml-button primary" disabled={saving}>
+              {saving ? '添加中…' : '保存订阅'}
+            </button>
+          </div>
+        </div>
+      </form>
+    </dialog>
+  );
+}
