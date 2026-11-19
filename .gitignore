@@ -12,6 +12,10 @@ dist/
 build/
 apps/desktop/dist/
 apps/desktop/src-tauri/target/
+apps/desktop/src-tauri/binaries/*.exe
+core/build/
+core/dist/
+core/*.spec
 
 # Local runtime & temporary files
 .tmp/

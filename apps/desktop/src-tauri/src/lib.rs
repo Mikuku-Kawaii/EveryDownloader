@@ -1,12 +1,21 @@
 use serde::Serialize;
+use std::io::{BufRead, BufReader};
 use std::net::TcpListener;
+use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::sync::Mutex;
+use std::sync::{mpsc, Mutex};
+use std::time::Duration;
 use tauri::{
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     AppHandle, Manager, State, WindowEvent,
 };
+
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// 暴露给前端 WebView 的 Sidecar 运行时连接信息
 #[derive(Clone, Serialize)]
@@ -51,7 +60,7 @@ fn window_hide_to_tray(app: AppHandle) {
     }
 }
 
-/// 分配一个本机空闲端口（开发模式若设置 ED_PORT 则复用指定端口）
+/// 分配一个本机空闲端口（若显式设置 ED_PORT 则复用指定端口）
 fn pick_port() -> u16 {
     if let Ok(raw) = std::env::var("ED_PORT") {
         if let Ok(port) = raw.parse::<u16>() {
@@ -64,34 +73,83 @@ fn pick_port() -> u16 {
         .unwrap_or(18765)
 }
 
-/// 尝试在本地工作区拉起 Python FastAPI Sidecar（外部已手动启动时静默跳过）
-fn spawn_sidecar_if_needed(port: u16, token: &str) -> Option<Child> {
+/// 查找已打包的独立 Sidecar 可执行文件
+fn locate_bundled_sidecar() -> Option<PathBuf> {
+    let exe_dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
+    let candidates = [
+        exe_dir.join("everydownloader-core.exe"),
+        exe_dir.join("everydownloader-core-x86_64-pc-windows-msvc.exe"),
+        exe_dir.join("binaries").join("everydownloader-core.exe"),
+        exe_dir
+            .join("binaries")
+            .join("everydownloader-core-x86_64-pc-windows-msvc.exe"),
+    ];
+    candidates.into_iter().find(|p| p.is_file())
+}
+
+/// 拉起本地 FastAPI Sidecar 并短暂等待 READY:<port> 就绪信号
+fn spawn_sidecar_if_needed(port: u16, token: &str) -> (u16, Option<Child>) {
     if std::env::var("ED_EXTERNAL_BACKEND").is_ok() {
-        return None;
+        return (port, None);
     }
 
-    let core_dir = std::path::PathBuf::from("../../core");
-    if !core_dir.exists() {
-        return None;
+    let mut cmd = if let Some(bin) = locate_bundled_sidecar() {
+        let mut c = Command::new(bin);
+        c.args(["--port", &port.to_string(), "--token", token]);
+        c
+    } else {
+        let core_dir = PathBuf::from("../../core");
+        if !core_dir.exists() {
+            return (port, None);
+        }
+        let mut c = Command::new("uv");
+        c.args([
+            "run",
+            "--directory",
+            &core_dir.to_string_lossy(),
+            "python",
+            "-m",
+            "app.main",
+            "--port",
+            &port.to_string(),
+            "--token",
+            token,
+        ]);
+        c
+    };
+
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+
+    let Ok(mut child) = cmd.spawn() else {
+        return (port, None);
+    };
+
+    // 异步读取 READY:<port>，最多等待 6 秒避免阻塞窗口弹出
+    let mut ready_port = port;
+    if let Some(stdout) = child.stdout.take() {
+        let (tx, rx) = mpsc::channel::<u16>();
+        std::thread::spawn(move || {
+            let reader = BufReader::new(stdout);
+            for line in reader.lines().map_while(Result::ok) {
+                if let Some(raw) = line.trim().strip_prefix("READY:") {
+                    if let Ok(p) = raw.parse::<u16>() {
+                        let _ = tx.send(p);
+                        break;
+                    }
+                }
+            }
+        });
+        if let Ok(p) = rx.recv_timeout(Duration::from_secs(6)) {
+            ready_port = p;
+        }
     }
 
-    let mut cmd = Command::new("uv");
-    cmd.args([
-        "run",
-        "--directory",
-        &core_dir.to_string_lossy(),
-        "python",
-        "-m",
-        "app.main",
-        "--port",
-        &port.to_string(),
-        "--token",
-        token,
-    ])
-    .stdout(Stdio::inherit())
-    .stderr(Stdio::inherit());
-
-    cmd.spawn().ok()
+    (ready_port, Some(child))
 }
 
 /// 优雅回收 Sidecar 子进程，避免 Windows 僵尸进程残留
@@ -117,7 +175,11 @@ fn generate_session_token() -> String {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let port = if cfg!(debug_assertions) { 18765 } else { pick_port() };
+    let initial_port = if cfg!(debug_assertions) {
+        18765
+    } else {
+        pick_port()
+    };
     let token = std::env::var("ED_SESSION_TOKEN")
         .ok()
         .filter(|s| !s.trim().is_empty())
@@ -128,10 +190,10 @@ pub fn run() {
                 generate_session_token()
             }
         });
-    let child = if cfg!(debug_assertions) {
-        None
+    let (port, child) = if cfg!(debug_assertions) {
+        (initial_port, None)
     } else {
-        spawn_sidecar_if_needed(port, &token)
+        spawn_sidecar_if_needed(initial_port, &token)
     };
 
     let sidecar_state = SidecarState {
@@ -148,8 +210,15 @@ pub fn run() {
             window_hide_to_tray
         ])
         .setup(|app| {
-            let show_item = MenuItem::with_id(app, "show", "显示 EveryDownloader", true, None::<&str>)?;
-            let quit_item = MenuItem::with_id(app, "quit", "完全退出（暂停任务并关闭引擎）", true, None::<&str>)?;
+            let show_item =
+                MenuItem::with_id(app, "show", "显示 EveryDownloader", true, None::<&str>)?;
+            let quit_item = MenuItem::with_id(
+                app,
+                "quit",
+                "完全退出（暂停任务并关闭引擎）",
+                true,
+                None::<&str>,
+            )?;
             let menu = Menu::with_items(app, &[&show_item, &quit_item])?;
 
             let _tray = TrayIconBuilder::new()
