@@ -22,6 +22,7 @@ from app.core.models import (
     DownloadTask,
     EngineCheckUpdatesResponse,
     EngineListResponse,
+    EngineType,
     EngineUpdateResponse,
     HealthResponse,
     MediaCategory,
@@ -40,9 +41,12 @@ from app.core.models import (
     UpdateRssRequest,
 )
 from app.core.orchestrator import TaskOrchestrator
+from app.core.rss_scheduler import RssScheduler
 from app.db import Database
 from app.engines.base import EngineError, EngineRegistry
+from app.engines.manager import EngineManager
 from app.providers import ProviderRegistry
+from app.providers.movie import search_all_subtitles
 
 logger = logging.getLogger(__name__)
 
@@ -70,6 +74,9 @@ class ApiServices:
     started_at: float
     rss_sync: RssSync | None = None
     on_shutdown: Callable[[], None] | None = None
+    engine_manager: EngineManager | None = None
+    rss_scheduler: RssScheduler | None = None
+    use_default_subtitles: bool = False
 
     def token_matches(self, token: str | None) -> bool:
         """空 Token 对应开发模式，其余模式校验会话 Token。"""
@@ -212,6 +219,10 @@ async def subtitle_search(
 ) -> SubtitleSearchResponse:
     """按优先顺序查询已注册的字幕源。"""
     sources = services.providers.subtitle_providers
+    if services.use_default_subtitles:
+        settings = await services.db.get_settings()
+        return await search_all_subtitles(q, imdb_id, source, lang, settings, providers=sources)
+
     providers = list(sources.values())
     if source != "all":
         selected = sources.get(source.casefold())
@@ -356,20 +367,29 @@ async def get_settings(services: Services) -> AppSettings:
 
 @api.put("/settings")
 async def put_settings(body: AppSettings, services: Services) -> AppSettings:
-    """保存设置并应用新的任务并发限制。"""
+    """保存设置并更新任务并发限制和 RSS 同步周期。"""
     await services.orchestrator.save_settings(body)
+    if services.rss_scheduler is not None:
+        services.rss_scheduler.set_interval(body.rss_interval_minutes)
     return body
 
 
 @api.get("/engines")
 async def list_engines(services: Services) -> EngineListResponse:
     """查询下载引擎状态。"""
+    if services.engine_manager is not None:
+        settings = await services.db.get_settings()
+        return EngineListResponse(engines=await services.engine_manager.list_statuses(settings))
     return EngineListResponse(engines=await services.engines.list_statuses())
 
 
 @api.post("/engines/check-updates")
 async def check_engine_updates(services: Services) -> EngineCheckUpdatesResponse:
     """重新检查各引擎更新状态。"""
+    if services.engine_manager is not None:
+        settings = await services.db.get_settings()
+        engines, message = await services.engine_manager.check_updates(settings)
+        return EngineCheckUpdatesResponse(engines=engines, message=message)
     return EngineCheckUpdatesResponse(
         engines=await services.engines.list_statuses(check_updates=True),
         message="已检查下载引擎更新状态",
@@ -380,6 +400,16 @@ async def check_engine_updates(services: Services) -> EngineCheckUpdatesResponse
 async def update_engine(engine_name: str, services: Services) -> EngineUpdateResponse:
     """调用已注册引擎的更新入口。"""
     engine = services.engines.get_by_name(engine_name)
+    if services.engine_manager is not None and (engine is None or engine.engine_type != EngineType.HTTP_TREE):
+        settings = await services.db.get_settings()
+        try:
+            ok, updated, message = await services.engine_manager.update_engine(engine_name, settings)
+        except EngineError as exc:
+            raise ApiError(404, "ENGINE_NOT_FOUND", str(exc)) from exc
+        if not ok:
+            raise ApiError(502, "ENGINE_UPDATE_FAILED", message)
+        return EngineUpdateResponse(engine=updated, message=message)
+
     if engine is None:
         if services.engines.known_name(engine_name):
             raise ApiError(503, "ENGINE_UNAVAILABLE", "下载引擎尚未接入")

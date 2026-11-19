@@ -1,5 +1,7 @@
 """电影、电影元数据与字幕数据源。"""
 
+from collections.abc import Mapping
+
 from app.core.models import AppSettings, ProviderHealth, SubtitleItem, SubtitleSearchResponse
 from app.providers.base import SubtitleProvider
 from app.providers.movie.opensubtitles import OpenSubtitlesProvider
@@ -35,12 +37,12 @@ def _subtitle_snapshot(query: str, imdb_id: str | None, lang: str | None) -> lis
 
 
 async def search_all_subtitles(
-    query: str, imdb_id: str | None, source: str | None, lang: str | None, settings: AppSettings
+    query: str, imdb_id: str | None, source: str | None, lang: str | None, settings: AppSettings,
+    *, providers: Mapping[str, SubtitleProvider] | None = None,
 ) -> SubtitleSearchResponse:
     """从主源开始查找可匹配字幕，保留各次尝试的状态。"""
-    providers: dict[str, SubtitleProvider] = {
-        provider.name: provider for provider in (SubHdProvider(), ZimukuProvider(), OpenSubtitlesProvider())
-    }
+    if providers is None:
+        providers = {provider.name: provider for provider in (SubHdProvider(), ZimukuProvider(), OpenSubtitlesProvider())}
     source = (source or "all").strip().casefold()
     if source != "all" and source not in providers:
         return SubtitleSearchResponse(

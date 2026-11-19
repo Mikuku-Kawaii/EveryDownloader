@@ -4,7 +4,7 @@ import argparse
 import logging
 import socket
 from collections.abc import AsyncIterator, Callable
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from time import monotonic
 
 import uvicorn
@@ -20,9 +20,16 @@ from app.config import Settings
 from app.core.events import EventBroadcaster
 from app.core.models import EngineType
 from app.core.orchestrator import Postprocessor, TaskNotFound, TaskOrchestrator, TaskStateError
+from app.core.postprocessor import PostProcessorPipeline
+from app.core.rss_scheduler import RssScheduler
 from app.db import Database
 from app.engines.base import EngineRegistry, HttpTreeEngine
+from app.engines.manager import EngineManager, register_default_engines
 from app.providers import ProviderRegistry
+from app.providers.anime import MikanProvider, NyaaProvider
+from app.providers.audio import register_audio_providers
+from app.providers.movie import OpenSubtitlesProvider, SubHdProvider, TmdbProvider, TpbProvider, ZimukuProvider
+from app.providers.streaming import StreamSniffer
 
 logger = logging.getLogger(__name__)
 
@@ -30,6 +37,19 @@ logger = logging.getLogger(__name__)
 def _error(status_code: int, code: str, detail: str, headers: dict[str, str] | None = None) -> JSONResponse:
     """生成统一错误响应。"""
     return JSONResponse(status_code=status_code, content={"detail": detail, "code": code}, headers=headers)
+
+
+def _default_providers() -> ProviderRegistry:
+    """注册默认的媒体搜索、字幕和解析数据源。"""
+    registry = ProviderRegistry()
+    for source in (NyaaProvider(), MikanProvider(), TpbProvider()):
+        registry.register(source)
+    registry.movie_meta_provider = TmdbProvider()
+    for source in (SubHdProvider(), ZimukuProvider(), OpenSubtitlesProvider()):
+        registry.register_subtitle(source)
+    register_audio_providers(registry)
+    registry.stream_sniffer = StreamSniffer()
+    return registry
 
 
 def create_app(
@@ -43,31 +63,38 @@ def create_app(
 ) -> FastAPI:
     """装配本地控制面，可注入数据源、下载引擎和处理钩子。"""
     config = config if config is not None else Settings()
-    providers = providers if providers is not None else ProviderRegistry()
-    engines = engines if engines is not None else EngineRegistry()
-    if engines.get(EngineType.HTTP_TREE) is None:
-        engines.register(HttpTreeEngine())
+    provider_registry = providers if providers is not None else _default_providers()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         """初始化并在服务退出时依次释放调度器和数据库。"""
         db = Database(config.db_path)
-        events = EventBroadcaster()
-        orchestrator = TaskOrchestrator(db, engines, events, postprocessor)
+        engine_manager = None
+        engine_registry = engines if engines is not None else EngineRegistry()
+        if engines is None:
+            engine_manager = EngineManager(bin_dir=config.bin_dir, settings_loader=db.get_settings)
+            register_default_engines(engine_registry, engine_manager)
+        elif engine_registry.get(EngineType.HTTP_TREE) is None:
+            engine_registry.register(HttpTreeEngine())
+
+        processor = postprocessor if postprocessor is not None else PostProcessorPipeline(db).run
+        orchestrator = TaskOrchestrator(db, engine_registry, EventBroadcaster(), postprocessor=processor)
+        scheduler = RssScheduler(db, orchestrator) if rss_sync is None else None
         app.state.services = ApiServices(
-            db=db, orchestrator=orchestrator, providers=providers, engines=engines,
+            db=db, orchestrator=orchestrator, providers=provider_registry, engines=engine_registry,
             session_token=config.session_token, started_at=monotonic(),
-            rss_sync=rss_sync, on_shutdown=on_shutdown,
+            rss_sync=scheduler.sync_now if scheduler is not None else rss_sync, on_shutdown=on_shutdown,
+            engine_manager=engine_manager, rss_scheduler=scheduler, use_default_subtitles=providers is None,
         )
         await db.open()
-        try:
+        async with AsyncExitStack() as cleanup:
+            cleanup.push_async_callback(db.close)
+            cleanup.push_async_callback(orchestrator.shutdown)
             await orchestrator.start()
+            if scheduler is not None:
+                cleanup.push_async_callback(scheduler.stop)
+                await scheduler.start()
             yield
-        finally:
-            try:
-                await orchestrator.shutdown()
-            finally:
-                await db.close()
 
     app = FastAPI(title="EveryDownloader 控制面", version=__version__, lifespan=lifespan)
     app.add_middleware(
