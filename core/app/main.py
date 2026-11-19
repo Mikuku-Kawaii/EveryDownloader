@@ -1,0 +1,152 @@
+"""FastAPI 应用装配与 Tauri Sidecar 启动入口。"""
+
+import argparse
+import logging
+import socket
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
+from time import monotonic
+
+import uvicorn
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException
+
+from app import __version__
+from app.api.router import ApiError, ApiServices, RssSync, router
+from app.config import Settings
+from app.core.events import EventBroadcaster
+from app.core.models import EngineType
+from app.core.orchestrator import Postprocessor, TaskNotFound, TaskOrchestrator, TaskStateError
+from app.db import Database
+from app.engines.base import EngineRegistry, HttpTreeEngine
+from app.providers import ProviderRegistry
+
+logger = logging.getLogger(__name__)
+
+
+def _error(status_code: int, code: str, detail: str, headers: dict[str, str] | None = None) -> JSONResponse:
+    """生成统一错误响应。"""
+    return JSONResponse(status_code=status_code, content={"detail": detail, "code": code}, headers=headers)
+
+
+def create_app(
+    config: Settings | None = None,
+    *,
+    providers: ProviderRegistry | None = None,
+    engines: EngineRegistry | None = None,
+    postprocessor: Postprocessor | None = None,
+    rss_sync: RssSync | None = None,
+    on_shutdown: Callable[[], None] | None = None,
+) -> FastAPI:
+    """装配本地控制面，可注入数据源、下载引擎和处理钩子。"""
+    config = config if config is not None else Settings()
+    providers = providers if providers is not None else ProviderRegistry()
+    engines = engines if engines is not None else EngineRegistry()
+    if engines.get(EngineType.HTTP_TREE) is None:
+        engines.register(HttpTreeEngine())
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        """初始化并在服务退出时依次释放调度器和数据库。"""
+        db = Database(config.db_path)
+        events = EventBroadcaster()
+        orchestrator = TaskOrchestrator(db, engines, events, postprocessor)
+        app.state.services = ApiServices(
+            db=db, orchestrator=orchestrator, providers=providers, engines=engines,
+            session_token=config.session_token, started_at=monotonic(),
+            rss_sync=rss_sync, on_shutdown=on_shutdown,
+        )
+        await db.open()
+        try:
+            await orchestrator.start()
+            yield
+        finally:
+            try:
+                await orchestrator.shutdown()
+            finally:
+                await db.close()
+
+    app = FastAPI(title="EveryDownloader 控制面", version=__version__, lifespan=lifespan)
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["tauri://localhost", "http://tauri.localhost"],
+        allow_origin_regex=r"http://(?:localhost|127\.0\.0\.1)(?::[0-9]+)?",
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    @app.exception_handler(HTTPException)
+    async def http_error(request: Request, exc: HTTPException) -> JSONResponse:
+        """将显式 HTTP 错误转换为契约格式。"""
+        if isinstance(exc, ApiError):
+            return _error(exc.status_code, exc.code, exc.detail, exc.headers)
+        defaults = {404: ("NOT_FOUND", "接口或资源不存在"), 405: ("METHOD_NOT_ALLOWED", "接口不支持此请求方法")}
+        code, detail = defaults.get(exc.status_code, ("HTTP_ERROR", "请求处理失败"))
+        return _error(exc.status_code, code, detail, exc.headers)
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
+        """报告无效字段的位置。"""
+        location = ".".join(str(part) for part in exc.errors()[0]["loc"])
+        return _error(422, "VALIDATION_ERROR", f"请求参数无效（{location}）")
+
+    @app.exception_handler(TaskNotFound)
+    async def task_not_found(request: Request, exc: TaskNotFound) -> JSONResponse:
+        """报告任务不存在。"""
+        return _error(404, "TASK_NOT_FOUND", str(exc))
+
+    @app.exception_handler(TaskStateError)
+    async def task_conflict(request: Request, exc: TaskStateError) -> JSONResponse:
+        """报告任务状态冲突。"""
+        return _error(409, "TASK_STATE_CONFLICT", str(exc))
+
+    @app.exception_handler(Exception)
+    async def internal_error(request: Request, exc: Exception) -> JSONResponse:
+        """记录内部异常并返回可读错误。"""
+        logger.error("接口处理失败：%s %s", request.method, request.url.path, exc_info=exc)
+        return _error(500, "INTERNAL_ERROR", "服务处理请求失败，请查看 Sidecar 日志")
+
+    app.include_router(router)
+    return app
+
+
+class _SidecarServer(uvicorn.Server):
+    """在应用启动且监听端口绑定后向 Tauri 报告就绪。"""
+
+    async def startup(self, sockets: list[socket.socket] | None = None) -> None:
+        """等待应用和监听套接字就绪，输出实际监听端口。"""
+        await super().startup(sockets=sockets)
+        if self.started:
+            port = self.servers[0].sockets[0].getsockname()[1]
+            print(f"READY:{port}", flush=True)
+
+
+def main() -> None:
+    """运行 FastAPI Sidecar，可由 Tauri 注入监听端口和会话 Token。"""
+    parser = argparse.ArgumentParser(description="启动 EveryDownloader 本地控制面")
+    parser.add_argument("--port", type=int, help="HTTP 监听端口")
+    parser.add_argument("--token", help="本次会话使用的 Token")
+    args = parser.parse_args()
+    settings = Settings(**{
+        key: value for key, value in {"port": args.port, "session_token": args.token}.items() if value is not None
+    })
+
+    def stop_server() -> None:
+        """触发 Uvicorn 正常关闭。"""
+        server.should_exit = True
+
+    sidecar = create_app(settings, on_shutdown=stop_server)
+    # stdout 只用于就绪信号，连接日志也无需记录 WebSocket 查询参数。
+    server = _SidecarServer(uvicorn.Config(
+        sidecar, host=settings.host, port=settings.port, access_log=False, log_level="warning",
+    ))
+    server.run()
+
+
+if __name__ == "__main__":
+    main()
+else:
+    app = create_app()
