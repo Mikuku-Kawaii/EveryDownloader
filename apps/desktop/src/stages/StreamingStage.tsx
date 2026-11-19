@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link2, Play, Wrench } from 'lucide-react';
 import { api } from '@/api/client';
+import { CoverImage } from '@/components/CoverImage';
 import { FilterPopoverButton } from '@/components/FilterPopover';
 import { useAppStore } from '@/store/useAppStore';
 import type { StreamParseResult } from '@/types/api';
@@ -232,17 +233,7 @@ export function StreamingStage({ active }: { active: boolean }) {
         <div className="stream-grid">
           <article className="ed-card" style={{ overflow: 'hidden' }}>
             <div className={`video-preview-hero art-${parsed.cover_theme || 'slate'}`}>
-              {parsed.cover_url && (
-                <>
-                  <img
-                    className="art-cover-img"
-                    src={parsed.cover_url}
-                    alt={parsed.title}
-                    referrerPolicy="no-referrer"
-                  />
-                  <div className="art-cover-scrim" aria-hidden="true" />
-                </>
-              )}
+              <CoverImage src={parsed.cover_url} alt={parsed.title} />
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                 <span className="cover-pill">{parsed.platform_tag}</span>
                 <span className="cover-pill">{parsed.duration_text || '--:--'}</span>

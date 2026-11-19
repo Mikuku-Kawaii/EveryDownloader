@@ -991,18 +991,22 @@ button.badge:hover {
   width: 100%;
   height: 100%;
   object-fit: cover;
-  z-index: 0;
+  z-index: 1;
 }
 .art-cover-scrim {
   position: absolute;
   inset: 0;
   background: linear-gradient(180deg, rgb(12 12 18 / 0.42) 0%, rgb(12 12 18 / 0.05) 45%, rgb(12 12 18 / 0.36) 100%);
-  z-index: 1;
+  z-index: 2;
   pointer-events: none;
 }
-.art-cover > :not(.art-cover-img):not(.art-cover-scrim) {
+.art-cover > :not(.art-cover-img):not(.art-cover-scrim):not(.cover-word) {
   position: relative;
-  z-index: 2;
+  z-index: 3;
+}
+.art-cover > .cover-word {
+  position: relative;
+  z-index: 0;
 }
 
 .art-stone { background: linear-gradient(155deg, #e7e5e4, #d6d3d1); color: #292524; }
@@ -1093,7 +1097,7 @@ button.badge:hover {
 }
 .video-preview-hero > :not(.art-cover-img):not(.art-cover-scrim) {
   position: relative;
-  z-index: 2;
+  z-index: 3;
 }
 .play-emblem {
   align-self: center;

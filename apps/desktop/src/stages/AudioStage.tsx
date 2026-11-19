@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api } from '@/api/client';
+import { CoverImage } from '@/components/CoverImage';
 import { FilterPopoverButton } from '@/components/FilterPopover';
 import { useAppStore } from '@/store/useAppStore';
 import type { MediaItem } from '@/types/api';
@@ -221,23 +222,12 @@ export function AudioStage({ active }: { active: boolean }) {
               /* 专辑卡取消整卡误触下单，仅通过下方显式按钮触发下载 */
               <article key={item.id} className="ed-card card-item stack">
                 <div className={`art-cover ${themeClass}`}>
-                  {item.cover_url && (
-                    <>
-                      <img
-                        className="art-cover-img"
-                        src={item.cover_url}
-                        alt={item.title}
-                        loading="lazy"
-                        referrerPolicy="no-referrer"
-                      />
-                      <div className="art-cover-scrim" aria-hidden="true" />
-                    </>
-                  )}
+                  <CoverImage src={item.cover_url} alt={item.title} />
                   <div style={{ display: 'flex', justifyContent: 'space-between', gap: 6 }}>
                     <span className="cover-pill">{providerDisplay(item.provider)}</span>
                     <span className="cover-pill">{topBadge}</span>
                   </div>
-                  {!item.cover_url && <div className="cover-word">{item.cover_word || 'AUDIO'}</div>}
+                  <div className="cover-word">{item.cover_word || 'AUDIO'}</div>
                 </div>
                 <div className="card-content">
                   <strong className="card-title-clamp" title={item.title}>
@@ -278,18 +268,7 @@ export function AudioStage({ active }: { active: boolean }) {
                 onClick={isTreeWork ? () => void handleDownloadAction(item) : undefined}
               >
                 <div className={`art-cover wide ${themeClass}`}>
-                  {item.cover_url && (
-                    <>
-                      <img
-                        className="art-cover-img"
-                        src={item.cover_url}
-                        alt={item.title}
-                        loading="lazy"
-                        referrerPolicy="no-referrer"
-                      />
-                      <div className="art-cover-scrim" aria-hidden="true" />
-                    </>
-                  )}
+                  <CoverImage src={item.cover_url} alt={item.title} />
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
                     <span className="cover-pill">{rj}</span>
                     {item.metadata.has_lrc ? (
@@ -298,7 +277,7 @@ export function AudioStage({ active }: { active: boolean }) {
                       <span className="cover-pill">仅提取音频</span>
                     )}
                   </div>
-                  {!item.cover_url && <div className="cover-word">{item.cover_word || 'ASMR'}</div>}
+                  <div className="cover-word">{item.cover_word || 'ASMR'}</div>
                 </div>
                 <div className="card-content">
                   <strong className="card-title-clamp" title={item.title}>
