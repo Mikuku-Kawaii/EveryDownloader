@@ -43,13 +43,30 @@ fn window_minimize(app: AppHandle) {
 }
 
 #[tauri::command]
-fn window_toggle_maximize(app: AppHandle) {
+fn window_toggle_maximize(app: AppHandle) -> bool {
     if let Some(win) = app.get_webview_window("main") {
         if win.is_maximized().unwrap_or(false) {
             let _ = win.unmaximize();
+            return false;
         } else {
             let _ = win.maximize();
+            return true;
         }
+    }
+    false
+}
+
+#[tauri::command]
+fn window_is_maximized(app: AppHandle) -> bool {
+    app.get_webview_window("main")
+        .and_then(|win| win.is_maximized().ok())
+        .unwrap_or(false)
+}
+
+#[tauri::command]
+fn window_start_dragging(app: AppHandle) {
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.start_dragging();
     }
 }
 
@@ -57,6 +74,28 @@ fn window_toggle_maximize(app: AppHandle) {
 fn window_hide_to_tray(app: AppHandle) {
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.hide();
+    }
+}
+
+#[tauri::command]
+fn open_path_in_explorer(path: String) -> bool {
+    let target = PathBuf::from(&path);
+    let dir = if target.is_file() {
+        target.parent().map(PathBuf::from).unwrap_or(target)
+    } else {
+        target
+    };
+    if !dir.exists() {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        return Command::new("explorer").arg(dir).spawn().is_ok();
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = dir;
+        false
     }
 }
 
@@ -207,7 +246,10 @@ pub fn run() {
             get_sidecar_info,
             window_minimize,
             window_toggle_maximize,
-            window_hide_to_tray
+            window_is_maximized,
+            window_start_dragging,
+            window_hide_to_tray,
+            open_path_in_explorer
         ])
         .setup(|app| {
             let show_item =

@@ -1,4 +1,6 @@
-import { ChevronUp, Pause, Play, RotateCcw, Trash2 } from 'lucide-react';
+import { useEffect, useRef } from 'react';
+import { ChevronUp, FolderOpen, Pause, Play, RotateCcw, Trash2 } from 'lucide-react';
+import { openPathInExplorer } from '@/api/client';
 import { useAppStore } from '@/store/useAppStore';
 import type { DownloadTask } from '@/types/api';
 
@@ -73,6 +75,7 @@ function BenchoProgressBar({
 }
 
 export function TransferDock() {
+  const dockRef = useRef<HTMLElement>(null);
   const tasks = useAppStore((s) => s.tasks);
   const summary = useAppStore((s) => s.taskSummary);
   const expanded = useAppStore((s) => s.dockExpanded);
@@ -83,17 +86,59 @@ export function TransferDock() {
   const deleteTask = useAppStore((s) => s.deleteTask);
   const pauseAllTasks = useAppStore((s) => s.pauseAllTasks);
   const resumeAllTasks = useAppStore((s) => s.resumeAllTasks);
+  const clearCompletedTasks = useAppStore((s) => s.clearCompletedTasks);
+  const showToast = useAppStore((s) => s.showToast);
+
+  // 点击外部画布或按 Esc 自动收起传输坞
+  useEffect(() => {
+    if (!expanded) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (dockRef.current && !dockRef.current.contains(e.target as Node)) {
+        setDockExpanded(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setDockExpanded(false);
+      }
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [expanded, setDockExpanded]);
 
   const leadTask =
     tasks.find((t) => ['downloading', 'postprocessing', 'resolving', 'queued'].includes(t.status)) ??
     tasks[0] ??
     null;
 
+  const hasCompleted = tasks.some((t) => t.status === 'completed' || t.status === 'cancelled');
+
+  const handleOpenFolder = async (savePath: string | null) => {
+    if (!savePath) return;
+    const opened = await openPathInExplorer(savePath);
+    if (!opened) {
+      try {
+        await navigator.clipboard.writeText(savePath);
+        showToast(`已复制归档路径：${savePath}`);
+      } catch {
+        showToast(`归档路径：${savePath}`);
+      }
+    }
+  };
+
   const toggle = () => setDockExpanded(!expanded);
 
   return (
     <div className="transfer-dock-wrap">
-      <section className={`transfer-dock ${expanded ? 'expanded' : ''}`} aria-label="底部传输坞与下载队列">
+      <section
+        ref={dockRef}
+        className={`transfer-dock ${expanded ? 'expanded' : ''}`}
+        aria-label="底部传输坞与下载队列"
+      >
         <div className="dock-sheet">
           <div className="dock-sheet-inner">
             <div className="dock-sheet-head">
@@ -103,7 +148,15 @@ export function TransferDock() {
                   {summary.active_count} 项进行中 · 共 {tasks.length} 项 · 磁盘剩余 {summary.free_disk_text}
                 </span>
               </div>
-              <div style={{ display: 'flex', gap: 4 }}>
+              <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className="ml-button sm ghost"
+                  onClick={() => void clearCompletedTasks()}
+                  disabled={!hasCompleted}
+                >
+                  清理已完成
+                </button>
                 <button
                   type="button"
                   className="ml-button sm ghost"
@@ -153,11 +206,23 @@ export function TransferDock() {
                           </strong>
                         </div>
 
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
-                          <span className="mono" style={{ fontSize: 12, color: 'var(--ed-text-secondary)' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
+                          <span className="mono" style={{ fontSize: 12, color: 'var(--ed-text-secondary)', marginRight: 4 }}>
                             {statusRightText(task)}
                           </span>
 
+                          {task.save_path && task.status === 'completed' && (
+                            <button
+                              type="button"
+                              className="icon-btn-30"
+                              style={{ width: 26, height: 26 }}
+                              title="打开文件所在目录"
+                              aria-label={`打开 ${task.title} 目录`}
+                              onClick={() => void handleOpenFolder(task.save_path)}
+                            >
+                              <FolderOpen />
+                            </button>
+                          )}
                           {isActive && (
                             <button
                               type="button"

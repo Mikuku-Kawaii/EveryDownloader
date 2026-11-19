@@ -23,8 +23,8 @@ const SOURCE_PILLS = [
 ];
 
 export function AnimeStage() {
-  const submittedQuery = useAppStore((s) => s.submittedSearchQuery);
-  const searchNonce = useAppStore((s) => s.searchNonce);
+  const submittedQuery = useAppStore((s) => s.stageSubmittedQueries.anime);
+  const searchNonce = useAppStore((s) => s.stageSearchNonces.anime);
   const filters = useAppStore((s) => s.stageFilters.anime);
   const rssList = useAppStore((s) => s.rssList);
   const rssInterval = useAppStore((s) => s.rssIntervalMinutes);
@@ -61,9 +61,7 @@ export function AnimeStage() {
         if (!active) return;
         setItems(res.items);
         setIsFallback(res.is_fallback);
-        setSelectedId((prev) =>
-          prev && res.items.some((i) => i.id === prev) ? prev : res.items[0]?.id ?? null,
-        );
+        setSelectedId((prev) => (prev && res.items.some((i) => i.id === prev) ? prev : null));
       })
       .catch(() => {
         if (!active) return;
@@ -106,7 +104,7 @@ export function AnimeStage() {
   return (
     <section className="stage-view" aria-label="动画探索与 RSS 追番">
       <div className="section-bar">
-        <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }} role="group" aria-label="星期筛选">
+        <div className="segmented-group" role="group" aria-label="星期筛选">
           {DAY_PILLS.map((p) => (
             <button
               key={p.key}
@@ -120,7 +118,7 @@ export function AnimeStage() {
           ))}
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
           <div className="inline-switch" role="group" aria-label="动画源站">
             {SOURCE_PILLS.map((p) => (
               <button
@@ -151,7 +149,7 @@ export function AnimeStage() {
 
       {isFallback && (
         <div style={{ fontSize: 12, color: 'var(--ed-text-muted)', padding: '0 2px' }}>
-          当前网络直连 Nyaa / Mikan 超时，已展示内置索引快照；在右上角开启代理或修改代理端口后可拉取实时线上新番。
+          部分动画源连接超时，已回退至可用索引；在右上角开启代理可获取实时线上更新。
         </div>
       )}
 
@@ -165,7 +163,7 @@ export function AnimeStage() {
                   <th style={{ width: 82 }}>源站</th>
                   <th style={{ width: 90 }}>体积</th>
                   <th style={{ width: 78 }}>做种</th>
-                  <th style={{ width: 100, textAlign: 'right' }}>操作</th>
+                  <th style={{ width: 92, textAlign: 'right' }}>操作</th>
                 </tr>
               </thead>
               <tbody>
@@ -210,7 +208,7 @@ export function AnimeStage() {
                         <td style={{ textAlign: 'right' }}>
                           <button
                             type="button"
-                            className="ml-button primary sm calm-actions"
+                            className="ml-button soft sm"
                             onClick={(e) => {
                               e.stopPropagation();
                               void handleDownload(item);

@@ -1,12 +1,9 @@
 import { useEffect, useRef } from 'react';
-import { Search } from 'lucide-react';
+import { Search, X } from 'lucide-react';
 import { api } from '@/api/client';
 import { useAppStore } from '@/store/useAppStore';
 import type { SniffResponse } from '@/types/api';
 
-/**
- * 本地瞬时规则嗅探（避免输入等待延迟，同时在后台由 /api/sniff 校验补充）
- */
 function quickLocalSniff(raw: string): SniffResponse | null {
   const s = raw.trim();
   if (!s) return null;
@@ -72,6 +69,12 @@ function quickLocalSniff(raw: string): SniffResponse | null {
   return null;
 }
 
+const PLACEHOLDERS = {
+  anime: '搜索番剧名称 / 字幕组，或直接粘贴 B站 · YouTube · RJ号 · Magnet 即粘即下…',
+  movie: '搜索中英文电影名 / IMDb ID（如 Oppenheimer、Interstellar、tt15398776），或粘贴磁力链…',
+  audio: '搜索无损专辑 / 游戏 OST / 歌手 / RJ 号，或直接粘贴 Bandcamp · asmr.one 链接…',
+} as const;
+
 const QUICK_EXAMPLES = [
   { label: 'B站 4K 链接', value: 'https://www.bilibili.com/video/BV1xx411c7mD' },
   { label: 'asmr.one RJ号', value: 'RJ01184290' },
@@ -82,9 +85,9 @@ const QUICK_EXAMPLES = [
 export function OmniBar() {
   const inputRef = useRef<HTMLInputElement>(null);
   const activeStage = useAppStore((s) => s.activeStage);
-  const omniQuery = useAppStore((s) => s.omniQuery);
-  const setOmniQuery = useAppStore((s) => s.setOmniQuery);
-  const submitOmniSearch = useAppStore((s) => s.submitOmniSearch);
+  const stageInputs = useAppStore((s) => s.stageInputs);
+  const setStageInput = useAppStore((s) => s.setStageInput);
+  const submitStageSearch = useAppStore((s) => s.submitStageSearch);
   const sniffResult = useAppStore((s) => s.sniffResult);
   const setSniffResult = useAppStore((s) => s.setSniffResult);
   const setActiveStage = useAppStore((s) => s.setActiveStage);
@@ -94,7 +97,9 @@ export function OmniBar() {
   const settings = useAppStore((s) => s.settings);
   const showToast = useAppStore((s) => s.showToast);
 
-  // 全局 Ctrl+K / Ctrl+F 聚焦
+  const searchableStage = activeStage === 'streaming' ? null : activeStage;
+  const currentQuery = searchableStage ? stageInputs[searchableStage] : '';
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === 'k' || e.key.toLowerCase() === 'f')) {
@@ -109,12 +114,11 @@ export function OmniBar() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [activeStage]);
 
-  // 输入变更时：即时本地嗅探 + 防抖调用后端 /api/sniff
   useEffect(() => {
-    const local = quickLocalSniff(omniQuery);
+    const local = quickLocalSniff(currentQuery);
     setSniffResult(local);
 
-    const trimmed = omniQuery.trim();
+    const trimmed = currentQuery.trim();
     if (!trimmed) return;
 
     const timer = window.setTimeout(async () => {
@@ -129,10 +133,9 @@ export function OmniBar() {
     }, 260);
 
     return () => window.clearTimeout(timer);
-  }, [omniQuery, setSniffResult]);
+  }, [currentQuery, setSniffResult]);
 
-  // 流媒体页自动隐藏避免双输入框打架
-  if (activeStage === 'streaming') {
+  if (!searchableStage) {
     return null;
   }
 
@@ -168,7 +171,7 @@ export function OmniBar() {
         magnet: sniffResult.kind === 'magnet' ? sniffResult.normalized_url : undefined,
       },
     });
-    setOmniQuery('');
+    setStageInput(searchableStage, '');
     setSniffResult(null);
   };
 
@@ -178,12 +181,19 @@ export function OmniBar() {
       void handleQuickDownload();
       return;
     }
-    submitOmniSearch(omniQuery);
-    showToast(`正在检索：${omniQuery.trim() || '最新热门资源'}`);
+    submitStageSearch(searchableStage, currentQuery);
+    showToast(`正在检索：${currentQuery.trim() || '最新热门资源'}`);
+  };
+
+  const handleClear = () => {
+    setStageInput(searchableStage, '');
+    submitStageSearch(searchableStage, '');
+    setSniffResult(null);
+    inputRef.current?.focus();
   };
 
   const handleExampleClick = (val: string) => {
-    setOmniQuery(val);
+    setStageInput(searchableStage, val);
     inputRef.current?.focus();
   };
 
@@ -193,12 +203,24 @@ export function OmniBar() {
         <Search aria-hidden="true" />
         <input
           ref={inputRef}
-          type="search"
-          value={omniQuery}
-          onChange={(e) => setOmniQuery(e.target.value)}
-          placeholder="搜索番剧 / 电影 / 无损专辑 / RJ号，或直接粘贴 B站 · YouTube · Magnet 链接即粘即下…"
-          aria-label="万能检索或粘贴链接"
+          type="text"
+          value={currentQuery}
+          onChange={(e) => setStageInput(searchableStage, e.target.value)}
+          placeholder={PLACEHOLDERS[searchableStage]}
+          aria-label="当前频道检索或粘贴链接"
         />
+        {currentQuery && (
+          <button
+            type="button"
+            className="icon-btn-30"
+            style={{ width: 26, height: 26 }}
+            title="清空搜索"
+            aria-label="清空搜索"
+            onClick={handleClear}
+          >
+            <X />
+          </button>
+        )}
         <span className="omni-kbd">Ctrl K</span>
         <button type="submit" className="ml-button primary sm">
           检索 / 嗅探

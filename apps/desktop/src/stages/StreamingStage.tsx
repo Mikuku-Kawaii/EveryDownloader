@@ -1,25 +1,27 @@
 import { useEffect, useRef, useState } from 'react';
-import { Link2, Play } from 'lucide-react';
+import { Link2, Play, Wrench } from 'lucide-react';
 import { api } from '@/api/client';
 import { FilterPopoverButton } from '@/components/FilterPopover';
 import { useAppStore } from '@/store/useAppStore';
 import type { StreamParseResult } from '@/types/api';
 
 const STREAM_EXAMPLES = [
-  { label: 'B站 4K 多P合集', url: 'https://www.bilibili.com/video/BV1xx411c7mD' },
-  { label: 'YouTube 4K HDR', url: 'https://www.youtube.com/watch?v=studio_4k_master' },
-  { label: 'YouTube ASMR 仅音频', url: 'https://www.youtube.com/watch?v=asmr_3dio_rain' },
+  { label: '试用 B站链接', url: 'https://www.bilibili.com/video/BV1GJ411x7h7' },
+  { label: '试用 YouTube 4K', url: 'https://www.youtube.com/watch?v=aqz-KE-bpKQ' },
+  { label: '试用 YouTube ASMR', url: 'https://www.youtube.com/watch?v=asmr_3dio_rain' },
 ];
 
-export function StreamingStage() {
+export function StreamingStage({ active }: { active: boolean }) {
   const inputRef = useRef<HTMLInputElement>(null);
   const pendingStreamUrl = useAppStore((s) => s.pendingStreamUrl);
   const setPendingStreamUrl = useAppStore((s) => s.setPendingStreamUrl);
   const streamFilters = useAppStore((s) => s.stageFilters.streaming);
   const enqueueTask = useAppStore((s) => s.enqueueTask);
+  const engines = useAppStore((s) => s.engines);
+  const openSettingsDialog = useAppStore((s) => s.openSettingsDialog);
   const showToast = useAppStore((s) => s.showToast);
 
-  const [urlInput, setUrlInput] = useState(STREAM_EXAMPLES[0].url);
+  const [urlInput, setUrlInput] = useState('');
   const [parsing, setParsing] = useState(false);
   const [parsed, setParsed] = useState<StreamParseResult | null>(null);
   const [selectedEpisodes, setSelectedEpisodes] = useState<Set<string>>(new Set());
@@ -63,20 +65,18 @@ export function StreamingStage() {
     }
   };
 
-  // 首次进入或由 OmniBar 跳转时自动解析
+  // 仅当由 OmniBar 显式传入链接时才自动解析；首次直接点开流媒体页展示清爽引导空态
   useEffect(() => {
     if (pendingStreamUrl) {
       setUrlInput(pendingStreamUrl);
       setPendingStreamUrl(null);
       void runParse(pendingStreamUrl, true);
-    } else if (!parsed) {
-      void runParse(urlInput, true);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pendingStreamUrl]);
 
-  // Ctrl+K / Ctrl+F 在流媒体页直接聚焦链接输入框
   useEffect(() => {
+    if (!active) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === 'k' || e.key.toLowerCase() === 'f')) {
         e.preventDefault();
@@ -86,7 +86,7 @@ export function StreamingStage() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
+  }, [active]);
 
   const toggleEpisode = (id: string) => {
     setSelectedEpisodes((prev) => {
@@ -108,6 +108,10 @@ export function StreamingStage() {
 
   const activeQuality =
     parsed?.quality_options.find((q) => q.id === selectedQualityId) ?? parsed?.quality_options[0] ?? null;
+
+  const missingStreamEngine =
+    engines.length > 0 &&
+    !engines.some((e) => (e.name === 'yt-dlp' || e.name === 'BBDown') && e.installed);
 
   const handleEnqueue = async () => {
     if (!parsed || !activeQuality) return;
@@ -158,10 +162,10 @@ export function StreamingStage() {
             type="url"
             value={urlInput}
             onChange={(e) => setUrlInput(e.target.value)}
-            placeholder="粘贴 B站、YouTube、Bandcamp 视频或播放列表链接…"
+            placeholder="粘贴 B站、YouTube、Bandcamp、Twitch 视频或播放列表链接…"
             aria-label="流媒体链接"
           />
-          <span className="badge dot info">{parsed?.engine_label ?? '自动嗅探'}</span>
+          <span className="badge dot info">{parsed?.engine_label ?? '自动识别引擎'}</span>
           <FilterPopoverButton stage="streaming" label="解析筛选" />
           <button type="submit" className="ml-button primary sm" disabled={parsing}>
             {parsing ? '解析中…' : '解析轨道'}
@@ -170,7 +174,7 @@ export function StreamingStage() {
 
         <div className="omni-hints">
           <div className="hint-chips">
-            <span>快速切换示例：</span>
+            <span>快速填入示例：</span>
             {STREAM_EXAMPLES.map((ex) => (
               <button
                 key={ex.label}
@@ -178,43 +182,77 @@ export function StreamingStage() {
                 className="hint-chip"
                 onClick={() => {
                   setUrlInput(ex.url);
-                  void runParse(ex.url, true);
+                  void runParse(ex.url, false);
                 }}
               >
                 {ex.label}
               </button>
             ))}
           </div>
-          <span>{parsed?.cookie_hint ?? '支持 BBDown (B站 4K/杜比) 与 yt-dlp (1000+ 站点)'}</span>
+          <span>{parsed?.cookie_hint ?? '支持 BBDown (B站 4K/杜比/弹幕) 与 yt-dlp (1000+ 站点)'}</span>
         </div>
       </div>
 
+      {missingStreamEngine && (
+        <div
+          className="ed-card"
+          style={{
+            padding: '10px 14px',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 12,
+            flexWrap: 'wrap',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12.5, color: 'var(--ed-text-secondary)' }}>
+            <Wrench style={{ width: 14, height: 14, color: 'var(--ed-status-warning)' }} />
+            <span>尚未检测到本地 `yt-dlp` 或 `BBDown`，前往核心引擎池安装后即可拉取 4K/杜比原画与音频流。</span>
+          </div>
+          <button
+            type="button"
+            className="ml-button sm"
+            onClick={() => openSettingsDialog('engines')}
+          >
+            打开核心引擎池
+          </button>
+        </div>
+      )}
+
       {!parsed ? (
-        <div className="ed-card empty-state">
-          <span style={{ fontSize: 13 }}>{parsing ? '正在嗅探视频信息与可用音视频轨道…' : '输入链接并点击「解析轨道」'}</span>
+        <div className="ed-card empty-state" style={{ padding: '48px 24px' }}>
+          <strong style={{ fontSize: 14.5, color: 'var(--ed-text-primary)' }}>
+            {parsing ? '正在嗅探视频信息与可用音视频轨道…' : '粘贴任意流媒体链接开始解析'}
+          </strong>
+          <span style={{ fontSize: 12.5, maxWidth: 460 }}>
+            自动识别 B站（支持多 P 合集、大会员 4K/杜比与 ASS 弹幕）、YouTube（原画混流或仅提取音频归档至 ASMR）以及 Bandcamp 等 1000+ 站点。
+          </span>
         </div>
       ) : (
         <div className="stream-grid">
-          {/* 左卡：16:9 预览 + 分 P / 合集列表 */}
           <article className="ed-card" style={{ overflow: 'hidden' }}>
-            <div
-              className={`video-preview-hero art-${parsed.cover_theme || 'slate'}`}
-              style={parsed.cover_url ? { backgroundImage: `url(${parsed.cover_url})` } : undefined}
-            >
+            <div className={`video-preview-hero art-${parsed.cover_theme || 'slate'}`}>
+              {parsed.cover_url && (
+                <>
+                  <img
+                    className="art-cover-img"
+                    src={parsed.cover_url}
+                    alt={parsed.title}
+                    referrerPolicy="no-referrer"
+                  />
+                  <div className="art-cover-scrim" aria-hidden="true" />
+                </>
+              )}
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                 <span className="cover-pill">{parsed.platform_tag}</span>
-                <span className="cover-pill">{parsed.duration_text}</span>
+                <span className="cover-pill">{parsed.duration_text || '--:--'}</span>
               </div>
               <div className="play-emblem" aria-hidden="true">
                 <Play fill="currentColor" style={{ width: 18, height: 18, marginLeft: 2 }} />
               </div>
               <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                <span className="badge" style={{ background: 'rgb(255 255 255 / 0.85)', color: '#16161a' }}>
-                  {parsed.codec_badge}
-                </span>
-                <span className="badge" style={{ background: 'rgb(255 255 255 / 0.85)', color: '#16161a' }}>
-                  {parsed.audio_badge}
-                </span>
+                <span className="cover-pill">{parsed.codec_badge}</span>
+                <span className="cover-pill">{parsed.audio_badge}</span>
               </div>
             </div>
 
@@ -261,7 +299,6 @@ export function StreamingStage() {
             </div>
           </article>
 
-          {/* 右卡：2×2 可视化画质规格矩阵 + 附属资产勾选 + 下单 */}
           <aside className="ed-card" style={{ padding: '16px 18px', display: 'flex', flexDirection: 'column', gap: 16 }}>
             <div>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 9 }}>
@@ -341,8 +378,8 @@ export function StreamingStage() {
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, paddingTop: 4 }}>
               <div>
                 <div style={{ fontSize: 11.5, color: 'var(--ed-text-muted)' }}>预估总大小</div>
-                <strong className="mono" style={{ fontSize: 14 }}>
-                  {activeQuality?.est_size_text ?? '--'}
+                <strong className="mono" style={{ fontSize: 13.5 }}>
+                  {activeQuality?.est_size_text?.trim() || '按实际轨道计算'}
                 </strong>
               </div>
               <div style={{ display: 'flex', gap: 8 }}>
