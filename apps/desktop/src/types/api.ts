@@ -1,0 +1,303 @@
+/**
+ * EveryDownloader 前端统一接口类型定义
+ * 严格与 docs/api-contract.md 保持 1:1 契约一致
+ */
+
+export type MediaCategory = 'anime' | 'movie' | 'audio' | 'streaming';
+export type AudioSubtype = 'album' | 'ost' | 'single' | 'asmr';
+export type EngineType = 'aria2' | 'qbit' | 'http_tree' | 'ytdlp' | 'bbdown' | 'slskd';
+export type TaskStatus =
+  | 'queued'
+  | 'resolving'
+  | 'downloading'
+  | 'paused'
+  | 'postprocessing'
+  | 'completed'
+  | 'failed'
+  | 'cancelled';
+export type AsmrNodeKind = 'wav' | 'flac' | 'mp3' | 'lrc' | 'img' | 'other';
+export type ThemePreference = 'system' | 'light' | 'dark';
+export type AccentName = 'mono' | 'cobalt' | 'emerald' | 'amber' | 'violet' | 'crimson' | 'slate';
+
+export interface MediaItemMetadata {
+  subgroup?: string | null;
+  rj_code?: string | null;
+  circle?: string | null;
+  cv_list?: string[];
+  duration_text?: string | null;
+  has_lrc?: boolean;
+  artist?: string | null;
+  disc_info?: string | null;
+  formats?: string[];
+  [key: string]: unknown;
+}
+
+export interface MediaItem {
+  id: string;
+  provider: string;
+  category: MediaCategory;
+  subtype: AudioSubtype | null;
+  title: string;
+  subtitle: string | null;
+  cover_url: string | null;
+  cover_theme: 'stone' | 'slate' | 'sage' | 'sand' | 'plum' | string;
+  cover_word: string | null;
+  size_bytes: number | null;
+  size_text: string;
+  seeders: number | null;
+  quality_tags: string[];
+  day_of_week: string | null;
+  published_at: string | null;
+  preferred_engine: EngineType;
+  metadata: MediaItemMetadata;
+  download_payload: Record<string, unknown>;
+}
+
+export interface ProviderHealth {
+  ok: boolean;
+  count: number;
+  message: string | null;
+  cached?: boolean;
+  is_fallback?: boolean;
+}
+
+export interface SearchResponse {
+  items: MediaItem[];
+  total: number;
+  page: number;
+  is_fallback: boolean;
+  provider_status: Record<string, ProviderHealth>;
+}
+
+export interface MovieMeta {
+  title: string;
+  original_title: string;
+  year: number | null;
+  imdb_id: string | null;
+  tmdb_rating: number | null;
+  poster_code: string;
+  poster_url: string | null;
+  overview: string;
+  is_fallback: boolean;
+}
+
+export interface SubtitleItem {
+  id: string;
+  provider: string;
+  title: string;
+  language: string;
+  format: string;
+  match_score: number;
+  download_url: string | null;
+  requires_manual_verify: boolean;
+}
+
+export interface SubtitleSearchResponse {
+  items: SubtitleItem[];
+  total: number;
+  primary_source: string;
+  is_fallback: boolean;
+  provider_status: Record<string, ProviderHealth>;
+}
+
+export interface AsmrFileItem {
+  path: string;
+  url: string;
+  size_bytes: number;
+  kind: AsmrNodeKind;
+}
+
+export interface AsmrTrackGroup {
+  id: string;
+  kind: AsmrNodeKind;
+  label: string;
+  file_count: number;
+  size_bytes: number;
+  size_text: string;
+  default_selected: boolean;
+  files: AsmrFileItem[];
+}
+
+export interface AsmrWorkDetail {
+  work_id: string;
+  title: string;
+  circle: string;
+  cv_list: string[];
+  duration_text: string;
+  has_lrc: boolean;
+  cover_url: string | null;
+  archive_target: string;
+  groups: AsmrTrackGroup[];
+}
+
+export interface StreamEpisode {
+  id: string;
+  index_label: string;
+  title: string;
+  duration_text: string;
+  default_selected: boolean;
+}
+
+export interface StreamQualityOption {
+  id: string;
+  label: string;
+  tag: string;
+  desc: string;
+  est_size_text: string;
+  est_size_bytes: number;
+  audio_only: boolean;
+}
+
+export interface StreamParseResult {
+  url: string;
+  provider: string;
+  engine: EngineType;
+  engine_label: string;
+  platform_tag: string;
+  duration_text: string;
+  title: string;
+  author: string;
+  publish_date: string;
+  archive_dir: string;
+  cover_url: string | null;
+  cover_theme: string;
+  codec_badge: string;
+  audio_badge: string;
+  cookie_hint: string;
+  is_asmr_hint: boolean;
+  episodes: StreamEpisode[];
+  quality_options: StreamQualityOption[];
+}
+
+export interface SniffResponse {
+  matched: boolean;
+  kind: 'stream' | 'asmr' | 'magnet' | 'search';
+  provider: string | null;
+  engine: EngineType | null;
+  engine_badge: string;
+  title: string;
+  action: 'bili' | 'ytb' | 'asmr' | 'download' | 'search';
+  normalized_url: string;
+  code: string | null;
+}
+
+export interface DownloadTask {
+  id: string;
+  title: string;
+  category: MediaCategory;
+  subtype: AudioSubtype | null;
+  provider: string;
+  engine: EngineType;
+  engine_badge: string;
+  status: TaskStatus;
+  progress: number;
+  speed_bps: number;
+  speed_text: string;
+  total_bytes: number;
+  downloaded_bytes: number;
+  files_done: number;
+  files_total: number;
+  eta_seconds: number | null;
+  detail_text: string;
+  save_path: string;
+  error_message: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface TaskSummary {
+  active_count: number;
+  total_speed_bps: number;
+  total_speed_text: string;
+  free_disk_bytes: number;
+  free_disk_text: string;
+}
+
+export interface TasksResponse {
+  tasks: DownloadTask[];
+  summary: TaskSummary;
+}
+
+export interface CreateTaskRequest {
+  title: string;
+  category: MediaCategory;
+  subtype?: AudioSubtype | null;
+  provider: string;
+  engine: EngineType;
+  engine_badge: string;
+  payload?: Record<string, unknown>;
+  options?: Record<string, unknown>;
+}
+
+export interface RssSubscription {
+  id: string;
+  title: string;
+  subgroup: string;
+  feed_url: string;
+  include_regex: string;
+  exclude_regex: string;
+  latest_episode: string;
+  schedule_hint: string;
+  status_text: string;
+  enabled: boolean;
+  last_synced_at: string | null;
+}
+
+export interface RssListResponse {
+  items: RssSubscription[];
+  interval_minutes: number;
+}
+
+export interface AppSettings {
+  theme: ThemePreference;
+  accent: AccentName;
+  proxy_enabled: boolean;
+  proxy_url: string;
+  download_dir: string;
+  max_concurrent_tasks: number;
+  clipboard_sniff_enabled: boolean;
+  bt_engine: 'aria2' | 'qbit';
+  aria2_rpc_url: string;
+  aria2_rpc_secret: string;
+  qbit_url: string;
+  qbit_username: string;
+  qbit_password: string;
+  slskd_url: string;
+  slskd_api_key: string;
+  tmdb_api_key: string;
+  bilibili_cookie: string;
+  subhd_cookie: string;
+  rss_interval_minutes: number;
+}
+
+export interface EngineStatus {
+  name: string;
+  display_name: string;
+  role: string;
+  installed: boolean;
+  version: string | null;
+  path: string | null;
+  latest_version: string | null;
+  update_available: boolean;
+  hot_updatable: boolean;
+  status_text: string;
+}
+
+export interface EngineListResponse {
+  engines: EngineStatus[];
+  message?: string;
+}
+
+export interface HealthResponse {
+  status: string;
+  version: string;
+  uptime_sec: number;
+  free_disk_bytes: number;
+  free_disk_text: string;
+}
+
+export type WsMessage =
+  | { type: 'snapshot'; tasks: DownloadTask[]; summary: TaskSummary }
+  | { type: 'task_update'; task: DownloadTask; summary: TaskSummary }
+  | { type: 'task_deleted'; task_id: string; summary: TaskSummary }
+  | { type: 'toast'; level: 'info' | 'success' | 'warn' | 'error'; message: string };
