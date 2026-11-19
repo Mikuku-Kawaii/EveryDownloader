@@ -1,7 +1,9 @@
 """TMDB 电影元数据查询与离线示例。"""
 
 import re
+from difflib import SequenceMatcher
 from unicodedata import normalize
+from urllib.parse import quote
 
 import httpx
 
@@ -10,6 +12,7 @@ from app.providers.base import MovieMetaProvider, build_http_client
 
 _API = "https://api.themoviedb.org/3"
 _POSTER = "https://image.tmdb.org/t/p/w500"
+_IMDB_SUGGESTION = "https://v3.sg.media-imdb.com/suggestion/x"
 _DUNE_IMDB = "tt15239678"
 _OTHER_SNAPSHOTS = (
     (
@@ -55,15 +58,72 @@ def _fallback_meta(query: str) -> MovieMeta:
     return MovieMeta(title=query, is_fallback=True)
 
 
+async def _imdb_meta(query: str, settings: AppSettings, fallback: MovieMeta) -> MovieMeta | None:
+    """从 IMDb 建议结果中按片名、年份和已知编号匹配影片。"""
+    normalized = normalize("NFKC", query)
+    dated = re.fullmatch(r"(.+?)\s*\(([0-9]{4})\)", normalized)
+    title = dated[1].strip() if dated else normalized
+    year = int(dated[2]) if dated else fallback.year
+    if fallback.original_title and re.search(r"[\u3400-\u9fff]", title):
+        title = fallback.original_title
+    key = _title_key(title)
+    if not key:
+        return None
+    try:
+        async with build_http_client(settings, timeout=5.0) as client:
+            response = await client.get(f"{_IMDB_SUGGESTION}/{quote(title, safe='')}.json")
+            rows = response.raise_for_status().json().get("d", [])
+        if not isinstance(rows, list):
+            return None
+    except (httpx.HTTPError, httpx.InvalidURL, ValueError, AttributeError, TimeoutError):
+        return None
+
+    best = None
+    best_rank = (False, False, False, 0.0)
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        imdb_id, name = row.get("id"), row.get("l")
+        if not isinstance(imdb_id, str) or not imdb_id.startswith("tt") or not isinstance(name, str):
+            continue
+        name_key = _title_key(name)
+        id_match = key == imdb_id or imdb_id == fallback.imdb_id
+        score = SequenceMatcher(None, key, name_key).ratio()
+        if not id_match and score < 0.7:
+            continue
+        rank = (id_match, name_key == key, row.get("y") == year and year is not None, score)
+        if rank > best_rank:
+            best, best_rank = row, rank
+    if best is None:
+        return None
+
+    name, imdb_id = best["l"], best["id"]
+    year = best.get("y") if type(best.get("y")) is int else None
+    image = best.get("i")
+    poster = image.get("imageUrl") if isinstance(image, dict) else None
+    poster = poster.replace("_V1_.jpg", "_V1_UX500_.jpg") if isinstance(poster, str) else None
+    return MovieMeta(
+        title=f"{name} ({year})" if year else name, original_title=name, year=year, imdb_id=imdb_id,
+        poster_url=poster, poster_code=fallback.poster_code if imdb_id == fallback.imdb_id else "",
+    )
+
+
 class TmdbProvider(MovieMetaProvider):
     """查询 TMDB 中文片名与 IMDb 映射。"""
 
     async def get_meta(self, query: str, settings: AppSettings) -> MovieMeta:
-        """读取电影搜索结果和外部编号，缺少配置或请求失败时返回离线资料。"""
+        """优先使用配置的 TMDB，随后查询免密钥的 IMDb 和离线资料。"""
         query = query.strip()
         api_key = settings.tmdb_api_key.strip()
-        if not api_key or not query:
-            return _fallback_meta(query)
+        if api_key and query:
+            meta = await self._tmdb_meta(query, api_key, settings)
+            if meta is not None:
+                return meta
+        fallback = _fallback_meta(query)
+        return (await _imdb_meta(query, settings, fallback) or fallback) if query else fallback
+
+    async def _tmdb_meta(self, query: str, api_key: str, settings: AppSettings) -> MovieMeta | None:
+        """读取 TMDB 中文片名、海报和外部编号。"""
         try:
             async with build_http_client(settings) as client:
                 response = await client.get(
@@ -78,7 +138,7 @@ class TmdbProvider(MovieMetaProvider):
                     and isinstance(row.get("title"), str) and row["title"].strip()
                 ]
                 if not candidates:
-                    return _fallback_meta(query)
+                    return None
                 key = _title_key(query)
                 movie = max(
                     candidates,
@@ -101,7 +161,7 @@ class TmdbProvider(MovieMetaProvider):
                 poster_url=f"{_POSTER}{poster}" if isinstance(poster, str) and poster.startswith("/") else None,
                 overview=movie.get("overview") or "",
             )
-        except (httpx.HTTPError, ValueError, TypeError, KeyError, AttributeError):
-            return _fallback_meta(query)
+        except (httpx.HTTPError, httpx.InvalidURL, ValueError, TypeError, KeyError, AttributeError, TimeoutError):
+            return None
 
     get_movie_meta = get_meta
