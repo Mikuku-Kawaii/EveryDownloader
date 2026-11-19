@@ -1,0 +1,3 @@
+interface:
+  display_name: "MirLOCI · Refactoring UI"
+  short_description: "按项目规范诊断层级、留白、排版和颜色，将视觉问题落实到现有组件与 Token"

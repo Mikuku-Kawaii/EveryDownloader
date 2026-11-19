@@ -1,0 +1,202 @@
+{
+  "repository": "https://github.com/edisonmbli/refactoring-ui-skill",
+  "commit": "4459662c4fbf36d54342b1546d8851273031442c",
+  "retrieved": "2026-11-13",
+  "upstream_skill_path": "skills/refactoring-ui",
+  "upstream_skill_version": null,
+  "license": "MIT",
+  "included": [
+    {
+      "source": "SKILL.md",
+      "path": "upstream/ENTRY.md",
+      "source_sha256": "3999889099b5a35c377960ca4e2853c460d2e095b5932f3f06f117c29cff3259",
+      "installed_sha256": "3999889099b5a35c377960ca4e2853c460d2e095b5932f3f06f117c29cff3259",
+      "modified": false
+    },
+    {
+      "source": "assets/theme.template.css",
+      "path": "upstream/assets/theme.template.css",
+      "source_sha256": "deebbf23c89101cafe026dfc62ffe2bbfc36c48df0f2dffb42fc63d4ec956c21",
+      "installed_sha256": "deebbf23c89101cafe026dfc62ffe2bbfc36c48df0f2dffb42fc63d4ec956c21",
+      "modified": false
+    },
+    {
+      "source": "assets/tokens.template.json",
+      "path": "upstream/assets/tokens.template.json",
+      "source_sha256": "7eafc955697731d37d95a08d3d8e67fd0d4180f1bbdbede070f099b107b6a541",
+      "installed_sha256": "7eafc955697731d37d95a08d3d8e67fd0d4180f1bbdbede070f099b107b6a541",
+      "modified": false
+    },
+    {
+      "source": "examples/01-stat-card.md",
+      "path": "upstream/examples/01-stat-card.md",
+      "source_sha256": "8fc70c6751d7f60a1f5cb3dc6cddd5dea3ea0168d28880ddd830fe70c1abad77",
+      "installed_sha256": "8fc70c6751d7f60a1f5cb3dc6cddd5dea3ea0168d28880ddd830fe70c1abad77",
+      "modified": false
+    },
+    {
+      "source": "examples/02-form-group.md",
+      "path": "upstream/examples/02-form-group.md",
+      "source_sha256": "ac73b1db8f0dbde73e72f1f9b884c079b49eb9004c902532896168eaf0151f70",
+      "installed_sha256": "ac73b1db8f0dbde73e72f1f9b884c079b49eb9004c902532896168eaf0151f70",
+      "modified": false
+    },
+    {
+      "source": "examples/03-empty-state.md",
+      "path": "upstream/examples/03-empty-state.md",
+      "source_sha256": "8c9b473bc12086016995f682f453cb58e1ea76d6780b3f872cd1ae7a7833e3e0",
+      "installed_sha256": "8c9b473bc12086016995f682f453cb58e1ea76d6780b3f872cd1ae7a7833e3e0",
+      "modified": false
+    },
+    {
+      "source": "examples/README.md",
+      "path": "upstream/examples/README.md",
+      "source_sha256": "1571b37c8de4561e49c5b333b705a3f962a4dfb31892efb90d554f21062763d3",
+      "installed_sha256": "1571b37c8de4561e49c5b333b705a3f962a4dfb31892efb90d554f21062763d3",
+      "modified": false
+    },
+    {
+      "source": "references/00-coverage-matrix.md",
+      "path": "upstream/references/00-coverage-matrix.md",
+      "source_sha256": "e140bfe6835ae58bff8a7a367c669ad3adae59ef32fb3425f27194ef86f7dc67",
+      "installed_sha256": "e140bfe6835ae58bff8a7a367c669ad3adae59ef32fb3425f27194ef86f7dc67",
+      "modified": false
+    },
+    {
+      "source": "references/01-starting-from-scratch.md",
+      "path": "upstream/references/01-starting-from-scratch.md",
+      "source_sha256": "2e8d80ac28fe299b8a5bd025a86734bcbb31bb49094d67175dc13768a5b2c90e",
+      "installed_sha256": "2e8d80ac28fe299b8a5bd025a86734bcbb31bb49094d67175dc13768a5b2c90e",
+      "modified": false
+    },
+    {
+      "source": "references/02-hierarchy.md",
+      "path": "upstream/references/02-hierarchy.md",
+      "source_sha256": "507aeca51f48ed658a0d18b7cfd7edf379195ffb3d4f8aca72b7138b2a2b14a8",
+      "installed_sha256": "507aeca51f48ed658a0d18b7cfd7edf379195ffb3d4f8aca72b7138b2a2b14a8",
+      "modified": false
+    },
+    {
+      "source": "references/03-layout-spacing.md",
+      "path": "upstream/references/03-layout-spacing.md",
+      "source_sha256": "938bdb2e07735918a516ebcbaac7efcb44e68c85fb35f87d683b57710016e8a7",
+      "installed_sha256": "938bdb2e07735918a516ebcbaac7efcb44e68c85fb35f87d683b57710016e8a7",
+      "modified": false
+    },
+    {
+      "source": "references/04-typography.md",
+      "path": "upstream/references/04-typography.md",
+      "source_sha256": "ff8d821ac9716176b335a1e49bdc93a9ec8c1e58d56402ec4fde411a825550b8",
+      "installed_sha256": "ff8d821ac9716176b335a1e49bdc93a9ec8c1e58d56402ec4fde411a825550b8",
+      "modified": false
+    },
+    {
+      "source": "references/05-color.md",
+      "path": "upstream/references/05-color.md",
+      "source_sha256": "844a31a27038f8e728a85b233977f912244e20ec591b098f74a76fb3d3299439",
+      "installed_sha256": "844a31a27038f8e728a85b233977f912244e20ec591b098f74a76fb3d3299439",
+      "modified": false
+    },
+    {
+      "source": "references/06-depth.md",
+      "path": "upstream/references/06-depth.md",
+      "source_sha256": "83646d1e2dbde0d13411effe09804d39c0a7d3de47ff5e1bca4a751ecb14d7fb",
+      "installed_sha256": "83646d1e2dbde0d13411effe09804d39c0a7d3de47ff5e1bca4a751ecb14d7fb",
+      "modified": false
+    },
+    {
+      "source": "references/07-images.md",
+      "path": "upstream/references/07-images.md",
+      "source_sha256": "27b6f7d8a97f50e8ebb7e8a6c2d66c9ea1b511fecdadcb814394de326024b6d1",
+      "installed_sha256": "27b6f7d8a97f50e8ebb7e8a6c2d66c9ea1b511fecdadcb814394de326024b6d1",
+      "modified": false
+    },
+    {
+      "source": "references/08-finishing-touches.md",
+      "path": "upstream/references/08-finishing-touches.md",
+      "source_sha256": "757eb635425926f72fa493e1ff60679b8c80925445cecd292d952f3e0eba7aab",
+      "installed_sha256": "757eb635425926f72fa493e1ff60679b8c80925445cecd292d952f3e0eba7aab",
+      "modified": false
+    },
+    {
+      "source": "references/10-tailwind-mapping.md",
+      "path": "upstream/references/10-tailwind-mapping.md",
+      "source_sha256": "eed6da96d32223fbc510498cd8f8dec01e9b73b957792fe4a658ec72661ed62e",
+      "installed_sha256": "eed6da96d32223fbc510498cd8f8dec01e9b73b957792fe4a658ec72661ed62e",
+      "modified": false
+    },
+    {
+      "source": "references/11-design-tokens.md",
+      "path": "upstream/references/11-design-tokens.md",
+      "source_sha256": "b0392a032fd014991a2c58bf0d6179619588db1cee2bc94d449c8168ebb35f57",
+      "installed_sha256": "b0392a032fd014991a2c58bf0d6179619588db1cee2bc94d449c8168ebb35f57",
+      "modified": false
+    },
+    {
+      "source": "references/12-component-recipes.md",
+      "path": "upstream/references/12-component-recipes.md",
+      "source_sha256": "eb8dc8449cdcdcbfbbd01e8ad5fd7486d8f5606a24c833e84bd66d2476afdebb",
+      "installed_sha256": "eb8dc8449cdcdcbfbbd01e8ad5fd7486d8f5606a24c833e84bd66d2476afdebb",
+      "modified": false
+    },
+    {
+      "source": "references/13-audit-rubric.md",
+      "path": "upstream/references/13-audit-rubric.md",
+      "source_sha256": "8bcc3f062a03317313b2d76ed831c5d19a06910d0961a0e534a947d971d6af72",
+      "installed_sha256": "8bcc3f062a03317313b2d76ed831c5d19a06910d0961a0e534a947d971d6af72",
+      "modified": false
+    },
+    {
+      "source": "references/14-antipatterns.md",
+      "path": "upstream/references/14-antipatterns.md",
+      "source_sha256": "b1960a32e2e66b711b70b29eaa76d983969507992830efb6170ad62084832f6c",
+      "installed_sha256": "b1960a32e2e66b711b70b29eaa76d983969507992830efb6170ad62084832f6c",
+      "modified": false
+    },
+    {
+      "source": "references/15-beyond-the-book.md",
+      "path": "upstream/references/15-beyond-the-book.md",
+      "source_sha256": "c34ce58d8391be46ed81a69055635668d68b66faa45272c7d338b1cf497d6f9f",
+      "installed_sha256": "c34ce58d8391be46ed81a69055635668d68b66faa45272c7d338b1cf497d6f9f",
+      "modified": false
+    },
+    {
+      "source": "references/16-component-libraries.md",
+      "path": "upstream/references/16-component-libraries.md",
+      "source_sha256": "8b0b7803c7a64f5312dfd8f0150a92c5dc1169c8b5afb2f9284637e13d5bc35c",
+      "installed_sha256": "8b0b7803c7a64f5312dfd8f0150a92c5dc1169c8b5afb2f9284637e13d5bc35c",
+      "modified": false
+    },
+    {
+      "source": "scripts/check_contrast.py",
+      "path": "scripts/check_contrast.py",
+      "source_sha256": "e6f93a8603bb1e8b1fba1e671f97751d7cfe48bf01eab8434671cc92d33f7aac",
+      "installed_sha256": "988a0240932b2b0c426e5e82efc30b2ee4a4634ecace3b51b614f5a013addd19",
+      "modified": true
+    },
+    {
+      "source": "scripts/emit_tokens.py",
+      "path": "scripts/emit_tokens.py",
+      "source_sha256": "c3d2f506c6f10bb481b7eb78b39286662377ce1ea1771d157f0251f095addd72",
+      "installed_sha256": "c3d2f506c6f10bb481b7eb78b39286662377ce1ea1771d157f0251f095addd72",
+      "modified": false
+    },
+    {
+      "source": "scripts/generate_palette.py",
+      "path": "scripts/generate_palette.py",
+      "source_sha256": "7b1081e61d121d5b04a3f02aacd939fc34e812df4b9b2e2b43ddf39d5583a9c5",
+      "installed_sha256": "7b1081e61d121d5b04a3f02aacd939fc34e812df4b9b2e2b43ddf39d5583a9c5",
+      "modified": false
+    }
+  ],
+  "excluded": [],
+  "local_changes": [
+    "Chinese MirLOCI entry point and task playbooks; existing project requirements override upstream workflow and stylistic defaults.",
+    "Original entry renamed upstream/ENTRY.md; upstream files are explanatory source references, not active instructions.",
+    "Corrected WCAG large-text units in check_contrast.py documentation, CLI help and advice; contrast algorithm unchanged."
+  ],
+  "license_files": {
+    "ATTRIBUTION.md": "2c75036ce920d105b0bec14760855da60a6aae2d5fff356c9f4b18f48abe89b1",
+    "LICENSE": "354acb4d68b59785265a558b923e6539b971542cc9b98022fd1e6b82b511a81d"
+  }
+}

@@ -1,0 +1,3 @@
+interface:
+  display_name: "MirLOCI 页面与 UIUX"
+  short_description: "设计和实现 MirLOCI 页面布局、导航、状态恢复与完整交互流程"

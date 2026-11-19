@@ -1,0 +1,359 @@
+{
+  "repository": "https://github.com/pbakaus/impeccable",
+  "commit": "b4bff1626c344067788c2679f048a20057c7cc5a",
+  "retrieved": "2026-11-13",
+  "upstream_skill_path": ".agents/skills/impeccable",
+  "upstream_skill_version": "4.8.2",
+  "license": "Apache-2.0",
+  "included": [
+    {
+      "source": "SKILL.md",
+      "path": "upstream/ENTRY.md",
+      "source_sha256": "b93158704d429a08091b6550f8ac3fb3f820a73fff33c6e42dcc92909523cd1e",
+      "installed_sha256": "b93158704d429a08091b6550f8ac3fb3f820a73fff33c6e42dcc92909523cd1e",
+      "modified": false
+    },
+    {
+      "source": "reference/adapt.md",
+      "path": "upstream/reference/adapt.md",
+      "source_sha256": "b0bd63112de28171b5d93a15ec7509e7bbe74ba5780356b1ff3a0fabe2e12749",
+      "installed_sha256": "b0bd63112de28171b5d93a15ec7509e7bbe74ba5780356b1ff3a0fabe2e12749",
+      "modified": false
+    },
+    {
+      "source": "reference/adapt.native.md",
+      "path": "upstream/reference/adapt.native.md",
+      "source_sha256": "07f759e869ab46308ab8e4776cbc9587f3b44f43dcad48c953d68861bc280de0",
+      "installed_sha256": "07f759e869ab46308ab8e4776cbc9587f3b44f43dcad48c953d68861bc280de0",
+      "modified": false
+    },
+    {
+      "source": "reference/android.md",
+      "path": "upstream/reference/android.md",
+      "source_sha256": "90143ff65239db1ecf84cc370717582708aa31731be82a50085cc40e3e94ed7d",
+      "installed_sha256": "90143ff65239db1ecf84cc370717582708aa31731be82a50085cc40e3e94ed7d",
+      "modified": false
+    },
+    {
+      "source": "reference/animate.md",
+      "path": "upstream/reference/animate.md",
+      "source_sha256": "9d6d186e5da3d4ebffb333f9b58209d847705d11d9b4e761bfb2529bf47b0d3a",
+      "installed_sha256": "9d6d186e5da3d4ebffb333f9b58209d847705d11d9b4e761bfb2529bf47b0d3a",
+      "modified": false
+    },
+    {
+      "source": "reference/audit.md",
+      "path": "upstream/reference/audit.md",
+      "source_sha256": "4649cfffb006e6719da03f4ba11834398d211408d5cb2221fd6b56f91cc7be95",
+      "installed_sha256": "4649cfffb006e6719da03f4ba11834398d211408d5cb2221fd6b56f91cc7be95",
+      "modified": false
+    },
+    {
+      "source": "reference/audit.native.md",
+      "path": "upstream/reference/audit.native.md",
+      "source_sha256": "33794636a2b3f2eb6f66cf185e8d0a93795606cda9728fb0e471c4145ffb0fc1",
+      "installed_sha256": "33794636a2b3f2eb6f66cf185e8d0a93795606cda9728fb0e471c4145ffb0fc1",
+      "modified": false
+    },
+    {
+      "source": "reference/bolder.md",
+      "path": "upstream/reference/bolder.md",
+      "source_sha256": "b0f36c1f1bd01eca327d755e935bae11f5c02fb8006635bb613d6c0f82388ec4",
+      "installed_sha256": "b0f36c1f1bd01eca327d755e935bae11f5c02fb8006635bb613d6c0f82388ec4",
+      "modified": false
+    },
+    {
+      "source": "reference/clarify.md",
+      "path": "upstream/reference/clarify.md",
+      "source_sha256": "cbbf5647e0e14f6b10c7fd43392ecc1d6924acfbf43994d1d147047d73497f42",
+      "installed_sha256": "cbbf5647e0e14f6b10c7fd43392ecc1d6924acfbf43994d1d147047d73497f42",
+      "modified": false
+    },
+    {
+      "source": "reference/colorize.md",
+      "path": "upstream/reference/colorize.md",
+      "source_sha256": "a3cd4b18154e8c06edfbf7e7316077e8dd500d9777ea723c09fc02fe32b3fba2",
+      "installed_sha256": "a3cd4b18154e8c06edfbf7e7316077e8dd500d9777ea723c09fc02fe32b3fba2",
+      "modified": false
+    },
+    {
+      "source": "reference/component-review.md",
+      "path": "upstream/reference/component-review.md",
+      "source_sha256": "479855a5e4e9e706470eb2950a72c4bd451e1f303d3a5765618d569f42ab5b08",
+      "installed_sha256": "479855a5e4e9e706470eb2950a72c4bd451e1f303d3a5765618d569f42ab5b08",
+      "modified": false
+    },
+    {
+      "source": "reference/craft-floor.md",
+      "path": "upstream/reference/craft-floor.md",
+      "source_sha256": "cdba099b46e6901e32fb00eb411703df582871a5f42e0039fa07fbb56f74ab47",
+      "installed_sha256": "cdba099b46e6901e32fb00eb411703df582871a5f42e0039fa07fbb56f74ab47",
+      "modified": false
+    },
+    {
+      "source": "reference/craft.md",
+      "path": "upstream/reference/craft.md",
+      "source_sha256": "39b5fefbf524ad156a4cab2fbc5b65f2358c213a30d59a4c7510704e8d9dd56b",
+      "installed_sha256": "39b5fefbf524ad156a4cab2fbc5b65f2358c213a30d59a4c7510704e8d9dd56b",
+      "modified": false
+    },
+    {
+      "source": "reference/critique.md",
+      "path": "upstream/reference/critique.md",
+      "source_sha256": "a5213b3378b2a2fb5886af569907d2651ab8432a9e11d50234f1c2fc7796d21b",
+      "installed_sha256": "a5213b3378b2a2fb5886af569907d2651ab8432a9e11d50234f1c2fc7796d21b",
+      "modified": false
+    },
+    {
+      "source": "reference/delight.md",
+      "path": "upstream/reference/delight.md",
+      "source_sha256": "14a5700220c44c9addf2bca02036969b4cede7ea51fd98fe290892942bb89d2c",
+      "installed_sha256": "14a5700220c44c9addf2bca02036969b4cede7ea51fd98fe290892942bb89d2c",
+      "modified": false
+    },
+    {
+      "source": "reference/distill.md",
+      "path": "upstream/reference/distill.md",
+      "source_sha256": "300a45c7502381001739935450f80d075be42a84a49bba0fccb662dbcb47986c",
+      "installed_sha256": "300a45c7502381001739935450f80d075be42a84a49bba0fccb662dbcb47986c",
+      "modified": false
+    },
+    {
+      "source": "reference/doctor.md",
+      "path": "upstream/reference/doctor.md",
+      "source_sha256": "6f7fd3f6c9f90d175d22dc07da348539c511b0a3e71ea69e23844e30c1745833",
+      "installed_sha256": "6f7fd3f6c9f90d175d22dc07da348539c511b0a3e71ea69e23844e30c1745833",
+      "modified": false
+    },
+    {
+      "source": "reference/document.md",
+      "path": "upstream/reference/document.md",
+      "source_sha256": "d09e86577e72bdfea69d006cbd926d0d565174640b9abb371631a2357355dc19",
+      "installed_sha256": "d09e86577e72bdfea69d006cbd926d0d565174640b9abb371631a2357355dc19",
+      "modified": false
+    },
+    {
+      "source": "reference/extract.md",
+      "path": "upstream/reference/extract.md",
+      "source_sha256": "9f62e80b14a210b1c5dd036865c9d3a83614451e060cbd4b2220d1b597b2c973",
+      "installed_sha256": "9f62e80b14a210b1c5dd036865c9d3a83614451e060cbd4b2220d1b597b2c973",
+      "modified": false
+    },
+    {
+      "source": "reference/generate.md",
+      "path": "upstream/reference/generate.md",
+      "source_sha256": "4cfb126cab29ca02b667fa37a7f1ab670c74ad65d01e40eecd1e4e2c28496469",
+      "installed_sha256": "4cfb126cab29ca02b667fa37a7f1ab670c74ad65d01e40eecd1e4e2c28496469",
+      "modified": false
+    },
+    {
+      "source": "reference/harden.md",
+      "path": "upstream/reference/harden.md",
+      "source_sha256": "592a24802724356b029fdf8cf27c3927341a27dc254e8819a15670127d8f0394",
+      "installed_sha256": "592a24802724356b029fdf8cf27c3927341a27dc254e8819a15670127d8f0394",
+      "modified": false
+    },
+    {
+      "source": "reference/hooks.md",
+      "path": "upstream/reference/hooks.md",
+      "source_sha256": "8714b11eedc56df9d4186069375b08f1a7857ee079f67eea18047778cf92d278",
+      "installed_sha256": "8714b11eedc56df9d4186069375b08f1a7857ee079f67eea18047778cf92d278",
+      "modified": false
+    },
+    {
+      "source": "reference/init.md",
+      "path": "upstream/reference/init.md",
+      "source_sha256": "b90a016ab54eeee7e81fa062aa2baacc0318fc4c9091796412bb730e35dba55e",
+      "installed_sha256": "b90a016ab54eeee7e81fa062aa2baacc0318fc4c9091796412bb730e35dba55e",
+      "modified": false
+    },
+    {
+      "source": "reference/ios.md",
+      "path": "upstream/reference/ios.md",
+      "source_sha256": "60ada207bfb419ad0a570b8319c29403713ca2ad3fb9a2f5bdffa62ab25611bb",
+      "installed_sha256": "60ada207bfb419ad0a570b8319c29403713ca2ad3fb9a2f5bdffa62ab25611bb",
+      "modified": false
+    },
+    {
+      "source": "reference/layout.md",
+      "path": "upstream/reference/layout.md",
+      "source_sha256": "875ceae18559e953dc9949e50374c2daadaebdb58520406b909f552a06c3e081",
+      "installed_sha256": "875ceae18559e953dc9949e50374c2daadaebdb58520406b909f552a06c3e081",
+      "modified": false
+    },
+    {
+      "source": "reference/live-setup.md",
+      "path": "upstream/reference/live-setup.md",
+      "source_sha256": "d297e5a3e3695e94bccc732d4cb38187602349893e7f215a8d400a95b8af55d7",
+      "installed_sha256": "d297e5a3e3695e94bccc732d4cb38187602349893e7f215a8d400a95b8af55d7",
+      "modified": false
+    },
+    {
+      "source": "reference/live.md",
+      "path": "upstream/reference/live.md",
+      "source_sha256": "ca55562cfff0204ba442c63655677e26bcda3ce722eaeabadf17b16ca88d05b9",
+      "installed_sha256": "ca55562cfff0204ba442c63655677e26bcda3ce722eaeabadf17b16ca88d05b9",
+      "modified": false
+    },
+    {
+      "source": "reference/mode-operate.md",
+      "path": "upstream/reference/mode-operate.md",
+      "source_sha256": "7cc131b41dae694a4b554c940445117318f0c6fb19f905cf1f8cbafc08a3f430",
+      "installed_sha256": "7cc131b41dae694a4b554c940445117318f0c6fb19f905cf1f8cbafc08a3f430",
+      "modified": false
+    },
+    {
+      "source": "reference/mode-persuade.md",
+      "path": "upstream/reference/mode-persuade.md",
+      "source_sha256": "81cf3d22f747b9768abe48bd6cb881b8807809b8995f20096cfb442dadf550bc",
+      "installed_sha256": "81cf3d22f747b9768abe48bd6cb881b8807809b8995f20096cfb442dadf550bc",
+      "modified": false
+    },
+    {
+      "source": "reference/mode-read.md",
+      "path": "upstream/reference/mode-read.md",
+      "source_sha256": "20da46dd620da4433736173b130de306ceeb124dac83fccf664a12e236ee0b8d",
+      "installed_sha256": "20da46dd620da4433736173b130de306ceeb124dac83fccf664a12e236ee0b8d",
+      "modified": false
+    },
+    {
+      "source": "reference/new-work.md",
+      "path": "upstream/reference/new-work.md",
+      "source_sha256": "d01111c29d930805f602c0328cd86445b31bffc79c4cfbf6cbf6bb2a89a02b43",
+      "installed_sha256": "d01111c29d930805f602c0328cd86445b31bffc79c4cfbf6cbf6bb2a89a02b43",
+      "modified": false
+    },
+    {
+      "source": "reference/onboard.md",
+      "path": "upstream/reference/onboard.md",
+      "source_sha256": "4fce915439ca9a4250fa8b074b286491cbeff4cf7797682f95d39d7d7145b77e",
+      "installed_sha256": "4fce915439ca9a4250fa8b074b286491cbeff4cf7797682f95d39d7d7145b77e",
+      "modified": false
+    },
+    {
+      "source": "reference/operate.md",
+      "path": "upstream/reference/operate.md",
+      "source_sha256": "c4b169ab7932329c833750971c53bc129d0385e16d0219b31f002792fce939e8",
+      "installed_sha256": "c4b169ab7932329c833750971c53bc129d0385e16d0219b31f002792fce939e8",
+      "modified": false
+    },
+    {
+      "source": "reference/optimize.md",
+      "path": "upstream/reference/optimize.md",
+      "source_sha256": "4fd6244de42ee793f0d4484ed2d44a1c1fc644367cb4347e76b5692271afae81",
+      "installed_sha256": "4fd6244de42ee793f0d4484ed2d44a1c1fc644367cb4347e76b5692271afae81",
+      "modified": false
+    },
+    {
+      "source": "reference/overdrive.md",
+      "path": "upstream/reference/overdrive.md",
+      "source_sha256": "a012553b97a809316a43bad4b90800baa0b45d18df6b9f665054d876a7fd028b",
+      "installed_sha256": "a012553b97a809316a43bad4b90800baa0b45d18df6b9f665054d876a7fd028b",
+      "modified": false
+    },
+    {
+      "source": "reference/polish.md",
+      "path": "upstream/reference/polish.md",
+      "source_sha256": "e0f8997a76ff955449cc65bf2d9fcc542d893700a30b56fb2c5e5d8a438410f7",
+      "installed_sha256": "e0f8997a76ff955449cc65bf2d9fcc542d893700a30b56fb2c5e5d8a438410f7",
+      "modified": false
+    },
+    {
+      "source": "reference/quieter.md",
+      "path": "upstream/reference/quieter.md",
+      "source_sha256": "1c9199938fd1da3364c78c5a285eb94cd5d4a9c0118305bf078617ac4c46a57c",
+      "installed_sha256": "1c9199938fd1da3364c78c5a285eb94cd5d4a9c0118305bf078617ac4c46a57c",
+      "modified": false
+    },
+    {
+      "source": "reference/region-map.md",
+      "path": "upstream/reference/region-map.md",
+      "source_sha256": "af58ff0b02c6507be860624f122f6d2f4f36bddf18f143b2d5036962bea932c6",
+      "installed_sha256": "af58ff0b02c6507be860624f122f6d2f4f36bddf18f143b2d5036962bea932c6",
+      "modified": false
+    },
+    {
+      "source": "reference/routing.md",
+      "path": "upstream/reference/routing.md",
+      "source_sha256": "3347cc1bf41d7b34e32617a468a7064fc1740eb7c1abe4ff479be07cfebec5b5",
+      "installed_sha256": "3347cc1bf41d7b34e32617a468a7064fc1740eb7c1abe4ff479be07cfebec5b5",
+      "modified": false
+    },
+    {
+      "source": "reference/shape.md",
+      "path": "upstream/reference/shape.md",
+      "source_sha256": "51960b514f8437baf12484dd5be824e0c2d0ee8802e29e7f511e431493a6c417",
+      "installed_sha256": "51960b514f8437baf12484dd5be824e0c2d0ee8802e29e7f511e431493a6c417",
+      "modified": false
+    },
+    {
+      "source": "reference/typeset.md",
+      "path": "upstream/reference/typeset.md",
+      "source_sha256": "1189468e9b74842534f7932e9db90012307d374d67c7d54e48eb15dd407b05d2",
+      "installed_sha256": "1189468e9b74842534f7932e9db90012307d374d67c7d54e48eb15dd407b05d2",
+      "modified": false
+    },
+    {
+      "source": "reference/visualize.md",
+      "path": "upstream/reference/visualize.md",
+      "source_sha256": "e172cdf82bee364ac60b392b7303a6e8693b30a79a0c4827f91fb95c93000f82",
+      "installed_sha256": "e172cdf82bee364ac60b392b7303a6e8693b30a79a0c4827f91fb95c93000f82",
+      "modified": false
+    },
+    {
+      "source": "reference/degraded/asset-producer.md",
+      "path": "upstream/reference/degraded/asset-producer.md",
+      "source_sha256": "6c1358680dda786670242494fc9bb038173e7286731c1aa1009770f23565def4",
+      "installed_sha256": "6c1358680dda786670242494fc9bb038173e7286731c1aa1009770f23565def4",
+      "modified": false
+    },
+    {
+      "source": "reference/degraded/documenter.md",
+      "path": "upstream/reference/degraded/documenter.md",
+      "source_sha256": "d4aa18283e96586a5870c25aa1afe8d51dba73d0919951444070d0b0a07592af",
+      "installed_sha256": "d4aa18283e96586a5870c25aa1afe8d51dba73d0919951444070d0b0a07592af",
+      "modified": false
+    },
+    {
+      "source": "reference/degraded/finish-reviewer.md",
+      "path": "upstream/reference/degraded/finish-reviewer.md",
+      "source_sha256": "eac79c6b0595ea118ecd40f5127a34f4fa63e49a47d09a6d8839211f8276fae4",
+      "installed_sha256": "eac79c6b0595ea118ecd40f5127a34f4fa63e49a47d09a6d8839211f8276fae4",
+      "modified": false
+    },
+    {
+      "source": "reference/degraded/manual-edit-applier.md",
+      "path": "upstream/reference/degraded/manual-edit-applier.md",
+      "source_sha256": "61783bf0dffb0a4d0e73fc750bb6d903988ff696ff840d0bd9487bb2012fb0bb",
+      "installed_sha256": "61783bf0dffb0a4d0e73fc750bb6d903988ff696ff840d0bd9487bb2012fb0bb",
+      "modified": false
+    }
+  ],
+  "excluded": [
+    "agents/impeccable_asset_producer.toml",
+    "agents/impeccable_documenter.toml",
+    "agents/impeccable_finish_reviewer.toml",
+    "agents/impeccable_manual_edit_applier.toml",
+    "agents/openai.yaml",
+    "scripts/command-metadata.json",
+    "scripts/engine-checksums.txt",
+    "scripts/impeccable",
+    "scripts/impeccable.cmd",
+    "scripts/live-browser-dom.js",
+    "scripts/live-browser-ignores.js",
+    "scripts/live-browser-session.js",
+    "scripts/live-browser.js",
+    "scripts/modern-screenshot.umd.js",
+    "scripts/VERSION",
+    "scripts/data/font-index-failures.json",
+    "scripts/data/font-index.json"
+  ],
+  "local_changes": [
+    "Chinese MirLOCI entry point and task playbooks; existing project requirements override upstream workflow and stylistic defaults.",
+    "Original entry renamed upstream/ENTRY.md; upstream files are explanatory source references, not active instructions.",
+    "Runtime, download launchers, hooks, live overlay, agent configurations and font catalogs are not installed."
+  ],
+  "license_files": {
+    "LICENSE": "02bb8c3b4e70190e3986c0404ad2fd8d639b4f534252d82379cc1b502b6d1812"
+  }
+}
