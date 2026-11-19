@@ -393,7 +393,9 @@ input[type='checkbox'], input[type='radio'] {
   align-items: flex-end;
   gap: 16px;
   height: 100%;
+  flex: 1;
   min-width: 0;
+  overflow: hidden;
 }
 
 .brand {
@@ -423,6 +425,12 @@ input[type='checkbox'], input[type='radio'] {
   align-items: flex-end;
   gap: 2px;
   height: 36px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.folder-tabs::-webkit-scrollbar {
+  display: none;
 }
 .folder-tab {
   position: relative;
@@ -496,6 +504,11 @@ input[type='checkbox'], input[type='radio'] {
   align-items: center;
   gap: 6px;
   height: 44px;
+  flex-shrink: 0;
+  padding-left: 8px;
+  background: var(--ed-bg-shell);
+  position: relative;
+  z-index: 6;
 }
 .icon-btn-30 {
   display: inline-grid;
