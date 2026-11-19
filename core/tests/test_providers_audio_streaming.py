@@ -1,0 +1,270 @@
+"""音频搜索、ASMR 文件树与流媒体解析的离线验收。"""
+
+import json
+from unittest.mock import AsyncMock
+
+import httpx
+import pytest
+
+from app.config import Settings
+from app.core.models import AppSettings, AsmrNodeKind, AudioSubtype, EngineType, StreamParseRequest
+from app.main import create_app
+from app.providers.audio import register_audio_providers
+from app.providers.audio.asmr_one import AsmrOneProvider, MIRRORS
+from app.providers.audio.bandcamp import BandcampProvider
+from app.providers.audio.khinsider import KhinsiderProvider
+from app.providers.audio.nyaa_audio import NyaaAudioProvider
+from app.providers.audio.slskd_search import SlskdSearchProvider
+from app.providers.base import ProviderRegistry
+from app.providers.streaming import StreamSniffer
+from app.providers.streaming import sniffer
+
+pytestmark = pytest.mark.asyncio
+SETTINGS = AppSettings()
+ASMR = {"subtype": AudioSubtype.ASMR}
+WORK = {"id": 1184290, "title": "森林夜雨", "circle": {"name": "林间"},
+        "vas": [{"name": "小雨"}], "duration": 3601, "has_subtitle": True}
+
+
+@pytest.mark.parametrize(("quality", "category"), [("无损 FLAC", "2_1"), ("有损 MP3", "2_2")])
+async def test_nyaa_audio(respx_mock, quality, category):
+    """校验分类、标题标签、容量、种子和磁力载荷。"""
+    rss = """<rss xmlns:nyaa="https://nyaa.si/xmlns/nyaa"><channel><item>
+      <title>森林 OST [FLAC 24-bit MP3 Booklet CUE]</title><guid>id42</guid>
+      <link>https://nyaa.si/download/42.torrent</link><nyaa:seeders>26</nyaa:seeders>
+      <nyaa:size>1.5 GiB</nyaa:size><nyaa:infoHash>aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa</nyaa:infoHash>
+      </item></channel></rss>"""
+    route = respx_mock.get("https://nyaa.si/", params={"page": "rss", "q": "森林", "c": category}).respond(text=rss)
+    items, status = await NyaaAudioProvider().search("森林", {"quality": quality}, 1, SETTINGS)
+    assert route.called and status.ok and status.count == 1
+    item = items[0]
+    assert item.quality_tags == ["FLAC", "24bit", "MP3", "Booklet", "CUE"]
+    assert item.size_bytes == 3 * 2**29 and item.seeders == 26
+    assert item.subtype == AudioSubtype.OST and item.preferred_engine == EngineType.ARIA2
+    assert item.download_payload.magnet.endswith("a" * 40)
+    assert item.download_payload.torrent_url == "https://nyaa.si/download/42.torrent"
+
+
+async def test_khinsider_tree(respx_mock):
+    """验证两级详情页解析，并检查文件树带有真正的媒体直链。"""
+    base = "https://downloads.khinsider.com"
+    album = "/game-soundtracks/album/forest"
+    respx_mock.get(base + "/search", params={"search": "森林"}).respond(
+        text=f'<table><tr><td><a href="{album}"><img></a></td><td><a href="{album}">森林 OST</a></td></tr></table>')
+    respx_mock.get(base + album).respond(
+        text=f'<table id="songlist"><tr><td><a href="{album}/rain.mp3">雨声</a></td></tr></table>')
+    cdn = "https://media.example.org/soundtracks/01%20Rain"
+    respx_mock.get(base + album + "/rain.mp3").respond(
+        text=f'<audio src="{cdn}.mp3"></audio><a href="{cdn}.flac">FLAC</a>')
+    items, status = await KhinsiderProvider().search("森林", {}, 1, SETTINGS)
+    assert status.ok and status.count == 1
+    assert items[0].title == "森林 OST" and items[0].quality_tags == ["FLAC"]
+    assert items[0].download_payload.files == [{"path": "01 - 01 Rain.flac", "url": cdn + ".flac"}]
+
+
+async def test_bandcamp(respx_mock):
+    """专辑链接清理跟踪参数并保留作者。"""
+    respx_mock.get("https://bandcamp.com/search", params={"q": "rain", "item_type": "a", "page": 2}).respond(
+        text="""<li class="searchresult"><div class="heading"><a href="https://rain.bandcamp.com/album/sky?from=s">
+        天空</a></div><div class="subhead">by 青石</div></li>""")
+    items, status = await BandcampProvider().search("rain", {}, 2, SETTINGS)
+    assert status.ok and items[0].metadata.artist == "青石"
+    assert items[0].download_payload.url == "https://rain.bandcamp.com/album/sky"
+
+
+async def test_slskd(respx_mock, monkeypatch):
+    """等待完成状态，再按用户和目录归并多首 FLAC。"""
+    base = "http://127.0.0.1:5030/api/v0/searches"
+    monkeypatch.setattr("app.providers.audio.slskd_search.uuid4", lambda: "search-id")
+    post = respx_mock.post(base).respond(201)
+    state = respx_mock.get(base + "/search-id").mock(side_effect=[
+        httpx.Response(200, json={"isComplete": False}), httpx.Response(200, json={"isComplete": True})])
+    respx_mock.get(base + "/search-id/responses").respond(json=[
+        {"username": "听众", "files": [{"filename": "音乐\\雨\\1.FLAC", "size": 8},
+                                     {"filename": "音乐\\雨\\2.flac", "size": 20},
+                                     {"filename": "音乐\\雨\\1.mp3", "size": 3}]}])
+    items, status = await SlskdSearchProvider().search("雨", {}, 1, AppSettings(slskd_api_key="test-key"))
+    assert post.calls.last.request.headers["X-API-Key"] == "test-key" and state.call_count == 2
+    assert status.ok and items[0].size_bytes == 28 and items[0].title == "雨"
+    assert len(items[0].download_payload.files) == 2 and items[0].download_payload.username == "听众"
+
+
+@pytest.mark.parametrize("source", [NyaaAudioProvider(), KhinsiderProvider(), BandcampProvider(), SlskdSearchProvider()])
+async def test_album_fallback_and_channel(respx_mock, source):
+    """普通专辑源仅在所属频道发起请求，故障时报告快照状态。"""
+    items, status = await source.search("", ASMR, 1, SETTINGS)
+    assert items == [] and status.ok
+    if source.name != "slskd":
+        respx_mock.get().mock(side_effect=httpx.ConnectTimeout("离线"))
+    items, status = await source.search("", {"subtype": "album"}, 1, SETTINGS)
+    assert not status.ok and status.count == 1 and status.message
+    assert "离线示例" in items[0].title
+
+
+@pytest.mark.parametrize(("sort", "order"), [("好评率优先", "rate_average_2dp"), ("最新上架", "create_date"),
+                                              ("销量 / 热度优先", "dl_count")])
+async def test_kikoeru_search(respx_mock, sort, order):
+    """保留 RJ 前导零，将排序和字幕筛选传给 Kikoeru。"""
+    respx_mock.get(MIRRORS[0] + "/search/RJ01184290", params={
+        "page": 1, "order": order, "sort": "desc", "subtitle": 1,
+    }).respond(json={"works": [WORK, dict(WORK, id=223344, has_subtitle=False)]})
+    items, status = await AsmrOneProvider().search("RJ01184290", {**ASMR, "sort": sort, "has_lrc_only": True},
+                                                  1, SETTINGS)
+    assert status.ok and status.count == 1 and items[0].metadata.rj_code == "RJ01184290"
+    assert items[0].metadata.circle == "林间" and items[0].metadata.cv_list == ["小雨"]
+    assert items[0].download_payload.work_id == "RJ01184290"
+
+
+async def test_asmr_channel_routing(respx_mock):
+    """覆盖实际注册表以及聚合调用显式指定来源的情况。"""
+    registry = ProviderRegistry()
+    register_audio_providers(registry)
+    source = registry.asmr_provider
+    skipped, status = await source.search("雨", {}, 1, SETTINGS)
+    assert skipped == [] and status.ok
+    youtube = registry.get("youtube")
+    items, _ = await youtube.search("雨", ASMR, 1, SETTINGS)
+    assert items[0].preferred_engine == EngineType.YTDLP and items[0].subtype == AudioSubtype.ASMR
+    only_youtube, _ = await source.search("雨", {**ASMR, "provider": "youtube"}, 1, SETTINGS)
+    assert only_youtube == items
+    respx_mock.get(MIRRORS[0] + "/search/雨").respond(json={"works": [WORK]})
+    merged, status = await source.search("雨", {**ASMR, "provider": "all"}, 1, SETTINGS)
+    assert [item.provider for item in merged] == ["asmr_one", "youtube"] and status.count == 2
+
+
+async def test_kikoeru_nested_tracks(respx_mock):
+    """验证双站回退、递归展平、文件名清理、容量与默认勾选。"""
+    respx_mock.get(MIRRORS[0] + "/work/1184290").respond(503)
+    respx_mock.get(MIRRORS[1] + "/work/1184290").respond(json=WORK)
+    nodes = [{"title": "音轨", "children": [{"title": "原:盘", "children": [
+        {"title": name, "size": 100, "mediaDownloadUrl": "https://cdn.example/" + str(i)}
+        for i, name in enumerate(["01.FLAC", "01.wav", "01.lrc", "01.MP3", "封面.JPG", "说明.txt"])]}]}]
+    respx_mock.get(MIRRORS[0] + "/tracks/1184290").respond(json=nodes)
+    result = await AsmrOneProvider().get_work_tracks("RJ01184290", SETTINGS)
+    assert result.work_id == "RJ01184290" and result.title == WORK["title"]
+    assert result.duration_text == "01:00:01" and result.has_lrc
+    groups = {g.kind: g for g in result.groups}
+    assert set(groups) == set(AsmrNodeKind)
+    assert {g.kind.value for g in result.groups if g.default_selected} == {"flac", "lrc", "img"}
+    assert all(g.size_bytes == 100 and g.file_count == 1 for g in result.groups)
+    assert groups["flac"].files[0].path == "音轨/原_盘/01.FLAC"
+
+
+async def test_asmr_offline(respx_mock):
+    """两个站点都超时时，仍可打开搜索卡片并操作全部分组。"""
+    respx_mock.get().mock(side_effect=httpx.ReadTimeout("离线"))
+    items, health = await AsmrOneProvider().search("", ASMR, 1, SETTINGS)
+    assert not health.ok
+    detail = await AsmrOneProvider().get_tracks(items[0].download_payload.work_id, SETTINGS)
+    assert "离线示例" in detail.title and len(detail.groups) == 6
+    assert all(group.files for group in detail.groups)
+
+
+async def test_registered_http_routes(tmp_path, respx_mock):
+    """使用现有应用装配入口验证来源选择、聚合降级标记和嗅探响应。"""
+    registry = ProviderRegistry()
+    register_audio_providers(registry)
+    registry.stream_sniffer = StreamSniffer()
+    app = create_app(Settings(data_dir=tmp_path, session_token=""), providers=registry)
+    for base in MIRRORS:
+        respx_mock.get(base + "/works").respond(503)
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as api:
+            query = {"category": "audio", "subtype": "asmr"}
+            aggregate = (await api.get("/api/search", params=query)).raise_for_status().json()
+            single = (await api.get("/api/search", params={**query, "provider": "youtube"})).raise_for_status().json()
+            sniff = (await api.post("/api/sniff", json={"text": "RJ01184290"})).raise_for_status().json()
+    assert [i["provider"] for i in aggregate["items"]] == ["asmr_one", "youtube"]
+    assert aggregate["is_fallback"] and not aggregate["provider_status"]["asmr_one"]["ok"]
+    assert single["total"] == 1 and not single["is_fallback"] and single["items"][0]["provider"] == "youtube"
+    assert sniff["engine"] == "http_tree" and sniff["code"] == "RJ01184290"
+
+
+@pytest.mark.parametrize(("text", "kind", "provider", "engine"), [
+    ("分享 https://www.bilibili.com/video/BV1xx411c7mD 。", "stream", "bilibili", "bbdown"),
+    ("https://b23.tv/abc", "stream", "bilibili", "bbdown"),
+    ("BV1xx411c7mD", "stream", "bilibili", "bbdown"),
+    ("作品 rj01184290", "asmr", "asmr_one", "http_tree"),
+    ("https://asmr.one/work/RJ01184290", "asmr", "asmr_one", "http_tree"),
+    ("magnet:?xt=urn:btih:abc", "magnet", "magnet", "qbit"),
+    ("https://youtu.be/asdf", "stream", "youtube", "ytdlp"),
+    ("https://www.youtube.com/watch?v=123", "stream", "youtube", "ytdlp"),
+    ("https://artist.bandcamp.com/album/rain", "stream", "bandcamp", "ytdlp"),
+    ("https://www.twitch.tv/test", "stream", "twitch", "ytdlp"),
+    ("https://x.com/a/status/1", "stream", "x", "ytdlp"),
+    ("森林原声", "search", None, None),
+    ("https://youtube.com.example.org/RJ01184290", "search", None, None),
+    ("https://example.org/?v=BV1xx411c7mD", "search", None, None),
+    ("magnet:?dn=无效", "search", None, None),
+])
+async def test_sniff_routes(text, kind, provider, engine):
+    """按真实主机名、编号和已配置 BT 引擎路由。"""
+    result = await StreamSniffer().sniff(text, AppSettings(bt_engine=EngineType.QBIT))
+    assert (result.kind, result.provider, result.engine) == (kind, provider, engine)
+    assert result.matched == (kind != "search")
+
+
+async def test_bili_view(respx_mock):
+    """B站短链解析出真实作者、封面、时长和两集标题。"""
+    url = "https://www.bilibili.com/video/BV1xx411c7mD"
+    respx_mock.get("https://b23.tv/forest").respond(302, headers={"Location": url})
+    respx_mock.get("https://api.bilibili.com/x/web-interface/view", params={"bvid": "BV1xx411c7mD"}).respond(
+        json={"code": 0, "data": {"title": "森林 ASMR", "owner": {"name": "小雨"}, "duration": 95,
+                                  "pic": "https://example.org/cover", "pubdate": 1704067200,
+                                  "pages": [{"page": 1, "part": "晨", "duration": 45},
+                                            {"page": 2, "part": "夜", "duration": 50}]}})
+    result = await StreamSniffer().parse(StreamParseRequest(url="https://b23.tv/forest"), SETTINGS)
+    assert result.title == "森林 ASMR" and result.is_asmr_hint and result.author == "小雨"
+    assert result.cover_url.endswith("/cover") and result.publish_date == "2024-01-01"
+    assert [(e.id, e.title, e.default_selected) for e in result.episodes] == [("p1", "晨", True), ("p2", "夜", False)]
+    assert result.duration_text == "01:35"
+
+
+async def test_ytdlp_real_formats(monkeypatch):
+    """检查子进程参数边界，并仅列出返回的媒体格式。"""
+    url = "https://artist.bandcamp.com/album/rain"
+    data = {"title": "夜雨", "uploader": "云", "entries": [{"id": "track1", "title": "耳语", "formats": [
+        {"format_id": "audio-1", "ext": "mp3", "vcodec": "none", "acodec": "mp3", "filesize": 1024}]}]}
+    process = AsyncMock()
+    process.returncode = 0
+    process.communicate.return_value = (json.dumps(data).encode(), None)
+    spawn = AsyncMock(return_value=process)
+    monkeypatch.setattr(sniffer.shutil, "which", lambda name: "yt-dlp")
+    monkeypatch.setattr(sniffer.asyncio, "create_subprocess_exec", spawn)
+    result = await StreamSniffer().parse_stream(url, "AV1", "Opus", "强制直连",
+                                               AppSettings(proxy_enabled=True, proxy_url="http://proxy"))
+    assert spawn.call_args.args[-2:] == ("--", url) and "--dump-single-json" in spawn.call_args.args
+    assert spawn.call_args.args[spawn.call_args.args.index("--proxy") + 1] == ""
+    assert result.is_asmr_hint and result.codec_badge == "AV1" and result.audio_badge == "Opus"
+    assert [(q.id, q.audio_only, q.est_size_text) for q in result.quality_options] == [("audio-1", True, "1 KiB")]
+
+
+async def test_bili_offline_keeps_requested_page(respx_mock):
+    """公开接口不可用时仍保留链接选定的分 P。"""
+    respx_mock.get("https://api.bilibili.com/x/web-interface/view").respond(412)
+    url = "https://www.bilibili.com/video/BV1xx411c7mD?p=3"
+    result = await StreamSniffer().parse(StreamParseRequest(url=url), SETTINGS)
+    assert result.episodes[0].id == "p3" and result.episodes[0].index_label == "P03"
+    assert result.episodes[0].default_selected and len(result.quality_options) == 4
+
+
+async def test_parse_without_engine(monkeypatch):
+    """无引擎时仍返回四种预设，并从链接识别 ASMR。"""
+    monkeypatch.setattr(sniffer.shutil, "which", lambda name: None)
+    result = await StreamSniffer().parse(StreamParseRequest(url="https://youtu.be/asmr_rain"), SETTINGS)
+    assert result.is_asmr_hint and result.engine == EngineType.YTDLP and result.cookie_hint
+    assert len(result.quality_options) == 4 and result.quality_options[-1].audio_only
+    assert result.episodes[0].default_selected
+
+
+async def test_parse_timeout_reaps_process(monkeypatch):
+    """外部进程超时后终止并等待退出，然后返回预设。"""
+    from unittest.mock import Mock
+
+    process = Mock(returncode=None, communicate=AsyncMock(side_effect=TimeoutError), wait=AsyncMock())
+    monkeypatch.setattr(sniffer.shutil, "which", lambda name: "yt-dlp")
+    monkeypatch.setattr(sniffer.asyncio, "create_subprocess_exec", AsyncMock(return_value=process))
+    result = await StreamSniffer().parse(StreamParseRequest(url="https://youtu.be/forest"), SETTINGS)
+    process.kill.assert_called_once()
+    process.wait.assert_awaited_once()
+    assert len(result.quality_options) == 4 and not result.is_asmr_hint
