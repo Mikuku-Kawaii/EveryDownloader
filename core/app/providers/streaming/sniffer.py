@@ -13,6 +13,7 @@ from app.core.models import (
     AppSettings, EngineType, SniffResponse, StreamEpisode, StreamParseRequest,
     StreamParseResult, StreamQualityOption, format_bytes,
 )
+from app.engines.manager import process_scope
 from app.providers.audio import duration_text
 from app.providers.base import StreamSniffer as StreamSnifferProtocol, build_http_client
 
@@ -94,25 +95,17 @@ async def bilibili_info(url: str, settings: AppSettings) -> dict:
 
 
 async def ytdlp_info(url: str, settings: AppSettings) -> dict:
-    """通过参数列表读取 yt-dlp JSON，超时或取消时回收子进程。"""
+    """通过参数列表读取 yt-dlp JSON，超时或取消时回收进程树和管道。"""
     executable = shutil.which("yt-dlp")
     if not executable:
         raise FileNotFoundError("未安装 yt-dlp")
     proxy = settings.proxy_url if settings.proxy_enabled else ""
-    process = await asyncio.create_subprocess_exec(
+    args = [
         executable, "--ignore-config", "--dump-single-json", "--no-warnings", "--skip-download",
         "--encoding", "utf-8", "--proxy", proxy, "--", url,
-        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
-    )
-    try:
-        output, _ = await asyncio.wait_for(process.communicate(), timeout=8)
-    finally:
-        if process.returncode is None:
-            try:
-                process.kill()
-            except ProcessLookupError:
-                pass
-            await process.wait()
+    ]
+    async with asyncio.timeout(8), process_scope(args) as process:
+        output, _ = await process.communicate()
     if process.returncode:
         raise ValueError("yt-dlp 未能读取此链接")
     data = json.loads(output)
@@ -200,7 +193,7 @@ class StreamSniffer(StreamSnifferProtocol):
         except (OSError, TimeoutError, httpx.HTTPError, ValueError, KeyError, TypeError):
             hint = "未取得在线元数据，当前显示解析预设。请检查网络、代理或本机引擎。"
         title = data.get("title") or f"{label} · {result.code or '待解析媒体'}"
-        entries = [entry for entry in data.get("entries") or [] if isinstance(entry, dict)]
+        entries = [(i, entry) for i, entry in enumerate(data.get("entries") or [], 1) if isinstance(entry, dict)]
         # 保留分享链接指定的分 P；离线时只展示链接中已知的那一集。
         part = "1"
         if bili:
@@ -208,15 +201,29 @@ class StreamSniffer(StreamSnifferProtocol):
             if re.fullmatch(r"[1-9][0-9]{0,5}", requested_part):
                 part = requested_part
             if not entries:
-                entries = [{"id": f"p{part}", "title": title, "duration": data.get("duration")}]
-        selected = next((i for i, entry in enumerate(entries, 1) if bili and entry.get("id") == f"p{part}"), 1)
-        episodes = [
-            StreamEpisode(id=str(entry.get("id") or f"p{i}"),
-                          index_label=f"P{int(entry['id'][1:]):02d}" if bili else f"P{i:02d}",
-                          title=entry.get("title") or title, duration_text=duration_text(entry.get("duration")),
-                          default_selected=i == selected)
-            for i, entry in enumerate(entries or [data], 1)
-        ]
+                entries = [(1, {"id": f"p{part}", "title": title, "duration": data.get("duration")})]
+        episodes = []
+        for position, entry in entries:
+            if bili:
+                episode_id = entry["id"]
+                position = int(episode_id[1:])
+            else:
+                index = entry.get("playlist_index")
+                if type(index) is int and index > 0:
+                    position = index
+                episode_id = str(position)
+            episodes.append(StreamEpisode(
+                id=episode_id, index_label=f"P{position:02d}", title=entry.get("title") or title,
+                duration_text=duration_text(entry.get("duration")),
+            ))
+        if episodes:
+            selected = next((ep for ep in episodes if bili and ep.id == f"p{part}"), episodes[0])
+            selected.default_selected = True
+        else:
+            episodes.append(StreamEpisode(
+                id="p1", index_label="P01", title=title,
+                duration_text=duration_text(data.get("duration")), default_selected=True,
+            ))
         date = data.get("upload_date")
         if date and re.fullmatch(r"\d{8}", date):
             date = f"{date[:4]}-{date[4:6]}-{date[6:]}"
@@ -224,7 +231,7 @@ class StreamSniffer(StreamSnifferProtocol):
             date = datetime.fromtimestamp(data["timestamp"], timezone.utc).date().isoformat()
         asmr = bool(re.search(r"asmr|3dio|binaural|助眠|耳语|音声|掏耳|耳かき",
                               " ".join([unquote(url), title, *(e.title for e in episodes)]), re.I))
-        formats = data.get("formats") or (entries[0].get("formats") if entries else []) or []
+        formats = data.get("formats") or (entries[0][1].get("formats") if entries else []) or []
         return StreamParseResult(
             url=url, provider=provider, engine=EngineType.BBDOWN if bili else EngineType.YTDLP,
             engine_label="BBDown · B站" if bili else f"yt-dlp · {label}", platform_tag=label,
