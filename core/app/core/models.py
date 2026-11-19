@@ -1,0 +1,395 @@
+"""前后端契约使用的数据模型。"""
+
+from datetime import datetime
+from enum import StrEnum
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class MediaCategory(StrEnum):
+    ANIME = "anime"
+    MOVIE = "movie"
+    AUDIO = "audio"
+    STREAMING = "streaming"
+
+
+class AudioSubtype(StrEnum):
+    ALBUM = "album"
+    OST = "ost"
+    SINGLE = "single"
+    ASMR = "asmr"
+
+
+class EngineType(StrEnum):
+    ARIA2 = "aria2"
+    QBIT = "qbit"
+    HTTP_TREE = "http_tree"
+    YTDLP = "ytdlp"
+    BBDOWN = "bbdown"
+    SLSKD = "slskd"
+
+
+class TaskStatus(StrEnum):
+    QUEUED = "queued"
+    RESOLVING = "resolving"
+    DOWNLOADING = "downloading"
+    PAUSED = "paused"
+    POSTPROCESSING = "postprocessing"
+    COMPLETED = "completed"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+
+
+class AsmrNodeKind(StrEnum):
+    WAV = "wav"
+    FLAC = "flac"
+    MP3 = "mp3"
+    LRC = "lrc"
+    IMG = "img"
+    OTHER = "other"
+
+
+class MediaMetadata(BaseModel):
+    """通用媒体元数据，允许插件保留自身扩展字段。"""
+
+    model_config = ConfigDict(extra="allow")
+
+    subgroup: str | None = None
+    rj_code: str | None = None
+    circle: str | None = None
+    cv_list: list[str] = Field(default_factory=list)
+    duration_text: str | None = None
+    has_lrc: bool = False
+    artist: str | None = None
+    disc_info: str | None = None
+    formats: list[str] = Field(default_factory=list)
+
+
+class MediaDownloadPayload(BaseModel):
+    """通用下载参数，允许插件附带引擎所需的扩展字段。"""
+
+    model_config = ConfigDict(extra="allow")
+
+    magnet: str | None = None
+    torrent_url: str | None = None
+    url: str | None = None
+    work_id: str | None = None
+
+
+class MediaItem(BaseModel):
+    id: str
+    provider: str
+    category: MediaCategory
+    subtype: AudioSubtype | None = None
+    title: str
+    subtitle: str = ""
+    cover_url: str | None = None
+    cover_theme: str = ""
+    cover_word: str = ""
+    size_bytes: int | None = None
+    size_text: str = ""
+    seeders: int | None = None
+    quality_tags: list[str] = Field(default_factory=list)
+    day_of_week: str | None = None
+    published_at: datetime | None = None
+    preferred_engine: EngineType
+    metadata: MediaMetadata = Field(default_factory=MediaMetadata)
+    download_payload: MediaDownloadPayload = Field(default_factory=MediaDownloadPayload)
+
+
+class SubtitleItem(BaseModel):
+    id: str
+    provider: str
+    title: str
+    language: str
+    format: str
+    match_score: int
+    download_url: str | None = None
+    requires_manual_verify: bool = False
+
+
+class MovieMeta(BaseModel):
+    title: str
+    original_title: str | None = None
+    year: int | None = None
+    imdb_id: str | None = None
+    tmdb_rating: float | None = None
+    poster_code: str = ""
+    poster_url: str | None = None
+    overview: str = ""
+    is_fallback: bool = False
+
+
+class AsmrFileItem(BaseModel):
+    path: str
+    url: str
+    size_bytes: int | None = None
+    kind: AsmrNodeKind
+
+
+class AsmrTrackGroup(BaseModel):
+    id: str
+    kind: AsmrNodeKind
+    label: str
+    file_count: int
+    size_bytes: int | None = None
+    size_text: str = ""
+    default_selected: bool = False
+    files: list[AsmrFileItem] = Field(default_factory=list)
+
+
+class AsmrWorkDetail(BaseModel):
+    work_id: str
+    title: str
+    circle: str | None = None
+    cv_list: list[str] = Field(default_factory=list)
+    duration_text: str | None = None
+    has_lrc: bool = False
+    cover_url: str | None = None
+    archive_target: str = "Audio/ASMR/"
+    groups: list[AsmrTrackGroup] = Field(default_factory=list)
+
+
+class StreamEpisode(BaseModel):
+    id: str
+    index_label: str
+    title: str
+    duration_text: str | None = None
+    default_selected: bool = False
+
+
+class StreamQualityOption(BaseModel):
+    id: str
+    label: str
+    tag: str = ""
+    desc: str = ""
+    est_size_text: str = ""
+    est_size_bytes: int | None = None
+    audio_only: bool = False
+
+
+class StreamParseResult(BaseModel):
+    url: str
+    provider: str
+    engine: EngineType
+    engine_label: str
+    platform_tag: str = ""
+    duration_text: str | None = None
+    title: str
+    author: str | None = None
+    publish_date: str | None = None
+    archive_dir: str
+    cover_url: str | None = None
+    cover_theme: str = ""
+    codec_badge: str = ""
+    audio_badge: str = ""
+    cookie_hint: str = ""
+    is_asmr_hint: bool = False
+    episodes: list[StreamEpisode] = Field(default_factory=list)
+    quality_options: list[StreamQualityOption] = Field(default_factory=list)
+
+
+class StreamParseRequest(BaseModel):
+    url: str = Field(min_length=1)
+    prefer_codec: str | None = None
+    prefer_audio: str | None = None
+    proxy_policy: str = "auto"
+
+
+class DownloadTask(BaseModel):
+    id: str
+    title: str
+    category: MediaCategory
+    subtype: AudioSubtype | None = None
+    provider: str
+    engine: EngineType
+    engine_badge: str = ""
+    status: TaskStatus = TaskStatus.QUEUED
+    progress: float = Field(default=0, ge=0, le=100)
+    speed_bps: float = Field(default=0, ge=0, allow_inf_nan=False)
+    speed_text: str = "0 B/s"
+    total_bytes: int | None = None
+    downloaded_bytes: int = 0
+    files_done: int = 0
+    files_total: int | None = None
+    eta_seconds: int | None = None
+    detail_text: str = ""
+    save_path: str | None = None
+    error_message: str | None = None
+    created_at: datetime
+    updated_at: datetime
+
+
+class CreateTaskRequest(BaseModel):
+    title: str = Field(min_length=1)
+    category: MediaCategory
+    subtype: AudioSubtype | None = None
+    provider: str
+    engine: EngineType
+    engine_badge: str = ""
+    payload: dict[str, Any] = Field(default_factory=dict)
+    options: dict[str, Any] = Field(default_factory=dict)
+
+
+class TaskSummary(BaseModel):
+    active_count: int
+    total_speed_bps: float
+    total_speed_text: str
+    free_disk_bytes: int
+    free_disk_text: str
+
+
+class TasksResponse(BaseModel):
+    tasks: list[DownloadTask]
+    summary: TaskSummary
+
+
+class SniffRequest(BaseModel):
+    text: str
+
+
+class SniffResponse(BaseModel):
+    matched: bool
+    kind: str | None = None
+    provider: str | None = None
+    engine: EngineType | None = None
+    engine_badge: str | None = None
+    title: str | None = None
+    action: str | None = None
+    normalized_url: str | None = None
+    code: str | None = None
+
+
+class ProviderHealth(BaseModel):
+    ok: bool
+    count: int = 0
+    message: str | None = None
+
+
+class SearchResponse(BaseModel):
+    items: list[MediaItem] = Field(default_factory=list)
+    total: int = 0
+    page: int = 1
+    is_fallback: bool = False
+    provider_status: dict[str, ProviderHealth] = Field(default_factory=dict)
+
+
+class SubtitleSearchResponse(BaseModel):
+    items: list[SubtitleItem] = Field(default_factory=list)
+    total: int = 0
+    primary_source: str | None = None
+    is_fallback: bool = False
+    provider_status: dict[str, ProviderHealth] = Field(default_factory=dict)
+
+
+class CreateRssRequest(BaseModel):
+    title: str = Field(min_length=1)
+    subgroup: str = ""
+    feed_url: str = Field(min_length=1)
+    include_regex: str = ""
+    exclude_regex: str = ""
+    schedule_hint: str = ""
+    enabled: bool = True
+
+
+class UpdateRssRequest(BaseModel):
+    title: str | None = Field(default=None, min_length=1)
+    subgroup: str | None = None
+    feed_url: str | None = Field(default=None, min_length=1)
+    include_regex: str | None = None
+    exclude_regex: str | None = None
+    schedule_hint: str | None = None
+    enabled: bool | None = None
+
+
+class RssSubscription(CreateRssRequest):
+    id: str
+    latest_episode: str | None = None
+    status_text: str = "尚未同步"
+    last_synced_at: datetime | None = None
+
+
+class RssListResponse(BaseModel):
+    items: list[RssSubscription]
+    interval_minutes: int
+
+
+class RssSyncResponse(BaseModel):
+    synced_count: int
+    new_tasks: int
+    message: str
+
+
+class AppSettings(BaseModel):
+    theme: str = "light"
+    accent: str = "mono"
+    proxy_enabled: bool = False
+    proxy_url: str = ""
+    download_dir: str = Field(default="Downloads", min_length=1)
+    max_concurrent_tasks: int = Field(default=3, ge=1)
+    clipboard_sniff_enabled: bool = True
+    bt_engine: Literal[EngineType.ARIA2, EngineType.QBIT] = EngineType.ARIA2
+    aria2_rpc_url: str = "http://127.0.0.1:6800/jsonrpc"
+    aria2_rpc_secret: str = ""
+    qbit_url: str = "http://127.0.0.1:8080"
+    qbit_username: str = ""
+    qbit_password: str = ""
+    slskd_url: str = "http://127.0.0.1:5030"
+    slskd_api_key: str = ""
+    tmdb_api_key: str = ""
+    bilibili_cookie: str = ""
+    subhd_cookie: str = ""
+    rss_interval_minutes: int = Field(default=30, ge=1)
+
+
+class EngineStatus(BaseModel):
+    name: str
+    display_name: str
+    role: str
+    installed: bool
+    version: str | None = None
+    path: str | None = None
+    latest_version: str | None = None
+    update_available: bool = False
+    hot_updatable: bool = False
+    status_text: str
+
+
+class EngineListResponse(BaseModel):
+    engines: list[EngineStatus]
+
+
+class EngineCheckUpdatesResponse(EngineListResponse):
+    message: str
+
+
+class EngineUpdateResponse(BaseModel):
+    ok: Literal[True] = True
+    engine: EngineStatus
+    message: str
+
+
+class HealthResponse(BaseModel):
+    status: Literal["ok"] = "ok"
+    version: str
+    uptime_sec: float
+    free_disk_bytes: int
+    free_disk_text: str
+
+
+def format_bytes(n: int) -> str:
+    """将字节数格式化为以 1024 为进位的容量。"""
+    value = float(n)
+    for unit in ("B", "KiB", "MiB", "GiB", "TiB", "PiB"):
+        if abs(value) < 1024 or unit == "PiB":
+            break
+        value /= 1024
+    number = f"{value:.2f}".rstrip("0").rstrip(".")
+    return f"{number} {unit}"
+
+
+def format_speed(bps: float) -> str:
+    """按界面契约的惯用速率单位格式化每秒字节数。"""
+    value = format_bytes(round(bps)).replace("iB", "B")
+    return f"{value}/s"

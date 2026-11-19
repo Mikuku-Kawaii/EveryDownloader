@@ -1,0 +1,433 @@
+"""按前后端契约提供本地 REST API 和任务 WebSocket。"""
+
+import asyncio
+import logging
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from hmac import compare_digest
+from time import monotonic
+from typing import Annotated, Literal, TypeVar
+from uuid import uuid4
+
+from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Query, Request, WebSocket
+from starlette.websockets import WebSocketDisconnect
+
+from app import __version__
+from app.core.models import (
+    AppSettings,
+    AsmrWorkDetail,
+    AudioSubtype,
+    CreateRssRequest,
+    CreateTaskRequest,
+    DownloadTask,
+    EngineCheckUpdatesResponse,
+    EngineListResponse,
+    EngineUpdateResponse,
+    HealthResponse,
+    MediaCategory,
+    MovieMeta,
+    ProviderHealth,
+    RssListResponse,
+    RssSubscription,
+    RssSyncResponse,
+    SearchResponse,
+    SniffRequest,
+    SniffResponse,
+    StreamParseRequest,
+    StreamParseResult,
+    SubtitleSearchResponse,
+    TasksResponse,
+    UpdateRssRequest,
+)
+from app.core.orchestrator import TaskOrchestrator
+from app.db import Database
+from app.engines.base import EngineError, EngineRegistry
+from app.providers import ProviderRegistry
+
+logger = logging.getLogger(__name__)
+
+RssSync = Callable[[AppSettings, Database, TaskOrchestrator], Awaitable[RssSyncResponse]]
+_Item = TypeVar("_Item")
+
+
+class ApiError(HTTPException):
+    """附有稳定错误代码的 REST 错误。"""
+
+    def __init__(self, status_code: int, code: str, detail: str) -> None:
+        super().__init__(status_code, detail)
+        self.code = code
+
+
+@dataclass(slots=True)
+class ApiServices:
+    """REST 与 WebSocket 共用的服务依赖。"""
+
+    db: Database
+    orchestrator: TaskOrchestrator
+    providers: ProviderRegistry
+    engines: EngineRegistry
+    session_token: str
+    started_at: float
+    rss_sync: RssSync | None = None
+    on_shutdown: Callable[[], None] | None = None
+
+    def token_matches(self, token: str | None) -> bool:
+        """空 Token 对应开发模式，其余模式校验会话 Token。"""
+        return not self.session_token or (
+            token is not None and compare_digest(token.encode("utf-8"), self.session_token.encode("utf-8"))
+        )
+
+    async def shutdown(self) -> None:
+        """停止下载并通知 Sidecar 退出。"""
+        try:
+            await self.orchestrator.shutdown()
+        finally:
+            if self.on_shutdown is not None:
+                self.on_shutdown()
+
+
+def get_services(request: Request) -> ApiServices:
+    """获取应用生命周期内的服务依赖。"""
+    return request.app.state.services
+
+
+Services = Annotated[ApiServices, Depends(get_services)]
+
+
+async def require_token(
+    services: Services, token: Annotated[str | None, Header(alias="X-ED-Token")] = None
+) -> None:
+    """拒绝会话 Token 缺失或校验失败的 REST 请求。"""
+    if not services.token_matches(token):
+        raise ApiError(401, "UNAUTHORIZED", "会话 Token 无效或缺失")
+
+
+router = APIRouter()
+api = APIRouter(prefix="/api", dependencies=[Depends(require_token)])
+
+
+@api.get("/health")
+async def health(services: Services) -> HealthResponse:
+    """查询 Sidecar 运行状态和磁盘空间。"""
+    summary = await services.orchestrator.get_summary()
+    return HealthResponse(
+        version=__version__,
+        uptime_sec=round(monotonic() - services.started_at, 3),
+        free_disk_bytes=summary.free_disk_bytes,
+        free_disk_text=summary.free_disk_text,
+    )
+
+
+@api.post("/system/shutdown")
+async def shutdown(services: Services, background: BackgroundTasks) -> dict[str, bool]:
+    """先返回关闭回执，再停止任务和 Sidecar。"""
+    background.add_task(services.shutdown)
+    return {"ok": True}
+
+
+@api.post("/sniff")
+async def sniff(body: SniffRequest, services: Services) -> SniffResponse:
+    """识别剪贴板文本中的媒体链接。"""
+    sniffer = services.providers.stream_sniffer
+    if sniffer is None:
+        return SniffResponse(matched=False)
+    return await sniffer.sniff(body.text, await services.db.get_settings())
+
+
+async def _query_provider(
+    name: str, query: Awaitable[tuple[list[_Item], ProviderHealth]]
+) -> tuple[list[_Item], ProviderHealth]:
+    """保留单个数据源的失败回执，让其他数据源仍可返回结果。"""
+    try:
+        return await query
+    except Exception:
+        logger.exception("查询数据源失败：%s", name)
+        return [], ProviderHealth(ok=False, message="数据源查询失败，请检查网络、Cookie 或代理设置")
+
+
+@api.get("/search")
+async def search(
+    services: Services,
+    category: Literal[MediaCategory.ANIME, MediaCategory.MOVIE, MediaCategory.AUDIO],
+    subtype: AudioSubtype | None = None,
+    provider: str = "all",
+    q: str = "",
+    day: str | None = None,
+    quality: str | None = None,
+    subtitle_lang: str | None = None,
+    sort: str | None = None,
+    min_seeders: Annotated[int | None, Query(ge=0)] = None,
+    has_lrc_only: bool | None = None,
+    page: Annotated[int, Query(ge=1)] = 1,
+) -> SearchResponse:
+    """按分类并行搜索已注册的媒体数据源。"""
+    if provider == "all":
+        providers = services.providers.for_category(category)
+    else:
+        selected = services.providers.get(provider)
+        if selected is None or category not in selected.supported_categories:
+            return SearchResponse(
+                page=page, is_fallback=True,
+                provider_status={provider: ProviderHealth(ok=False, message="当前分类暂无此数据源")},
+            )
+        providers = [selected]
+    filters = {
+        "category": category, "subtype": subtype, "day": day, "quality": quality,
+        "subtitle_lang": subtitle_lang, "sort": sort, "min_seeders": min_seeders,
+        "has_lrc_only": has_lrc_only,
+    }
+    settings = await services.db.get_settings()
+    results = await asyncio.gather(*(
+        _query_provider(source.name, source.search(q, filters.copy(), page, settings))
+        for source in providers
+    ))
+    items = [item for found, _ in results for item in found]
+    statuses = {source.name: status for source, (_, status) in zip(providers, results)}
+    return SearchResponse(
+        items=items, total=len(items), page=page,
+        is_fallback=not statuses or any(not status.ok for status in statuses.values()),
+        provider_status=statuses,
+    )
+
+
+@api.get("/movies/meta")
+async def movie_meta(services: Services, q: Annotated[str, Query(min_length=1)]) -> MovieMeta:
+    """查询电影元数据，服务不可用时保留用户输入供手动匹配。"""
+    provider = services.providers.movie_meta_provider
+    if provider is not None:
+        try:
+            return await provider.get_meta(q, await services.db.get_settings())
+        except Exception:
+            logger.exception("查询电影元数据失败")
+    return MovieMeta(title=q, is_fallback=True)
+
+
+@api.get("/subtitles/search")
+async def subtitle_search(
+    services: Services,
+    q: Annotated[str, Query(min_length=1)],
+    imdb_id: str | None = None,
+    source: str = "all",
+    lang: str | None = None,
+) -> SubtitleSearchResponse:
+    """按优先顺序查询已注册的字幕源。"""
+    sources = services.providers.subtitle_providers
+    providers = list(sources.values())
+    if source != "all":
+        selected = sources.get(source.casefold())
+        if selected is None:
+            return SubtitleSearchResponse(
+                is_fallback=True,
+                provider_status={source: ProviderHealth(ok=False, message="字幕数据源尚未接入")},
+            )
+        providers = [selected]
+
+    settings = await services.db.get_settings()
+    results = await asyncio.gather(*(
+        _query_provider(provider.name, provider.search(q, imdb_id, lang, settings)) for provider in providers
+    ))
+    items = [item for found, _ in results for item in found]
+    statuses = {provider.name: status for provider, (_, status) in zip(providers, results)}
+    primary = next((provider.display_name for provider, (found, _) in zip(providers, results) if found), None)
+    return SubtitleSearchResponse(
+        items=items, total=len(items), primary_source=primary,
+        is_fallback=not statuses or any(not status.ok for status in statuses.values()),
+        provider_status=statuses,
+    )
+
+
+@api.get("/asmr/{work_id}/tracks")
+async def asmr_tracks(work_id: str, services: Services) -> AsmrWorkDetail:
+    """获取 ASMR 作品文件树。"""
+    provider = services.providers.asmr_provider
+    if provider is None:
+        raise ApiError(503, "PROVIDER_UNAVAILABLE", "ASMR 数据源尚未接入")
+    return await provider.get_tracks(work_id, await services.db.get_settings())
+
+
+@api.post("/streaming/parse")
+async def parse_stream(body: StreamParseRequest, services: Services) -> StreamParseResult:
+    """调用流媒体解析插件获取分集和画质。"""
+    sniffer = services.providers.stream_sniffer
+    if sniffer is None:
+        raise ApiError(503, "PROVIDER_UNAVAILABLE", "流媒体解析模块尚未接入")
+    return await sniffer.parse(body, await services.db.get_settings())
+
+
+@api.get("/tasks")
+async def list_tasks(services: Services) -> TasksResponse:
+    """列出下载任务和当前队列统计。"""
+    return await services.orchestrator.list_tasks()
+
+
+@api.post("/tasks", status_code=201)
+async def create_task(body: CreateTaskRequest, services: Services) -> DownloadTask:
+    """提交下载任务。"""
+    return await services.orchestrator.create_task(body)
+
+
+@api.post("/tasks/pause-all")
+async def pause_all(services: Services) -> dict[str, int]:
+    """暂停所有排队或执行中的任务。"""
+    return {"affected": await services.orchestrator.pause_all()}
+
+
+@api.post("/tasks/resume-all")
+async def resume_all(services: Services) -> dict[str, int]:
+    """恢复所有已暂停的任务。"""
+    return {"affected": await services.orchestrator.resume_all()}
+
+
+@api.post("/tasks/{task_id}/pause")
+async def pause_task(task_id: str, services: Services) -> DownloadTask:
+    """暂停指定任务。"""
+    return await services.orchestrator.pause_task(task_id)
+
+
+@api.post("/tasks/{task_id}/resume")
+async def resume_task(task_id: str, services: Services) -> DownloadTask:
+    """恢复指定任务。"""
+    return await services.orchestrator.resume_task(task_id)
+
+
+@api.post("/tasks/{task_id}/retry")
+async def retry_task(task_id: str, services: Services) -> DownloadTask:
+    """重试失败或已取消的任务。"""
+    return await services.orchestrator.retry_task(task_id)
+
+
+@api.delete("/tasks/{task_id}")
+async def delete_task(task_id: str, services: Services) -> dict[str, bool | str]:
+    """停止指定任务并删除队列记录。"""
+    await services.orchestrator.delete_task(task_id)
+    return {"ok": True, "id": task_id}
+
+
+@api.get("/rss/subscriptions")
+async def list_subscriptions(services: Services) -> RssListResponse:
+    """返回 RSS 订阅及自动同步间隔。"""
+    settings = await services.db.get_settings()
+    return RssListResponse(
+        items=await services.db.list_subscriptions(), interval_minutes=settings.rss_interval_minutes
+    )
+
+
+@api.post("/rss/subscriptions", status_code=201)
+async def create_subscription(body: CreateRssRequest, services: Services) -> RssSubscription:
+    """新增 RSS 订阅。"""
+    subscription = RssSubscription(id=f"rss-{uuid4().hex}", **body.model_dump())
+    await services.db.insert_subscription(subscription)
+    return subscription
+
+
+@api.patch("/rss/subscriptions/{sub_id}")
+async def update_subscription(sub_id: str, body: UpdateRssRequest, services: Services) -> RssSubscription:
+    """修改 RSS 订阅表单字段。"""
+    subscription = await services.db.update_subscription(
+        sub_id, body.model_dump(exclude_unset=True, exclude_none=True)
+    )
+    if subscription is None:
+        raise ApiError(404, "RSS_NOT_FOUND", "RSS 订阅不存在")
+    return subscription
+
+
+@api.delete("/rss/subscriptions/{sub_id}")
+async def delete_subscription(sub_id: str, services: Services) -> dict[str, bool]:
+    """删除一条 RSS 订阅。"""
+    if not await services.db.delete_subscription(sub_id):
+        raise ApiError(404, "RSS_NOT_FOUND", "RSS 订阅不存在")
+    return {"ok": True}
+
+
+@api.post("/rss/sync")
+async def rss_sync(services: Services) -> RssSyncResponse:
+    """触发 RSS 插件同步并返回本次统计。"""
+    if services.rss_sync is None:
+        return RssSyncResponse(synced_count=0, new_tasks=0, message="RSS 同步模块尚未接入")
+    settings = await services.db.get_settings()
+    return await services.rss_sync(settings, services.db, services.orchestrator)
+
+
+@api.get("/settings")
+async def get_settings(services: Services) -> AppSettings:
+    """读取已保存的应用设置。"""
+    return await services.db.get_settings()
+
+
+@api.put("/settings")
+async def put_settings(body: AppSettings, services: Services) -> AppSettings:
+    """保存设置并应用新的任务并发限制。"""
+    await services.orchestrator.save_settings(body)
+    return body
+
+
+@api.get("/engines")
+async def list_engines(services: Services) -> EngineListResponse:
+    """查询下载引擎状态。"""
+    return EngineListResponse(engines=await services.engines.list_statuses())
+
+
+@api.post("/engines/check-updates")
+async def check_engine_updates(services: Services) -> EngineCheckUpdatesResponse:
+    """重新检查各引擎更新状态。"""
+    return EngineCheckUpdatesResponse(
+        engines=await services.engines.list_statuses(check_updates=True),
+        message="已检查下载引擎更新状态",
+    )
+
+
+@api.post("/engines/{engine_name}/update")
+async def update_engine(engine_name: str, services: Services) -> EngineUpdateResponse:
+    """调用已注册引擎的更新入口。"""
+    engine = services.engines.get_by_name(engine_name)
+    if engine is None:
+        if services.engines.known_name(engine_name):
+            raise ApiError(503, "ENGINE_UNAVAILABLE", "下载引擎尚未接入")
+        raise ApiError(404, "ENGINE_NOT_FOUND", "下载引擎不存在")
+    try:
+        updated = await engine.update()
+    except NotImplementedError as exc:
+        raise ApiError(409, "UPDATE_UNSUPPORTED", "此下载引擎暂不支持应用内更新") from exc
+    except EngineError as exc:
+        raise ApiError(502, "ENGINE_UPDATE_FAILED", str(exc)) from exc
+    return EngineUpdateResponse(engine=updated, message="下载引擎已更新")
+
+
+@router.websocket("/ws/tasks")
+async def task_events(websocket: WebSocket) -> None:
+    """先推送任务快照，再推送此连接订阅的实时事件。"""
+    services: ApiServices = websocket.app.state.services
+    if not services.token_matches(websocket.query_params.get("token")):
+        await websocket.close(code=1008, reason="会话 Token 无效或缺失")
+        return
+
+    await websocket.accept()
+    orchestrator = services.orchestrator
+    queue = await orchestrator.subscribe()
+
+    async def send_events() -> None:
+        """顺序发送此连接的事件。"""
+        while (event := await queue.get()) is not None:
+            await websocket.send_json(event)
+        await websocket.close(code=1013, reason="事件接收超时，请重新连接")
+
+    async def watch_disconnect() -> None:
+        """在没有待发送事件时也能感知客户端断开。"""
+        while (await websocket.receive())["type"] != "websocket.disconnect":
+            pass
+
+    workers = [asyncio.create_task(send_events()), asyncio.create_task(watch_disconnect())]
+    try:
+        done, _ = await asyncio.wait(workers, return_when=asyncio.FIRST_COMPLETED)
+        for worker in done:
+            worker.result()
+    except WebSocketDisconnect:
+        pass
+    finally:
+        for worker in workers:
+            worker.cancel()
+        await asyncio.gather(*workers, return_exceptions=True)
+        await orchestrator.events.disconnect(queue)
+
+
+router.include_router(api)
