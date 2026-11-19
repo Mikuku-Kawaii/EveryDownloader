@@ -124,7 +124,10 @@ class YtDlpEngine(ManagedEngine):
         cancel_event: asyncio.Event, pause_event: asyncio.Event,
     ) -> Path:
         """执行 yt-dlp 并回报进度，暂停和取消时终止进程树。"""
-        url = download_url(payload, "url")
+        url = payload.get("url")
+        # YouTube ASMR 快捷条目用 ytsearch1: 指定关键词和单条结果。
+        if not isinstance(url, str) or not re.fullmatch(r"ytsearch1:ASMR(?: [^\x00-\x1f\x7f]+)?", url):
+            url = download_url(payload, "url")
         output = task_directory(task, settings)
 
         async def execute() -> Path:
