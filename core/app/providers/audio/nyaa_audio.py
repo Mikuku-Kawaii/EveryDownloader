@@ -1,13 +1,74 @@
 """Nyaa Audio 的有损和无损专辑 RSS。"""
 
+import asyncio
 import re
+from collections import OrderedDict
 from xml.etree.ElementTree import ParseError
 
+import httpx
 from defusedxml.ElementTree import fromstring
 
 from app.core.models import AppSettings, AudioSubtype, EngineType, MediaCategory, MediaItem
 from app.providers.base import build_http_client
 from . import AlbumProvider, http_url, item_id
+
+_ITUNES = "https://itunes.apple.com/search"
+_COVER_TIMEOUT = 2.5
+_COVER_CACHE: OrderedDict[str, str | None] = OrderedDict()
+_THEMES = ("plum", "slate", "sage", "stone", "sand")
+
+
+def _album_term(title: str) -> str:
+    """去掉发行组、格式和日期标签，保留专辑及艺术家名称。"""
+    term = re.sub(r"\[[^\]]*\]|【[^】]*】", " ", title)
+    term = re.sub(r"(?<!\d)(?:19|20)\d\d[-./]\d{1,2}[-./]\d{1,2}(?!\d)", " ", term)
+    term = re.sub(r"\s+[-–—]\s+", " ", term)
+    return " ".join(term.split()).strip(" -–—")
+
+
+async def _fill_covers(items: list[MediaItem], settings: AppSettings) -> None:
+    """在整页预算内并发补全封面，相同关键词复用已有结果。"""
+    pending: dict[str, list[MediaItem]] = {}
+    for item in [item for item in items if not item.cover_url][:12]:
+        term = _album_term(item.title)
+        if not term:
+            continue
+        key = term.casefold()
+        if key in _COVER_CACHE:
+            _COVER_CACHE.move_to_end(key)
+            item.cover_url = _COVER_CACHE[key]
+        else:
+            pending.setdefault(key, []).append(item)
+    if not pending:
+        return
+
+    slots = asyncio.Semaphore(4)
+    try:
+        async with asyncio.timeout(_COVER_TIMEOUT), build_http_client(settings, timeout=_COVER_TIMEOUT) as client:
+            async def find_cover(key: str, albums: list[MediaItem]) -> None:
+                """读取首张匹配专辑的高清封面，远端异常时保留原条目。"""
+                try:
+                    async with slots:
+                        response = await client.get(_ITUNES, params={
+                            "term": _album_term(albums[0].title), "entity": "album", "limit": 1,
+                        })
+                        rows = response.raise_for_status().json().get("results") or []
+                    artwork = rows[0].get("artworkUrl100") if rows else None
+                    cover = http_url(_ITUNES, artwork) if isinstance(artwork, str) else None
+                    if cover:
+                        cover = re.sub(r"/\d+x\d+bb\.[^/?#]+", "/600x600bb.jpg", cover)
+                except (httpx.HTTPError, httpx.InvalidURL, TimeoutError, ValueError, AttributeError, KeyError, TypeError):
+                    return
+                _COVER_CACHE[key] = cover
+                _COVER_CACHE.move_to_end(key)
+                if len(_COVER_CACHE) > 512:
+                    _COVER_CACHE.popitem(last=False)
+                for album in albums:
+                    album.cover_url = cover
+
+            await asyncio.gather(*(find_cover(key, albums) for key, albums in pending.items()))
+    except (TimeoutError, httpx.InvalidURL, ValueError):
+        pass
 
 
 class NyaaAudioProvider(AlbumProvider):
@@ -62,12 +123,16 @@ class NyaaAudioProvider(AlbumProvider):
                 unit = match[2].upper()
                 power = "BKMGT".index(unit[0])
                 size_bytes = round(float(match[1]) * (1024 if "I" in unit else 1000) ** power)
+            album_id = item_id(self.name, entry.findtext("guid") or magnet or torrent)
             items.append(MediaItem(
-                id=item_id(self.name, entry.findtext("guid") or magnet or torrent),
+                id=album_id,
                 provider=self.name, category=MediaCategory.AUDIO,
                 subtype=AudioSubtype.OST if re.search(r"\bOST\b|Soundtrack", title, re.I) else self.subtype,
                 title=title, preferred_engine=self.preferred_engine, quality_tags=tags,
+                cover_theme=_THEMES[int(album_id[-8:], 16) % len(_THEMES)],
+                cover_word=(_album_term(title) or "Nyaa Audio").upper()[:14],
                 seeders=seeders, size_text=size, size_bytes=size_bytes,
                 metadata={"formats": tags}, download_payload={"torrent_url": torrent, "magnet": magnet},
             ))
+        await _fill_covers(items, settings)
         return items

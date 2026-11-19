@@ -17,6 +17,7 @@ from app.providers.base import AsmrProvider, BaseProvider, build_http_client
 from . import duration_text, failure_message, http_url, item_id
 
 MIRRORS = ("https://api.asmr-200.com/api", "https://api.asmr.one/api")
+_COVER_THEMES = ("plum", "slate", "sage", "stone", "sand")
 SAMPLE_WORK = {"id": 1184290, "title": "雨夜咖啡馆（离线示例）", "circle": {"name": "白露音声社"},
                "vas": [{"name": "花泽"}], "duration": 8070, "has_subtitle": True}
 LABELS = {
@@ -37,9 +38,26 @@ def work_code(value: str) -> tuple[str, str]:
     return "RJ" + digits.zfill(width), number
 
 
-def work_item(work: dict) -> MediaItem:
+def work_item(work: dict, base: str = MIRRORS[0]) -> MediaItem:
     """将 Kikoeru 作品与演职信息映射为音声卡片。"""
-    code, _ = work_code(str(work.get("source_id") or work["id"]))
+    code, number = work_code(str(work.get("source_id") or work["id"]))
+    cover = None
+    for field in ("mainCoverUrl", "samCoverUrl", "thumbnailCoverUrl"):
+        raw = work.get(field)
+        if not isinstance(raw, str):
+            continue
+        try:
+            cover = http_url(base + "/", raw.strip())
+        except ValueError:
+            continue
+        if cover:
+            break
+    work_id = str(work.get("id", ""))
+    if not cover and re.fullmatch(r"[0-9]{1,12}", work_id) and int(work_id) > 0:
+        cover = f"{base}/cover/{int(work_id)}.jpg?type=main"
+    if cover and cover[:7].lower() == "http://":
+        cover = "https://" + cover[7:]
+    theme_seed = item_id("asmr_one", work_id or number)
     circle = work.get("circle") or {}
     circle_name = circle.get("name") if isinstance(circle, dict) else circle
     meta = MediaMetadata(
@@ -50,7 +68,9 @@ def work_item(work: dict) -> MediaItem:
     return MediaItem(
         id=f"asmr_one-{code}", provider="asmr_one", category=MediaCategory.AUDIO, subtype=AudioSubtype.ASMR,
         title=work["title"], subtitle=meta.circle or "", preferred_engine=EngineType.HTTP_TREE,
-        metadata=meta, cover_url=work.get("mainCoverUrl"), quality_tags=["LRC"] if meta.has_lrc else [],
+        metadata=meta, cover_url=cover,
+        cover_theme=_COVER_THEMES[int(theme_seed[-8:], 16) % len(_COVER_THEMES)], cover_word=code,
+        quality_tags=["LRC"] if meta.has_lrc else [],
         download_payload={"work_id": code},
     )
 
@@ -169,8 +189,8 @@ class AsmrOneProvider(BaseProvider, AsmrProvider):
         path = "/search/" + quote(keyword, safe="") if keyword else "/works"
         try:
             async with build_http_client(settings, timeout=4) as client:
-                data, _ = await api_json(client, path, dict, params)
-            items = [work_item(work) for work in data["works"]]
+                data, base = await api_json(client, path, dict, params)
+            items = [work_item(work, base) for work in data["works"]]
             if filters.get("has_lrc_only"):
                 items = [item for item in items if item.metadata.has_lrc]
             message = None
@@ -185,10 +205,10 @@ class AsmrOneProvider(BaseProvider, AsmrProvider):
         code, number = work_code(work_id)
         try:
             async with build_http_client(settings, timeout=4) as client:
-                work, _ = await api_json(client, f"/work/{number}", dict)
-                nodes, base = await api_json(client, f"/tracks/{number}", list)
-            item = work_item({"id": number, **work})
-            groups = track_groups(nodes, base)
+                work, work_base = await api_json(client, f"/work/{number}", dict)
+                nodes, tracks_base = await api_json(client, f"/tracks/{number}", list)
+            item = work_item({"id": number, **work}, work_base)
+            groups = track_groups(nodes, tracks_base)
         except (KeyError, TypeError, ValueError, httpx.HTTPError):
             item = work_item(SAMPLE_WORK)
             nodes = []

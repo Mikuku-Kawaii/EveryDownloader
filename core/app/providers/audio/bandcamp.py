@@ -6,6 +6,8 @@ from app.core.models import AppSettings, EngineType, MediaCategory, MediaItem
 from app.providers.base import build_http_client
 from . import AlbumProvider, html_page, http_url, item_id
 
+_COVER_THEMES = ("plum", "slate", "sage", "stone", "sand")
+
 
 class BandcampProvider(AlbumProvider):
     name = "bandcamp"
@@ -33,10 +35,14 @@ class BandcampProvider(AlbumProvider):
             by = row.select_one(".subhead")
             artist = by.get_text(" ", strip=True).removeprefix("by ").strip() if by else None
             image = row.select_one("img")
+            artwork = (image.get("src") or image.get("data-src") or image.get("data-original")) if image else None
+            album_id = item_id(self.name, url)
+            title = link.get_text(" ", strip=True)
             items.append(MediaItem(
-                id=item_id(self.name, url), provider=self.name, category=MediaCategory.AUDIO,
-                subtype=self.subtype, title=link.get_text(" ", strip=True), subtitle=artist or "",
-                cover_url=http_url(url, image.get("src")) if image else None,
+                id=album_id, provider=self.name, category=MediaCategory.AUDIO,
+                subtype=self.subtype, title=title, subtitle=artist or "",
+                cover_url=http_url(url, artwork), cover_word=(artist or title or "Bandcamp").upper()[:14],
+                cover_theme=_COVER_THEMES[int(album_id[-8:], 16) % len(_COVER_THEMES)],
                 preferred_engine=self.preferred_engine,
                 metadata={"artist": artist}, download_payload={"url": url},
             ))

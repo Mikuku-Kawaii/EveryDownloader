@@ -255,12 +255,14 @@ async def test_tmdb_uses_localized_search_and_external_ids():
 async def test_tmdb_falls_back_for_missing_key_and_failed_request():
     """密钥缺失和网络异常均返回结构化电影资料。"""
     provider = TmdbProvider()
-    with respx.mock:
+    with respx.mock as mock:
+        mock.get(host="v3.sg.media-imdb.com").respond(json={"d": []})
         offline = await provider.get_meta("沙丘２", _SETTINGS)
         interstellar = await provider.get_meta("Interstellar (2014)", _SETTINGS)
         unknown = await provider.get_meta("未知电影", _SETTINGS)
     with respx.mock as mock:
         mock.get("https://api.themoviedb.org/3/search/movie").mock(side_effect=httpx.ConnectTimeout)
+        mock.get(host="v3.sg.media-imdb.com").mock(side_effect=httpx.ConnectTimeout)
         failed = await provider.get_movie_meta("Dune Part Two", AppSettings(tmdb_api_key="test-key"))
     assert offline == failed and offline.is_fallback and offline.imdb_id == _IMDB
     assert offline.year == 2024 and offline.poster_code == "DUNE II" and offline.overview

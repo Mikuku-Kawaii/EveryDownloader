@@ -70,6 +70,7 @@ async def test_default_audio_channels(default_app, respx_mock, monkeypatch):
           <link>https://nyaa.si/download/43.torrent</link>
         </item></channel></rss>
     """)
+    respx_mock.get("https://itunes.apple.com/search").respond(json={"results": []})
     khinsider = "https://downloads.khinsider.com"
     album_path = "/game-soundtracks/album/rain"
     respx_mock.get(khinsider + "/search", params={"search": "雨"}).respond(
