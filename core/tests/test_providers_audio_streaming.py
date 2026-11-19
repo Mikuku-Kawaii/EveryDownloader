@@ -40,6 +40,7 @@ async def test_nyaa_audio(respx_mock, quality, category):
       <nyaa:size>1.5 GiB</nyaa:size><nyaa:infoHash>aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa</nyaa:infoHash>
       </item></channel></rss>"""
     route = respx_mock.get("https://nyaa.si/", params={"page": "rss", "q": "森林", "c": category}).respond(text=rss)
+    respx_mock.get("https://itunes.apple.com/search").mock(side_effect=httpx.ConnectTimeout("离线"))
     items, status = await NyaaAudioProvider().search("森林", {"quality": quality}, 1, SETTINGS)
     assert route.called and status.ok and status.count == 1
     item = items[0]
@@ -215,12 +216,12 @@ async def test_bili_view(respx_mock):
     respx_mock.get("https://b23.tv/forest").respond(302, headers={"Location": url})
     respx_mock.get("https://api.bilibili.com/x/web-interface/view", params={"bvid": "BV1xx411c7mD"}).respond(
         json={"code": 0, "data": {"title": "森林 ASMR", "owner": {"name": "小雨"}, "duration": 95,
-                                  "pic": "https://example.org/cover", "pubdate": 1704067200,
+                                  "pic": "http://example.org/cover", "pubdate": 1704067200,
                                   "pages": [{"page": 1, "part": "晨", "duration": 45},
                                             {"page": 2, "part": "夜", "duration": 50}]}})
     result = await StreamSniffer().parse(StreamParseRequest(url="https://b23.tv/forest"), SETTINGS)
     assert result.title == "森林 ASMR" and result.is_asmr_hint and result.author == "小雨"
-    assert result.cover_url.endswith("/cover") and result.publish_date == "2024-01-01"
+    assert result.cover_url == "https://example.org/cover" and result.publish_date == "2024-01-01"
     assert [(e.id, e.title, e.default_selected) for e in result.episodes] == [("p1", "晨", True), ("p2", "夜", False)]
     assert result.duration_text == "01:35"
 
