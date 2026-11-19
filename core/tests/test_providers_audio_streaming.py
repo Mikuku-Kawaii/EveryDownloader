@@ -1,13 +1,18 @@
 """音频搜索、ASMR 文件树与流媒体解析的离线验收。"""
 
+import asyncio
 import json
-from unittest.mock import AsyncMock
+import os
+from pathlib import Path
+from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
 
 from app.config import Settings
 from app.core.models import AppSettings, AsmrNodeKind, AudioSubtype, EngineType, StreamParseRequest
+from app.engines import manager
+from app.engines.ytdlp_engine import YtDlpEngine
 from app.main import create_app
 from app.providers.audio import register_audio_providers
 from app.providers.audio.asmr_one import AsmrOneProvider, MIRRORS
@@ -220,23 +225,52 @@ async def test_bili_view(respx_mock):
     assert result.duration_text == "01:35"
 
 
-async def test_ytdlp_real_formats(monkeypatch):
-    """检查子进程参数边界，并仅列出返回的媒体格式。"""
-    url = "https://artist.bandcamp.com/album/rain"
-    data = {"title": "夜雨", "uploader": "云", "entries": [{"id": "track1", "title": "耳语", "formats": [
-        {"format_id": "audio-1", "ext": "mp3", "vcodec": "none", "acodec": "mp3", "filesize": 1024}]}]}
-    process = AsyncMock()
-    process.returncode = 0
-    process.communicate.return_value = (json.dumps(data).encode(), None)
+@pytest.fixture
+def ytdlp_process(monkeypatch):
+    """替换进程和平台回收操作，保留真实的进程作用域。"""
+    process = Mock(pid=42, returncode=0, stdout=None, communicate=AsyncMock())
     spawn = AsyncMock(return_value=process)
+    reap_tree = Mock()
     monkeypatch.setattr(sniffer.shutil, "which", lambda name: "yt-dlp")
-    monkeypatch.setattr(sniffer.asyncio, "create_subprocess_exec", spawn)
+    monkeypatch.setattr(manager.asyncio, "create_subprocess_exec", spawn)
+    if os.name == "nt":
+        monkeypatch.setattr(manager, "_windows_job", lambda pid: reap_tree)
+    else:
+        monkeypatch.setattr(manager.os, "killpg", reap_tree)
+    return process, spawn, reap_tree
+
+
+@pytest.mark.parametrize("playlist", [False, True])
+async def test_ytdlp_real_formats(ytdlp_process, tmp_path, playlist):
+    """实际格式和分集位置可从探测结果直接传入下载引擎。"""
+    url = "https://artist.bandcamp.com/album/rain" if playlist else "https://youtu.be/forest"
+    video = {"id": "track1", "title": "耳语", "formats": [
+        {"format_id": "audio-1", "ext": "mp3", "vcodec": "none", "acodec": "mp3", "filesize": 1024}]}
+    data = {"title": "夜雨", "uploader": "云", "entries": [None, video]} if playlist else video
+    process, spawn, reap_tree = ytdlp_process
+    process.communicate.return_value = (json.dumps(data).encode(), None)
     result = await StreamSniffer().parse_stream(url, "AV1", "Opus", "强制直连",
                                                AppSettings(proxy_enabled=True, proxy_url="http://proxy"))
     assert spawn.call_args.args[-2:] == ("--", url) and "--dump-single-json" in spawn.call_args.args
     assert spawn.call_args.args[spawn.call_args.args.index("--proxy") + 1] == ""
     assert result.is_asmr_hint and result.codec_badge == "AV1" and result.audio_badge == "Opus"
     assert [(q.id, q.audio_only, q.est_size_text) for q in result.quality_options] == [("audio-1", True, "1 KiB")]
+    assert [(e.id, e.index_label, e.default_selected) for e in result.episodes] == [
+        ("2", "P02", True) if playlist else ("p1", "P01", True),
+    ]
+    quality = result.quality_options[0]
+    engine = YtDlpEngine(manager.EngineManager(tmp_path / "bin"))
+    args = engine.build_command(
+        Path("yt-dlp"), result.url, tmp_path,
+        {"episodes": [result.episodes[0].id], "quality_id": quality.id}, {"audio_only": quality.audio_only}, SETTINGS,
+    )
+    assert args[args.index("-f") + 1] == "audio-1"
+    if playlist:
+        assert args[args.index("--playlist-items") + 1] == "2"
+    else:
+        assert "--no-playlist" in args and "--playlist-items" not in args
+    if os.name == "nt":
+        reap_tree.assert_called_once_with()
 
 
 async def test_bili_offline_keeps_requested_page(respx_mock):
@@ -254,17 +288,37 @@ async def test_parse_without_engine(monkeypatch):
     result = await StreamSniffer().parse(StreamParseRequest(url="https://youtu.be/asmr_rain"), SETTINGS)
     assert result.is_asmr_hint and result.engine == EngineType.YTDLP and result.cookie_hint
     assert len(result.quality_options) == 4 and result.quality_options[-1].audio_only
-    assert result.episodes[0].default_selected
+    assert result.episodes[0].id == "p1" and result.episodes[0].default_selected
 
 
-async def test_parse_timeout_reaps_process(monkeypatch):
-    """外部进程超时后终止并等待退出，然后返回预设。"""
-    from unittest.mock import Mock
+@pytest.mark.parametrize("cancel", [False, True])
+async def test_interrupted_parse_reaps_process_tree(ytdlp_process, cancel):
+    """超时和取消都会终止进程树并等待输出管道回收。"""
+    process, _, reap_tree = ytdlp_process
+    process.returncode = None
+    reading = asyncio.Event()
 
-    process = Mock(returncode=None, communicate=AsyncMock(side_effect=TimeoutError), wait=AsyncMock())
-    monkeypatch.setattr(sniffer.shutil, "which", lambda name: "yt-dlp")
-    monkeypatch.setattr(sniffer.asyncio, "create_subprocess_exec", AsyncMock(return_value=process))
-    result = await StreamSniffer().parse(StreamParseRequest(url="https://youtu.be/forest"), SETTINGS)
+    async def communicate():
+        """首次读取可超时或取消，清理阶段读取至关闭。"""
+        if reading.is_set():
+            reap_tree.assert_called_once()
+            return b"", None
+        reading.set()
+        if not cancel:
+            raise TimeoutError
+        await asyncio.Future()
+
+    process.communicate.side_effect = communicate
+    parse = StreamSniffer().parse(StreamParseRequest(url="https://youtu.be/forest"), SETTINGS)
+    if cancel:
+        async with asyncio.timeout(3):
+            task = asyncio.create_task(parse)
+            await reading.wait()
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+    else:
+        result = await parse
+        assert len(result.quality_options) == 4 and not result.is_asmr_hint
     process.kill.assert_called_once()
-    process.wait.assert_awaited_once()
-    assert len(result.quality_options) == 4 and not result.is_asmr_hint
+    assert process.communicate.await_count == 2

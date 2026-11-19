@@ -12,7 +12,9 @@ import httpx
 
 from app.config import safe_join
 from app.core.models import AppSettings, DownloadTask
-from app.engines.base import EngineError, HttpTreeEngine as BasicHttpTreeEngine, ProgressCallback, ProgressUpdate
+from app.engines.base import (
+    EngineError, HttpTreeEngine as BasicHttpTreeEngine, ProgressCallback, ProgressUpdate, validate_download_response,
+)
 from app.engines.manager import finish, interruptible, task_directory
 from app.providers import build_http_client
 
@@ -46,15 +48,10 @@ class HttpTreeEngine(BasicHttpTreeEngine):
     def _files(self, output: Path, payload: dict[str, Any], title: str) -> list[_File]:
         """校验整棵文件树，包括临时文件占用的路径。"""
         targets = self._targets(output, payload, title)
-        rows = payload.get("files", payload.get("file_tree"))
-        rows = rows if rows is not None else [payload]
         files = []
         paths: set[PureWindowsPath] = set()
         try:
-            for (target, url), row in zip(targets, rows, strict=True):
-                expected = row.get("size_bytes")
-                if expected is not None and (type(expected) is not int or expected < 0):
-                    raise ValueError("无效的文件大小")
+            for target, url, expected in targets:
                 partial = target.with_name(f"{target.name}.part")
                 if safe_join(output, str(partial.relative_to(output))) != partial:
                     raise ValueError("临时文件路径无效")
@@ -82,6 +79,7 @@ class HttpTreeEngine(BasicHttpTreeEngine):
             if offset:
                 headers["Range"] = f"bytes={offset}-"
             async with client.stream("GET", file.url, headers=headers) as response:
+                validate_download_response(response, file.target, file.url)
                 if response.status_code == 416 and offset:
                     size = _UNSATISFIED_RANGE.fullmatch(response.headers.get("content-range", ""))
                     if size and int(size[1]) == offset and file.expected in (None, offset):

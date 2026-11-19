@@ -34,6 +34,7 @@ _ENGINE_ROLES = {
     EngineType.BBDOWN: "B 站视频下载",
     EngineType.SLSKD: "Soulseek 音频下载",
 }
+_MEDIA_SUFFIXES = {".mp3", ".flac", ".wav", ".mp4", ".mkv", ".zip", ".ass", ".srt", ".lrc"}
 
 
 @dataclass(slots=True)
@@ -56,6 +57,17 @@ ProgressCallback = Callable[[ProgressUpdate], Awaitable[None]]
 
 class EngineError(RuntimeError):
     """可直接显示给用户并用于指导恢复的下载错误。"""
+
+
+def validate_download_response(response: httpx.Response, target: Path, url: str) -> None:
+    """在写入临时文件前拦截明确的人机挑战和媒体链接返回的网页。"""
+    challenge = response.headers.get("cf-mitigated", "").strip().lower() == "challenge"
+    content_type = response.headers.get("content-type", "").partition(";")[0].strip().lower()
+    # 416 响应的 HTML 正文可以是正常的范围错误页，续传逻辑会另行校验。
+    if challenge or (content_type == "text/html" and response.status_code != 416 and (
+        target.suffix.lower() in _MEDIA_SUFFIXES or Path(unquote(urlsplit(url).path)).suffix.lower() in _MEDIA_SUFFIXES
+    )):
+        raise EngineError("下载源返回了网页或人机验证，请检查 Cookie、代理设置或更换下载源")
 
 
 class BaseEngine(ABC):
@@ -185,11 +197,11 @@ class HttpTreeEngine(BaseEngine):
 
     def _targets(
         self, output: Path, payload: dict[str, Any], title: str
-    ) -> list[tuple[Path, str]]:
-        """验证所有文件树路径和 URL，再生成可落盘的目标。"""
+    ) -> list[tuple[Path, str, int | None]]:
+        """验证文件树路径、URL 和声明大小，再生成可落盘的目标。"""
         files = payload.get("files", payload.get("file_tree"))
         if files is None:
-            files = [{"url": payload.get("url")}]
+            files = [{"url": payload.get("url"), "size_bytes": payload.get("size_bytes")}]
         if not isinstance(files, list) or not files:
             raise EngineError("缺少可下载的 HTTP 文件")
 
@@ -198,6 +210,9 @@ class HttpTreeEngine(BaseEngine):
         for file in files:
             if not isinstance(file, dict) or not isinstance(file.get("url"), str):
                 raise EngineError("下载文件缺少 HTTP URL")
+            expected = file.get("size_bytes")
+            if expected is not None and (type(expected) is not int or expected < 0):
+                raise EngineError("文件树包含无效的文件大小")
             url = file["url"]
             try:
                 parsed = urlsplit(url)
@@ -216,7 +231,7 @@ class HttpTreeEngine(BaseEngine):
                 if key in seen:
                     raise ValueError
                 seen.add(key)
-                targets.append((safe_join(output, *parts), url))
+                targets.append((safe_join(output, *parts), url, expected))
             except ValueError as exc:
                 raise EngineError("文件树包含无效路径、重复文件名或无效的 HTTP URL") from exc
         return targets
@@ -251,30 +266,39 @@ class HttpTreeEngine(BaseEngine):
 
         try:
             async with build_http_client(settings) as client:
-                for index, (target, url) in enumerate(targets):
+                for index, (target, url, expected) in enumerate(targets):
                     if cancel_event.is_set() or pause_event.is_set():
                         raise asyncio.CancelledError
                     if target.is_file():
-                        downloaded += target.stat().st_size
-                        await report(index + 1)
-                        continue
+                        size = target.stat().st_size
+                        if expected in (None, size):
+                            downloaded += size
+                            await report(index + 1)
+                            continue
                     target.parent.mkdir(parents=True, exist_ok=True)
                     temp = safe_join(target.parent, f"{target.name}.{task.id}.part")
                     try:
                         async with client.stream("GET", url) as response:
+                            validate_download_response(response, target, url)
                             response.raise_for_status()
-                            total = None
+                            total = expected if len(targets) == 1 else None
                             length = response.headers.get("content-length", "")
-                            if len(targets) == 1 and length.isascii() and length.isdecimal():
+                            if len(targets) == 1 and total is None and length.isascii() and length.isdecimal():
                                 total = int(length)
+                            written = 0
                             with temp.open("wb") as dest:
                                 async for chunk in response.aiter_bytes(chunk_size=64 * 1024):
                                     if cancel_event.is_set() or pause_event.is_set():
                                         raise asyncio.CancelledError
+                                    written += len(chunk)
+                                    if expected is not None and written > expected:
+                                        raise EngineError("下载源返回的数据超出声明的文件大小")
                                     dest.write(chunk)
                                     downloaded += len(chunk)
                                     transferred += len(chunk)
                                     await report(index, total)
+                            if expected is not None and written != expected:
+                                raise EngineError("文件接收不完整，可以重试下载")
                         temp.replace(target)
                     finally:
                         temp.unlink(missing_ok=True)

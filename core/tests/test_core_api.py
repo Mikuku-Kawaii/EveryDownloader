@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import os
 import shutil
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -370,14 +371,21 @@ async def test_progress_is_throttled_and_final_progress_is_saved(config, monkeyp
     monkeypatch.setattr(orchestrator_module, "monotonic", lambda: tick[0])
 
     class ReportingEngine(ControlledEngine):
+        """按固定时钟报告进度，并提供可归档的下载文件。"""
+
         async def download(self, task, payload, options, settings, on_progress, cancel_event, pause_event):
+            """报告连续进度后在隔离目录中写入测试文件。"""
             for when, progress in ((100.0, 5), (100.25, 25), (100.375, 40), (100.5, 50), (100.625, 65)):
                 tick[0] = when
                 await on_progress(ProgressUpdate(progress=progress, downloaded_bytes=progress))
-            return safe_join(Path(settings.download_dir), "进度测试.bin")
+            target = safe_join(Path(settings.download_dir), "进度测试.bin")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(b"x" * 65)
+            return target
 
     app = app_with_engine(config, ReportingEngine())
     async with open_api(app) as client, open_websocket(app) as receive:
+        await set_download_settings(client, config)
         assert (await receive())["type"] == "websocket.accept"
         await receive_event(receive, "snapshot")
         task_id = await submit(client)
@@ -390,10 +398,11 @@ async def test_progress_is_throttled_and_final_progress_is_saved(config, monkeyp
                 updates.append((task["status"], task["progress"]))
                 if task["status"] == "completed":
                     assert task["downloaded_bytes"] == 65
+                    assert Path(task["save_path"]).read_bytes() == b"x" * 65
                     break
         assert updates == [
             ("queued", 0), ("resolving", 0), ("downloading", 0),
-            ("downloading", 25), ("downloading", 50), ("completed", 100),
+            ("downloading", 25), ("downloading", 50), ("postprocessing", 65), ("completed", 100),
         ]
 
 
@@ -493,7 +502,7 @@ async def test_provider_endpoints_and_engine_center(config):
             )
 
     registry = ProviderRegistry()
-    app = create_app(config, providers=registry)
+    app = create_app(config, providers=registry, engines=EngineRegistry())
     async with open_api(app) as client:
         url = "https://www.bilibili.com/video/BV1xx411c7mD"
         assert (await client.post("/api/sniff", json={"text": url})).json()["matched"] is False
@@ -580,6 +589,17 @@ def test_safe_join_and_windows_filename(tmp_path):
     assert sanitize_filename('短片<>:"/\\|?*.  ') == "短片_________"
     assert sanitize_filename("CON.txt") == "_CON.txt"
     assert sanitize_filename("... ") == "_"
+    for name in ("CONIN$.flac", "CONOUT$", "conout$ .wav"):
+        cleaned = sanitize_filename(name)
+        assert cleaned == "_" + name
+        if hasattr(os.path, "isreserved"):
+            assert not os.path.isreserved(cleaned)
+
+
+def test_sanitize_filename_uses_runtime_reserved_check(monkeypatch):
+    """运行时识别出的其他保留名称也会被加上安全前缀。"""
+    monkeypatch.setattr(os.path, "isreserved", lambda name: name == "运行时保留名.flac", raising=False)
+    assert sanitize_filename("运行时保留名.flac") == "_运行时保留名.flac"
 
 
 def test_environment_settings(monkeypatch, tmp_path):

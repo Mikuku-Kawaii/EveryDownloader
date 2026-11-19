@@ -37,16 +37,17 @@ class Settings(BaseSettings):
 
 
 _INVALID_FILENAME = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
-_RESERVED_FILENAME = re.compile(r"(?:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])", re.I)
+_RESERVED_FILENAME = re.compile(r"(?:CON|CONIN\$|CONOUT\$|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])", re.I)
 
 
 def sanitize_filename(name: str) -> str:
     """将名称清理为可在 Windows 上创建的单个文件名。"""
-    name = _INVALID_FILENAME.sub("_", name).rstrip(" .")
+    name = _INVALID_FILENAME.sub("_", name).rstrip(" .") or "_"
     stem = name.split(".", 1)[0].rstrip(" ")
-    if _RESERVED_FILENAME.fullmatch(stem):
+    is_reserved = getattr(os.path, "isreserved", None)
+    if _RESERVED_FILENAME.fullmatch(stem) or (is_reserved is not None and is_reserved(name)):
         name = "_" + name
-    return name or "_"
+    return name
 
 
 def safe_join(base_dir: Path, *parts: str) -> Path:

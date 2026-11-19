@@ -15,6 +15,12 @@ _ETA = re.compile(r"\bETA\s+(\d+(?::\d{2}){0,2})\b")
 _OUTPUT_FIELD = re.compile(r"%\([^)]*\)[#0+ .\-\d]*[A-Za-z]")
 _PATH_EXPANSION = re.compile(r"^~|\$(?:\w|\{)|%[\w.-]+%")
 _FORMATS = {"flac", "opus"}
+_PLAYLIST_ITEMS = re.compile(r"[0-9]+(?:[-:][0-9]+)?(?:,[0-9]+(?:[-:][0-9]+)?)*")
+_AUDIO_PRESETS = {"audio", "audio_only"}
+_QUALITY_PRESETS = {
+    "4k_hdr": "(bv*+ba/b)[height<=2160][dynamic_range!=SDR]/(bv*+ba/b)[height<=?2160]",
+    "1080p60": "(bv*+ba/b)[height<=1080][fps>30][fps<=60]/(bv*+ba/b)[height<=?1080]",
+}
 _AUDIO_CODECS = {"dolby": "eac3", "flac": "flac", "opus": "opus", "aac": "aac"}
 _VIDEO_CODECS = {"hevc": "hevc", "av1": "av1", "avc": "h264", "h264": "h264", "vp9": "vp9"}
 
@@ -74,24 +80,33 @@ class YtDlpEngine(ManagedEngine):
         if ffmpeg := self.manager.find_binary("ffmpeg"):
             args += ["--ffmpeg-location", str(ffmpeg)]
 
-        selection = options.get("playlist_items") or payload.get("episodes")
+        selection = options.get("playlist_items")
+        if not selection:
+            selection = payload.get("episodes")
+            # 解析器用 p1 标记单视频，播放列表使用数字位置。
+            if selection in (["p1"], ["P1"], "p1", "P1"):
+                selection = None
         if isinstance(selection, list):
             selection = ",".join(re.sub(r"^[pP]", "", str(item)) for item in selection)
-        if selection:
-            if not isinstance(selection, str) or not re.fullmatch(r"\d+(?:[-:]\d+)?(?:,\d+(?:[-:]\d+)?)*", selection):
-                raise EngineError("yt-dlp 分集编号无效")
+        if isinstance(selection, str) and _PLAYLIST_ITEMS.fullmatch(selection):
             args += ["--yes-playlist", "--playlist-items", selection]
         else:
             args.append("--no-playlist")
 
-        audio_only = bool(options.get("audio_only"))
         quality = str(options.get("quality") or payload.get("quality_id") or "")
+        preset = quality.lower()
+        audio_only = bool(options.get("audio_only")) or preset in _AUDIO_PRESETS
         selected = options.get("format")
+        if selected is None:
+            if preset in _QUALITY_PRESETS:
+                selected = None if audio_only else _QUALITY_PRESETS[preset]
+            elif height := re.fullmatch(r"([0-9]{3,4})p", preset):
+                if not audio_only:
+                    selected = f"(bv*+ba/b)[height<=?{height[1]}]"
+            elif (preset not in {"", "best", "auto", "default"} | _AUDIO_PRESETS
+                  and not (audio_only and preset in _FORMATS)):
+                selected = quality
         order = []
-        if height := re.fullmatch(r"(\d{3,4})p", quality, re.I):
-            order.append(f"res:{height[1]}")
-        elif quality and not audio_only and quality.lower() not in {"best", "auto", "default"} and selected is None:
-            selected = quality
         if codec := _VIDEO_CODECS.get(str(options.get("prefer_codec", "")).lower()):
             order.append(f"vcodec:{codec}")
         if codec := _AUDIO_CODECS.get(str(options.get("prefer_audio", "")).lower()):
@@ -103,7 +118,7 @@ class YtDlpEngine(ManagedEngine):
                 raise EngineError("yt-dlp 音轨编号无效")
             selected = str(audio_track) if audio_only else f"bestvideo+{audio_track}"
         if audio_only:
-            audio_format = options.get("audio_format") or ("opus" if quality.lower() == "opus" else "flac")
+            audio_format = options.get("audio_format") or ("opus" if preset == "opus" else "flac")
             if not isinstance(audio_format, str) or audio_format not in _FORMATS:
                 raise EngineError("仅提取音频支持 FLAC 或 Opus 格式")
             args += ["-x", "--audio-format", audio_format]

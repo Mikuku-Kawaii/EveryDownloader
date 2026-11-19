@@ -133,6 +133,42 @@ async def test_http_tree_refuses_incorrect_content_range(tmp_path):
     assert not (output / "file").exists()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("engine_class", [BasicHttpTreeEngine, HttpTreeEngine])
+@pytest.mark.parametrize(("status", "headers", "name", "url_name"), [
+    (403, {"CF-Mitigated": "challenge"}, "download", "track"),
+    (200, {"Content-Type": "text/html; charset=utf-8"}, "Track.FLAC", "track"),
+    (200, {"Content-Type": "text/html"}, "download", "Track.mp3"),
+])
+async def test_http_download_rejects_challenge_pages(tmp_path, engine_class, status, headers, name, url_name):
+    """两个 HTTP 入口均会提示恢复方式，且挑战页不会写入媒体路径。"""
+    settings = AppSettings(download_dir=str(tmp_path))
+    url = f"https://media.example/{url_name}?token=1"
+    payload = {"files": [{"path": name, "url": url}]}
+    progress = Progress()
+    with respx.mock as mock, pytest.raises(EngineError, match="Cookie.*代理.*更换下载源"):
+        mock.get(url).respond(status, headers=headers, content=b"<html>challenge</html>")
+        await engine_class().download(make_task(), payload, {}, settings, progress, asyncio.Event(), asyncio.Event())
+    assert not any(path.is_file() for path in tmp_path.rglob("*"))
+    assert all(not update.files_done for update in progress.updates)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("engine_class", [BasicHttpTreeEngine, HttpTreeEngine])
+@pytest.mark.parametrize(("body", "message"), [(b"abc", "不完整"), (b"abcdefg", "超出")])
+async def test_http_download_checks_declared_size_against_body(tmp_path, engine_class, body, message):
+    """缺少 Content-Length 时仍核对实际收到的字节数。"""
+    settings = AppSettings(download_dir=str(tmp_path))
+    url = "https://media.example/track"
+    payload = {"files": [{"path": "Track.flac", "url": url, "size_bytes": 6}]}
+    progress = Progress()
+    with respx.mock as mock, pytest.raises(EngineError, match=message):
+        mock.get(url).return_value = httpx.Response(200, stream=httpx.ByteStream(body))
+        await engine_class().download(make_task(), payload, {}, settings, progress, asyncio.Event(), asyncio.Event())
+    assert not list(tmp_path.rglob("Track.flac"))
+    assert all(not update.files_done for update in progress.updates)
+
+
 class BlockingStream(httpx.AsyncByteStream):
     """写入首块数据后阻塞，直到下载引擎关闭响应。"""
 
@@ -397,6 +433,28 @@ def test_ytdlp_command_and_progress(tmp_path, monkeypatch):
         engine.build_command(Path("yt-dlp"), url, tmp_path, {}, {"output_template": "../%(title)s"}, settings)
     with pytest.raises(EngineError, match="输出模板"):
         engine.build_command(Path("yt-dlp"), url, tmp_path, {}, {"output_template": "%APPDATA%/%(title)s"}, settings)
+
+
+@pytest.mark.parametrize(("quality", "selector_parts"), [
+    ("4k_hdr", ("height<=2160", "dynamic_range!=SDR")),
+    ("1080p60", ("height<=1080", "fps>30", "fps<=60")),
+    ("1080p", ("height<=?1080",)),
+    ("720p", ("height<=?720",)),
+    ("audio_only", ("bestaudio/best",)),
+    ("audio", ("bestaudio/best",)),
+])
+@pytest.mark.parametrize("episodes", [None, ["p1"], ["aBcDeFg1234"]])
+def test_ytdlp_presets_and_single_video(tmp_path, quality, selector_parts, episodes):
+    """画质预设转为格式选择器，单视频及旧的媒体 ID 不触发分集选择。"""
+    engine = YtDlpEngine(EngineManager(tmp_path / "bin"))
+    args = engine.build_command(
+        Path("yt-dlp"), "https://youtu.be/aBcDeFg1234", tmp_path,
+        {"quality_id": quality, "episodes": episodes}, {}, AppSettings(),
+    )
+    selector = args[args.index("-f") + 1]
+    assert selector != quality and all(part in selector for part in selector_parts)
+    assert ("-x" in args) == (quality in {"audio_only", "audio"})
+    assert "--no-playlist" in args and not {"-I", "--playlist-items"}.intersection(args)
 
 
 def test_bbdown_command_and_progress(tmp_path):
