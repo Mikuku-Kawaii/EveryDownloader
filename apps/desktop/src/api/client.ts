@@ -64,6 +64,22 @@ export async function initApiConnection(): Promise<void> {
   cachedToken = import.meta.env.VITE_ED_TOKEN ?? '';
 }
 
+/**
+ * 将外部封面 URL 包装为走后端安全代理与软件内置代理的本地图片地址，
+ * 彻底解决 WebView2 不走应用内代理及 B站/外站图床防盗链 403 问题。
+ */
+export function buildCoverProxyUrl(rawUrl: string | null | undefined): string | null {
+  if (!rawUrl) return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+  if (!/^https?:\/\//i.test(trimmed)) return trimmed;
+  const qs = new URLSearchParams({ url: trimmed });
+  if (cachedToken) {
+    qs.set('token', cachedToken);
+  }
+  return `${cachedBaseUrl}/api/proxy/image?${qs.toString()}`;
+}
+
 function buildHeaders(extra?: HeadersInit): HeadersInit {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',

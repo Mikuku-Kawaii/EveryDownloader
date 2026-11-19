@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api } from '@/api/client';
+import { CoverImage } from '@/components/CoverImage';
 import { FilterPopoverButton } from '@/components/FilterPopover';
 import { useAppStore } from '@/store/useAppStore';
 import type { MediaItem, MovieMeta, SubtitleItem } from '@/types/api';
@@ -239,16 +240,8 @@ export function MovieStage({ active }: { active: boolean }) {
               position: 'relative',
             }}
           >
-            {meta.poster_url ? (
-              <img
-                src={meta.poster_url}
-                alt={meta.title}
-                referrerPolicy="no-referrer"
-                style={{ width: '100%', height: '100%', objectFit: 'cover' }}
-              />
-            ) : (
-              <span>{meta.poster_code || 'MOVIE'}</span>
-            )}
+            <span>{meta.poster_code || 'MOVIE'}</span>
+            <CoverImage src={meta.poster_url} alt={meta.title} withScrim={false} />
           </div>
           <div style={{ flex: 1, minWidth: 240 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
