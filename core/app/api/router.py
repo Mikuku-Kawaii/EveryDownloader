@@ -289,6 +289,12 @@ async def resume_all(services: Services) -> dict[str, int]:
     return {"affected": await services.orchestrator.resume_all()}
 
 
+@api.post("/tasks/clear-completed")
+async def clear_completed(services: Services) -> dict[str, int]:
+    """清理已完成与已取消的历史任务。"""
+    return {"removed": await services.orchestrator.clear_completed()}
+
+
 @api.post("/tasks/{task_id}/pause")
 async def pause_task(task_id: str, services: Services) -> DownloadTask:
     """暂停指定任务。"""

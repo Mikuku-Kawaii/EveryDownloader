@@ -19,9 +19,11 @@ _TRACKERS = (
     "udp://open.demonii.com:1337/announce",
 )
 _SNAPSHOT = (
-    ("remux", "Dune.Part.Two.2024.2160p.UHD.BluRay.REMUX.DV.HDR.TrueHD.Atmos.7.1", 68.2, 512),
-    ("bluray", "Dune.Part.Two.2024.1080p.BluRay.x265.10bit.DDP5.1-QxR", 6.4, 1240),
-    ("web-dl", "Dune.Part.Two.2024.2160p.MA.WEB-DL.DDP5.1.Atmos.DV.H.265", 18.9, 890),
+    ("oppenheimer", "Oppenheimer (2023) 2160p BluRay x265 HDR", 23.6, 1180),
+    ("interstellar", "Interstellar (2014) 1080p BluRay x265", 8.2, 1040),
+    ("blade-runner-2049", "Blade Runner 2049 (2017) 2160p BluRay REMUX HDR", 54.3, 760),
+    ("spirited-away", "Spirited Away (2001) 1080p BluRay x265", 5.4, 690),
+    ("dune-part-two", "沙丘 2 · Dune: Part Two (2024) 2160p WEB-DL Dolby Vision Atmos", 18.9, 890),
 )
 
 
@@ -61,11 +63,15 @@ class TpbProvider(BaseProvider):
     async def search(
         self, query: str, filters: dict[str, Any], page: int, settings: AppSettings
     ) -> tuple[list[MediaItem], ProviderHealth]:
-        """提取电影发行版，无法读取接口时提供离线快照。"""
+        """按片名搜索或读取热门高清电影榜，接口不可用时提供离线快照。"""
+        query = query.strip()
         message = None
         try:
             async with build_http_client(settings) as client:
-                response = await client.get("https://apibay.org/q.php", params={"q": query, "cat": "200"})
+                if query:
+                    response = await client.get("https://apibay.org/q.php", params={"q": query, "cat": "200"})
+                else:
+                    response = await client.get("https://apibay.org/precompiled/data_top100_207.json")
                 response.raise_for_status()
             data = response.json()
             if not isinstance(data, list):
@@ -106,9 +112,8 @@ class TpbProvider(BaseProvider):
         )
 
     def _snapshot(self, query: str) -> list[MediaItem]:
-        """返回原型中的沙丘发行版示例。"""
-        if query.strip() and not _is_dune_part_two(query) and query.strip().casefold() not in ("dune", "沙丘"):
-            return []
+        """返回热门电影快照，可按不区分大小写的片名子串筛选。"""
+        query = "dune: part two" if _is_dune_part_two(query) else query.casefold()
         return [
             MediaItem(
                 id=f"{self.name}-offline-{key}", provider=self.name, category=MediaCategory.MOVIE,
@@ -117,4 +122,5 @@ class TpbProvider(BaseProvider):
                 metadata=MediaMetadata(is_fallback=True),
             )
             for key, title, size, seeders in _SNAPSHOT
+            if query in title.casefold()
         ]

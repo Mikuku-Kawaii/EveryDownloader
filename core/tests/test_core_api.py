@@ -327,6 +327,49 @@ async def test_websocket_events_and_postprocessing(config):
 
 
 @pytest.mark.asyncio
+async def test_clear_completed_tasks_broadcasts_snapshot(config):
+    """批量清理已完成和已取消的任务，并向已连接的客户端发送更新。"""
+    engine = ControlledEngine()
+    app = app_with_engine(config, engine)
+    async with open_api(app) as client:
+        await set_download_settings(client, config)
+        completed_id = await submit(client, "已完成任务")
+        await wait_for_task(client, completed_id, "downloading")
+        engine.started[completed_id].set()
+        completed = await wait_for_task(client, completed_id, "completed")
+
+        active_id = await submit(client, "下载中的任务")
+        await wait_for_task(client, active_id, "downloading")
+        remaining = {active_id, "failed", "paused"}
+        db = app.state.services.db
+        now = datetime.now(UTC)
+        for status in (TaskStatus.CANCELLED, TaskStatus.FAILED, TaskStatus.PAUSED):
+            await db.insert_task(
+                DownloadTask(
+                    id=status.value, title="历史任务", category="anime", provider="nyaa", engine="aria2",
+                    status=status, created_at=now, updated_at=now,
+                ),
+                {}, {},
+            )
+
+        async with open_websocket(app) as receive:
+            assert (await receive())["type"] == "websocket.accept"
+            before = await receive_event(receive, "snapshot")
+            assert {task["id"] for task in before["tasks"]} == remaining | {completed_id, "cancelled"}
+
+            response = await client.post("/api/tasks/clear-completed")
+            assert response.status_code == 200 and response.json() == {"removed": 2}
+            after = await receive_event(receive, "snapshot")
+            assert {task["id"] for task in after["tasks"]} == remaining
+            assert after["summary"]["active_count"] == 1
+            assert after["tasks"] == (await client.get("/api/tasks")).json()["tasks"]
+            assert Path(completed["save_path"]).read_bytes() == b"finished"
+
+            response = await client.post("/api/tasks/clear-completed")
+            assert response.status_code == 200 and response.json() == {"removed": 0}
+
+
+@pytest.mark.asyncio
 async def test_recovery_and_cache(config):
     db = Database(config.db_path)
     await db.open()

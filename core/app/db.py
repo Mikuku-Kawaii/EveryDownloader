@@ -168,6 +168,12 @@ class Database:
         """按 ID 移除任务记录。"""
         return bool(await self._execute("DELETE FROM tasks WHERE id = ?", (task_id,)))
 
+    async def clear_completed(self) -> int:
+        """删除已完成和已取消的任务记录，返回删除数量。"""
+        return await self._execute(
+            "DELETE FROM tasks WHERE status IN (?, ?)", (TaskStatus.COMPLETED, TaskStatus.CANCELLED),
+        )
+
     async def get_settings(self) -> AppSettings:
         """读取持久化的应用设置。"""
         row = await self._fetchone("SELECT settings_json FROM settings WHERE id = 1")
