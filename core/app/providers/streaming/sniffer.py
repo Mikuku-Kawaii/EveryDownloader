@@ -86,9 +86,12 @@ async def bilibili_info(url: str, settings: AppSettings) -> dict:
     if data.get("code", 0) != 0 or not data.get("data"):
         raise ValueError("B站暂未提供视频元数据")
     video = data["data"]
+    thumbnail = video.get("pic")
+    if isinstance(thumbnail, str) and thumbnail.startswith("http://"):
+        thumbnail = "https://" + thumbnail[7:]
     return {
         "title": video["title"], "uploader": (video.get("owner") or {}).get("name"),
-        "thumbnail": video.get("pic"), "duration": video.get("duration"), "timestamp": video.get("pubdate"),
+        "thumbnail": thumbnail, "duration": video.get("duration"), "timestamp": video.get("pubdate"),
         "entries": [{"id": f"p{p['page']}", "title": p["part"], "duration": p.get("duration")}
                     for p in video.get("pages") or []],
     }
@@ -190,6 +193,14 @@ class StreamSniffer(StreamSnifferProtocol):
             hint = f"平台返回 HTTP {exc.response.status_code}，当前显示解析预设。请检查 Cookie、代理或稍后重试。"
         except FileNotFoundError:
             hint = "未找到本机 yt-dlp，当前显示解析预设。请安装 yt-dlp 后重新解析。"
+            if provider == "youtube":
+                parts = urlsplit(url)
+                if (parts.hostname or "").rstrip(".").endswith("youtu.be"):
+                    video_id = parts.path.strip("/")
+                else:
+                    video_id = parse_qs(parts.query).get("v", [""])[0]
+                if re.fullmatch(r"[A-Za-z0-9_-]{11}", video_id):
+                    data["thumbnail"] = f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg"
         except (OSError, TimeoutError, httpx.HTTPError, ValueError, KeyError, TypeError):
             hint = "未取得在线元数据，当前显示解析预设。请检查网络、代理或本机引擎。"
         title = data.get("title") or f"{label} · {result.code or '待解析媒体'}"

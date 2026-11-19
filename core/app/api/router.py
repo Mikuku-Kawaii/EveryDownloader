@@ -2,14 +2,18 @@
 
 import asyncio
 import logging
+import socket
+from collections import OrderedDict
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from hmac import compare_digest
+from ipaddress import IPv6Address, ip_address
 from time import monotonic
 from typing import Annotated, Literal, TypeVar
 from uuid import uuid4
 
-from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Query, Request, WebSocket
+import httpx
+from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Query, Request, Response, WebSocket
 from starlette.websockets import WebSocketDisconnect
 
 from app import __version__
@@ -45,13 +49,17 @@ from app.core.rss_scheduler import RssScheduler
 from app.db import Database
 from app.engines.base import EngineError, EngineRegistry
 from app.engines.manager import EngineManager
-from app.providers import ProviderRegistry
+from app.providers import ProviderRegistry, build_http_client
 from app.providers.movie import search_all_subtitles
 
 logger = logging.getLogger(__name__)
 
 RssSync = Callable[[AppSettings, Database, TaskOrchestrator], Awaitable[RssSyncResponse]]
 _Item = TypeVar("_Item")
+_IMAGE_MAX_BYTES = 8 * 1024 * 1024
+_IMAGE_CACHE_MAX_BYTES = 2 * 1024 * 1024
+_IMAGE_CACHE_TTL = 30 * 60
+_IMAGE_ACCEPT = "image/avif,image/webp,image/apng,image/*,*/*;q=0.8"
 
 
 class ApiError(HTTPException):
@@ -77,6 +85,7 @@ class ApiServices:
     engine_manager: EngineManager | None = None
     rss_scheduler: RssScheduler | None = None
     use_default_subtitles: bool = False
+    image_cache: OrderedDict[str, tuple[float, bytes, str]] = field(default_factory=OrderedDict)
 
     def token_matches(self, token: str | None) -> bool:
         """空 Token 对应开发模式，其余模式校验会话 Token。"""
@@ -111,6 +120,129 @@ async def require_token(
 
 router = APIRouter()
 api = APIRouter(prefix="/api", dependencies=[Depends(require_token)])
+
+
+async def _public_image_address(url: httpx.URL) -> str:
+    """校验图片地址和全部 DNS 记录，返回本次连接使用的公网 IP。"""
+    host = url.raw_host.decode("ascii").rstrip(".")
+    if url.scheme not in ("http", "https") or not host or url.userinfo or "%" in host:
+        raise ApiError(400, "INVALID_IMAGE_URL", "图片地址必须是无凭据的 HTTP 或 HTTPS URL")
+    try:
+        addresses = [ip_address(host)]
+    except ValueError:
+        if "." not in host or host.endswith((".localhost", ".local", ".internal", ".home.arpa")):
+            raise ApiError(403, "IMAGE_HOST_FORBIDDEN", "图片地址必须指向公网")
+        try:
+            records = await asyncio.get_running_loop().getaddrinfo(
+                host + ".", url.port or (443 if url.scheme == "https" else 80), type=socket.SOCK_STREAM,
+            )
+            addresses = [ip_address(record[4][0]) for record in records]
+        except (OSError, ValueError) as exc:
+            raise ApiError(502, "IMAGE_DNS_FAILED", "无法解析图片服务器地址") from exc
+    public_addresses = []
+    for address in addresses:
+        if isinstance(address, IPv6Address):
+            if address.scope_id or address.is_site_local or address.sixtofour:
+                raise ApiError(403, "IMAGE_HOST_FORBIDDEN", "图片地址必须指向公网")
+            address = address.ipv4_mapped or address
+        if not address.is_global or address.is_multicast or address.is_reserved:
+            raise ApiError(403, "IMAGE_HOST_FORBIDDEN", "图片地址必须指向公网")
+        public_addresses.append(address)
+    if not public_addresses:
+        raise ApiError(502, "IMAGE_DNS_FAILED", "无法解析图片服务器地址")
+    return str(min(public_addresses, key=lambda address: address.version))
+
+
+async def _fetch_image(url: httpx.URL, settings: AppSettings) -> tuple[bytes, str]:
+    """逐跳检查目标，用固定 IP 下载受大小限制的图片。"""
+    proxy = settings.proxy_url.strip() if settings.proxy_enabled else ""
+    for _ in range(6):
+        address = await _public_image_address(url)
+        host = url.raw_host.decode("ascii").rstrip(".")
+        headers = {"Host": url.netloc.decode("ascii"), "Accept": _IMAGE_ACCEPT, "Accept-Encoding": "identity"}
+        if any(host == domain or host.endswith("." + domain) for domain in ("hdslb.com", "bilibili.com")):
+            headers["Referer"] = "https://www.bilibili.com/"
+
+        async def tunnel_sni(event: str, info: dict) -> None:
+            """在 HTTP 代理隧道内按原始域名校验证书。"""
+            if event == "proxy.start_tls.started":
+                info["server_hostname"] = host
+
+        if proxy and httpx.URL(proxy).scheme in ("http", "https"):
+            # HTTP CONNECT 的 TLS 握手不读取 sni_hostname 扩展。
+            extensions = {"trace": tunnel_sni}
+        else:
+            extensions = {"sni_hostname": host}
+
+        # 每跳独立建连，避免同一 IP 上的多个域名共用已建立的 TLS 会话。
+        async with build_http_client(settings, timeout=8.0) as client, client.stream(
+            "GET", url.copy_with(host=address), headers=headers, extensions=extensions, follow_redirects=False,
+        ) as upstream:
+            if upstream.has_redirect_location:
+                url = url.join(upstream.headers["location"])
+                continue
+            upstream.raise_for_status()
+            declared_size = upstream.headers.get("content-length")
+            if declared_size and int(declared_size) > _IMAGE_MAX_BYTES:
+                raise ApiError(413, "IMAGE_TOO_LARGE", "图片大小超过 8 MiB")
+            media_type = upstream.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+            if not media_type.startswith("image/"):
+                raise ApiError(415, "INVALID_IMAGE_TYPE", "远端响应不是图片")
+            if upstream.headers.get("content-encoding", "identity").strip().lower() != "identity":
+                raise ApiError(502, "INVALID_IMAGE_ENCODING", "远端返回了不支持的图片传输编码")
+            data = bytearray()
+            async for chunk in upstream.aiter_bytes():
+                if len(data) + len(chunk) > _IMAGE_MAX_BYTES:
+                    raise ApiError(413, "IMAGE_TOO_LARGE", "图片大小超过 8 MiB")
+                data.extend(chunk)
+            return bytes(data), media_type
+    raise ApiError(502, "IMAGE_REDIRECT_LIMIT", "图片服务器重定向次数过多")
+
+
+@router.get("/api/proxy/image", name="image_proxy")
+async def image_proxy(
+    services: Services,
+    url: str,
+    token: Annotated[str | None, Query()] = None,
+    header_token: Annotated[str | None, Header(alias="X-ED-Token")] = None,
+) -> Response:
+    """使用会话 Token 鉴权后返回公网图片，允许 img 标签通过查询参数鉴权。"""
+    if not services.token_matches(header_token or token):
+        raise ApiError(401, "UNAUTHORIZED", "会话 Token 无效或缺失")
+
+    cache = services.image_cache
+    cached = cache.get(url)
+    if cached and cached[0] > monotonic():
+        _, data, media_type = cached
+        cache.move_to_end(url)
+    else:
+        cache.pop(url, None)
+        try:
+            async with asyncio.timeout(8.0):
+                data, media_type = await _fetch_image(httpx.URL(url), await services.db.get_settings())
+        except (httpx.InvalidURL, ValueError) as exc:
+            raise ApiError(400, "INVALID_IMAGE_URL", "图片地址无效") from exc
+        except (httpx.HTTPError, TimeoutError) as exc:
+            raise ApiError(502, "IMAGE_FETCH_FAILED", "图片请求失败，请检查网络或代理") from exc
+        if len(data) <= _IMAGE_CACHE_MAX_BYTES:
+            cache[url] = (monotonic() + _IMAGE_CACHE_TTL, data, media_type)
+            cache.move_to_end(url)
+            if len(cache) > 128:
+                cache.popitem(last=False)
+    return Response(data, media_type=media_type, headers={
+        "Cache-Control": "public, max-age=86400",
+        "Content-Security-Policy": "sandbox; default-src 'none'",
+        "Referrer-Policy": "no-referrer",
+        "X-Content-Type-Options": "nosniff",
+    })
+
+
+def _proxied_cover(request: Request, services: ApiServices, url: str) -> str:
+    """为直接读取 API 封面字段的桌面图片组件生成本地地址。"""
+    proxy_url = request.url_for("image_proxy").include_query_params(url=url)
+    if services.session_token:
+        proxy_url = proxy_url.include_query_params(token=services.session_token)
+    return str(proxy_url)
 
 
 @api.get("/health")
@@ -154,6 +286,7 @@ async def _query_provider(
 
 @api.get("/search")
 async def search(
+    request: Request,
     services: Services,
     category: Literal[MediaCategory.ANIME, MediaCategory.MOVIE, MediaCategory.AUDIO],
     subtype: AudioSubtype | None = None,
@@ -188,7 +321,11 @@ async def search(
         _query_provider(source.name, source.search(q, filters.copy(), page, settings))
         for source in providers
     ))
-    items = [item for found, _ in results for item in found]
+    items = [
+        item.model_copy(update={"cover_url": _proxied_cover(request, services, item.cover_url)})
+        if item.cover_url else item
+        for found, _ in results for item in found
+    ]
     statuses = {source.name: status for source, (_, status) in zip(providers, results)}
     return SearchResponse(
         items=items, total=len(items), page=page,
@@ -198,12 +335,15 @@ async def search(
 
 
 @api.get("/movies/meta")
-async def movie_meta(services: Services, q: Annotated[str, Query(min_length=1)]) -> MovieMeta:
+async def movie_meta(request: Request, services: Services, q: Annotated[str, Query(min_length=1)]) -> MovieMeta:
     """查询电影元数据，服务不可用时保留用户输入供手动匹配。"""
     provider = services.providers.movie_meta_provider
     if provider is not None:
         try:
-            return await provider.get_meta(q, await services.db.get_settings())
+            meta = await provider.get_meta(q, await services.db.get_settings())
+            if meta.poster_url:
+                meta = meta.model_copy(update={"poster_url": _proxied_cover(request, services, meta.poster_url)})
+            return meta
         except Exception:
             logger.exception("查询电影元数据失败")
     return MovieMeta(title=q, is_fallback=True)
@@ -248,21 +388,27 @@ async def subtitle_search(
 
 
 @api.get("/asmr/{work_id}/tracks")
-async def asmr_tracks(work_id: str, services: Services) -> AsmrWorkDetail:
+async def asmr_tracks(work_id: str, request: Request, services: Services) -> AsmrWorkDetail:
     """获取 ASMR 作品文件树。"""
     provider = services.providers.asmr_provider
     if provider is None:
         raise ApiError(503, "PROVIDER_UNAVAILABLE", "ASMR 数据源尚未接入")
-    return await provider.get_tracks(work_id, await services.db.get_settings())
+    detail = await provider.get_tracks(work_id, await services.db.get_settings())
+    if detail.cover_url:
+        detail = detail.model_copy(update={"cover_url": _proxied_cover(request, services, detail.cover_url)})
+    return detail
 
 
 @api.post("/streaming/parse")
-async def parse_stream(body: StreamParseRequest, services: Services) -> StreamParseResult:
+async def parse_stream(body: StreamParseRequest, request: Request, services: Services) -> StreamParseResult:
     """调用流媒体解析插件获取分集和画质。"""
     sniffer = services.providers.stream_sniffer
     if sniffer is None:
         raise ApiError(503, "PROVIDER_UNAVAILABLE", "流媒体解析模块尚未接入")
-    return await sniffer.parse(body, await services.db.get_settings())
+    result = await sniffer.parse(body, await services.db.get_settings())
+    if result.cover_url:
+        result = result.model_copy(update={"cover_url": _proxied_cover(request, services, result.cover_url)})
+    return result
 
 
 @api.get("/tasks")
