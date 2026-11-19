@@ -71,7 +71,7 @@ export interface SearchResponse {
 
 export interface MovieMeta {
   title: string;
-  original_title: string;
+  original_title: string | null;
   year: number | null;
   imdb_id: string | null;
   tmdb_rating: number | null;
@@ -95,7 +95,7 @@ export interface SubtitleItem {
 export interface SubtitleSearchResponse {
   items: SubtitleItem[];
   total: number;
-  primary_source: string;
+  primary_source: string | null;
   is_fallback: boolean;
   provider_status: Record<string, ProviderHealth>;
 }
@@ -193,13 +193,13 @@ export interface DownloadTask {
   progress: number;
   speed_bps: number;
   speed_text: string;
-  total_bytes: number;
+  total_bytes: number | null;
   downloaded_bytes: number;
   files_done: number;
-  files_total: number;
+  files_total: number | null;
   eta_seconds: number | null;
   detail_text: string;
-  save_path: string;
+  save_path: string | null;
   error_message: string | null;
   created_at: string;
   updated_at: string;
@@ -236,7 +236,7 @@ export interface RssSubscription {
   feed_url: string;
   include_regex: string;
   exclude_regex: string;
-  latest_episode: string;
+  latest_episode: string | null;
   schedule_hint: string;
   status_text: string;
   enabled: boolean;

@@ -106,10 +106,28 @@ fn stop_sidecar(app: &AppHandle) {
     }
 }
 
+/// 生成高熵本地会话 Token（发布模式防止本机其他进程未授权访问控制面）
+fn generate_session_token() -> String {
+    format!(
+        "{}{}",
+        uuid::Uuid::new_v4().simple(),
+        uuid::Uuid::new_v4().simple()
+    )
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let port = if cfg!(debug_assertions) { 18765 } else { pick_port() };
-    let token = std::env::var("ED_SESSION_TOKEN").unwrap_or_default();
+    let token = std::env::var("ED_SESSION_TOKEN")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| {
+            if cfg!(debug_assertions) {
+                String::new()
+            } else {
+                generate_session_token()
+            }
+        });
     let child = if cfg!(debug_assertions) {
         None
     } else {
