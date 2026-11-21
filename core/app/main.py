@@ -15,6 +15,7 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException
 
 from app import __version__
+from app.api.anime_routes import anime_router
 from app.api.router import ApiError, ApiServices, RssSync, router
 from app.config import Settings
 from app.core.events import EventBroadcaster
@@ -137,6 +138,7 @@ def create_app(
         return _error(500, "INTERNAL_ERROR", "服务处理请求失败，请查看 Sidecar 日志")
 
     app.include_router(router)
+    app.include_router(anime_router)
     return app
 
 

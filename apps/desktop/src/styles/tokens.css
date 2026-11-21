@@ -1255,7 +1255,8 @@ button.badge:hover {
   overscroll-behavior: contain;
 }
 .ml-dialog-head { padding: 14px 18px; border-bottom: 1px solid var(--ed-border-subtle); display: flex; align-items: center; justify-content: space-between; }
-.ml-dialog-body { padding: 16px 18px; overflow-y: auto; display: grid; gap: 14px; }
+.ml-dialog-body { padding: 16px 18px; overflow-y: auto; overflow-x: hidden; display: grid; gap: 14px; }
+.ml-dialog-body > * { min-width: 0; }
 .ml-dialog-footer { padding: 12px 18px; border-top: 1px solid var(--ed-border-subtle); display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 
 .tree-item {
@@ -1285,6 +1286,177 @@ button.badge:hover {
   gap: 6px;
   border-bottom: 1px solid var(--ed-border-subtle);
   padding-bottom: 10px;
+}
+
+/* 核心引擎池：一键下载 + 原地展开一键配置 */
+.engine-summary-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--ed-bg-subtle);
+  border: 1px solid var(--ed-border-subtle);
+}
+.engine-item {
+  padding: 12px 0;
+  border-bottom: 1px solid var(--ed-border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+.engine-item:last-child { border-bottom: 0; padding-bottom: 2px; }
+.engine-item-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+}
+.engine-path {
+  display: block;
+  font-size: 11px;
+  opacity: 0.85;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+.engine-config-box {
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--ed-bg-input-well);
+  border: 1px solid var(--ed-border-subtle);
+  display: grid;
+  gap: 10px;
+}
+.engine-config-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 10px;
+}
+
+/* Mikan 风格番剧封面墙与番剧详情子视图 */
+.bangumi-day-section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.bangumi-day-header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.bangumi-day-header h3 {
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+}
+.bangumi-day-line {
+  flex: 1;
+  height: 1px;
+  background: var(--ed-border-subtle);
+}
+.bangumi-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(154px, 1fr));
+  gap: 14px;
+}
+.bangumi-card {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 0;
+  text-align: left;
+  cursor: pointer;
+  background: var(--ed-bg-surface);
+  border: 1px solid var(--ed-border-card);
+  border-radius: 11px;
+  box-shadow: var(--ed-shadow-card);
+  transition: transform 140ms var(--ed-dock-ease), border-color 140ms ease, box-shadow 140ms ease;
+}
+.bangumi-card:hover {
+  transform: translateY(-2px);
+  border-color: var(--ed-border-strong);
+  box-shadow: 0 8px 20px -8px rgb(15 15 23 / 0.16);
+}
+:root[data-theme='dark'] .bangumi-card:hover {
+  box-shadow: 0 10px 24px -8px rgb(0 0 0 / 0.55);
+}
+.bangumi-poster {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 3 / 4;
+  overflow: hidden;
+  border-bottom: 1px solid var(--ed-border-subtle);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 8px;
+}
+.bangumi-poster > :not(.art-cover-img):not(.art-cover-scrim):not(.cover-word) {
+  position: relative;
+  z-index: 3;
+}
+.bangumi-poster > .cover-word {
+  position: relative;
+  z-index: 0;
+  font-size: 26px;
+  align-self: center;
+  margin: auto 0;
+}
+.bangumi-card-body {
+  padding: 9px 10px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.bangumi-card-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.38;
+  color: var(--ed-text-primary);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  min-height: 2.76em;
+}
+.bangumi-card-meta {
+  font-size: 11px;
+  color: var(--ed-text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.bangumi-detail-hero {
+  padding: 16px 18px;
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  flex-wrap: wrap;
+}
+.bangumi-detail-poster {
+  position: relative;
+  width: 92px;
+  height: 124px;
+  border-radius: 9px;
+  overflow: hidden;
+  border: 1px solid var(--ed-border-card);
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+}
+.spin {
+  animation: ed-spin 0.9s linear infinite;
+}
+@keyframes ed-spin {
+  to { transform: rotate(360deg); }
 }
 
 .empty-state {

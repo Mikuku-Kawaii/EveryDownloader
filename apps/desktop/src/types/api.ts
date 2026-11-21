@@ -288,6 +288,61 @@ export interface EngineListResponse {
   message?: string;
 }
 
+export interface EngineInstallAllResponse {
+  ok: boolean;
+  installed: string[];
+  failed: Record<string, string>;
+  engines: EngineStatus[];
+  message: string;
+}
+
+export interface EngineConfigureResponse {
+  ok: boolean;
+  connected: boolean;
+  engine: EngineStatus;
+  settings: AppSettings;
+  message: string;
+}
+
+export interface BangumiCard {
+  bangumi_id: string;
+  title: string;
+  cover_url: string | null;
+  day_of_week: string;
+  day_label: string;
+  update_text: string;
+  updated_today: boolean;
+  rss_url: string;
+  cover_theme: string;
+}
+
+export interface BangumiListResponse {
+  items: BangumiCard[];
+  total: number;
+  is_fallback: boolean;
+  message: string | null;
+}
+
+export interface BangumiSubgroup {
+  id: string;
+  name: string;
+  rss_url: string;
+  count: number;
+}
+
+export interface BangumiDetailResponse {
+  bangumi_id: string;
+  title: string;
+  cover_url: string | null;
+  day_of_week: string;
+  day_label: string;
+  rss_url: string;
+  subgroups: BangumiSubgroup[];
+  torrents: MediaItem[];
+  is_fallback: boolean;
+  message: string | null;
+}
+
 export interface HealthResponse {
   status: string;
   version: string;

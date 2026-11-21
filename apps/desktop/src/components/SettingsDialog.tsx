@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import { RefreshCw, X } from 'lucide-react';
+import { Check, ChevronDown, ChevronUp, Download, RefreshCw, SlidersHorizontal, X } from 'lucide-react';
 import { useAppStore } from '@/store/useAppStore';
-import type { AccentName, AppSettings, ThemePreference } from '@/types/api';
+import type { AccentName, AppSettings, EngineStatus, ThemePreference } from '@/types/api';
 import { attachDialogLightDismissFallback } from '@/utils/dialogFallback';
 import { getSystemTheme } from '@/utils/theme';
 
@@ -14,6 +14,8 @@ const ACCENT_SWATCHES: Array<{ key: AccentName; title: string; color: string }> 
   { key: 'crimson', title: 'Crimson 绯红', color: '#a62b49' },
   { key: 'slate', title: 'Slate 石板灰', color: '#465a70' },
 ];
+
+const CORE_ENGINE_NAMES = ['aria2c', 'yt-dlp', 'BBDown', 'ffmpeg'];
 
 export function SettingsDialog() {
   const dialogRef = useRef<HTMLDialogElement>(null);
@@ -28,11 +30,17 @@ export function SettingsDialog() {
   const refreshEngines = useAppStore((s) => s.refreshEngines);
   const checkEngineUpdates = useAppStore((s) => s.checkEngineUpdates);
   const updateEngine = useAppStore((s) => s.updateEngine);
+  const installAllEngines = useAppStore((s) => s.installAllEngines);
+  const configureEngine = useAppStore((s) => s.configureEngine);
 
   const [tab, setTab] = useState<'general' | 'engines' | 'integrations'>('general');
   const [draft, setDraft] = useState<AppSettings>(settings);
   const [checking, setChecking] = useState(false);
+  const [installingAll, setInstallingAll] = useState(false);
   const [updatingName, setUpdatingName] = useState<string | null>(null);
+  const [expandedEngine, setExpandedEngine] = useState<string | null>(null);
+  const [configuringName, setConfiguringName] = useState<string | null>(null);
+  const [engineFeedback, setEngineFeedback] = useState<Record<string, { ok: boolean; text: string }>>({});
 
   useEffect(() => {
     const dlg = dialogRef.current;
@@ -44,14 +52,21 @@ export function SettingsDialog() {
     const dlg = dialogRef.current;
     if (!dlg) return;
     if (open) {
-      setDraft(settings);
       setTab(initialTab);
+      setExpandedEngine(null);
+      setEngineFeedback({});
       void refreshEngines();
       if (!dlg.open) dlg.showModal();
     } else if (dlg.open) {
       dlg.close();
     }
-  }, [open, initialTab, settings, refreshEngines]);
+  }, [open, initialTab, refreshEngines]);
+
+  useEffect(() => {
+    if (open) {
+      setDraft(settings);
+    }
+  }, [open, settings]);
 
   const sysThemeLabel = getSystemTheme() === 'dark' ? '暗色' : '亮色';
 
@@ -79,6 +94,15 @@ export function SettingsDialog() {
     }
   };
 
+  const handleInstallAll = async () => {
+    setInstallingAll(true);
+    try {
+      await installAllEngines();
+    } finally {
+      setInstallingAll(false);
+    }
+  };
+
   const handleUpdateOne = async (name: string) => {
     setUpdatingName(name);
     try {
@@ -87,6 +111,53 @@ export function SettingsDialog() {
       setUpdatingName(null);
     }
   };
+
+  const handleConfigureOne = async (eng: EngineStatus, setAsDefaultBt = false) => {
+    setConfiguringName(eng.name);
+    try {
+      let patch: Partial<AppSettings> = {};
+      if (eng.name === 'aria2c') {
+        patch = {
+          aria2_rpc_url: draft.aria2_rpc_url,
+          aria2_rpc_secret: draft.aria2_rpc_secret,
+        };
+      } else if (eng.name === 'qBittorrent') {
+        patch = {
+          qbit_url: draft.qbit_url,
+          qbit_username: draft.qbit_username,
+          qbit_password: draft.qbit_password,
+        };
+      } else if (eng.name === 'slskd') {
+        patch = {
+          slskd_url: draft.slskd_url,
+          slskd_api_key: draft.slskd_api_key,
+        };
+      } else if (eng.name === 'BBDown') {
+        patch = {
+          bilibili_cookie: draft.bilibili_cookie,
+        };
+      }
+
+      const res = await configureEngine(eng.name, patch, {
+        setAsDefaultBt,
+        testConnection: true,
+      });
+      setEngineFeedback((prev) => ({
+        ...prev,
+        [eng.name]: { ok: res.connected, text: res.message },
+      }));
+      if (setAsDefaultBt && res.ok) {
+        setDraft((p) => ({ ...p, bt_engine: eng.name === 'qBittorrent' ? 'qbit' : 'aria2' }));
+      }
+    } finally {
+      setConfiguringName(null);
+    }
+  };
+
+  const installedCount = engines.filter((e) => e.installed).length;
+  const missingCoreCount = engines.filter(
+    (e) => CORE_ENGINE_NAMES.includes(e.name) && !e.installed,
+  ).length;
 
   return (
     <dialog
@@ -112,30 +183,32 @@ export function SettingsDialog() {
 
       <div className="ml-dialog-body">
         <div className="settings-tabs" role="tablist" aria-label="设置分组">
-          <button
-            type="button"
-            className="pill-btn"
-            aria-pressed={tab === 'general'}
-            onClick={() => setTab('general')}
-          >
-            外观与网络
-          </button>
-          <button
-            type="button"
-            className="pill-btn"
-            aria-pressed={tab === 'engines'}
-            onClick={() => setTab('engines')}
-          >
-            核心引擎池 ({engines.length})
-          </button>
-          <button
-            type="button"
-            className="pill-btn"
-            aria-pressed={tab === 'integrations'}
-            onClick={() => setTab('integrations')}
-          >
-            外接服务与凭证
-          </button>
+          <div className="segmented-group">
+            <button
+              type="button"
+              className="pill-btn"
+              aria-pressed={tab === 'general'}
+              onClick={() => setTab('general')}
+            >
+              外观与网络
+            </button>
+            <button
+              type="button"
+              className="pill-btn"
+              aria-pressed={tab === 'engines'}
+              onClick={() => setTab('engines')}
+            >
+              核心引擎池 ({installedCount}/{engines.length})
+            </button>
+            <button
+              type="button"
+              className="pill-btn"
+              aria-pressed={tab === 'integrations'}
+              onClick={() => setTab('integrations')}
+            >
+              元数据与站点凭证
+            </button>
+          </div>
         </div>
 
         {tab === 'general' && (
@@ -197,7 +270,7 @@ export function SettingsDialog() {
             <div className="flat-row">
               <div className="flat-row-info">
                 <strong>网络代理 (HTTP / SOCKS5)</strong>
-                <small>用于 Nyaa、The Pirate Bay、YouTube 与 asmr.one</small>
+                <small>同时用于站点检索、封面图片代理、下载引擎与引擎一键安装</small>
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
                 <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12.5 }}>
@@ -244,7 +317,10 @@ export function SettingsDialog() {
                 max={12}
                 value={draft.max_concurrent_tasks}
                 onChange={(e) =>
-                  setDraft((p) => ({ ...p, max_concurrent_tasks: Math.max(1, Math.min(12, Number(e.target.value) || 3)) }))
+                  setDraft((p) => ({
+                    ...p,
+                    max_concurrent_tasks: Math.max(1, Math.min(12, Number(e.target.value) || 3)),
+                  }))
                 }
                 style={{ width: 84 }}
                 aria-label="最大并发任务数"
@@ -267,53 +343,316 @@ export function SettingsDialog() {
         )}
 
         {tab === 'engines' && (
-          <div style={{ display: 'grid', gap: 10 }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <span style={{ fontSize: 12.5, color: 'var(--ed-text-secondary)' }}>
-                核心引擎存放于本地 bin 目录或系统 PATH，支持独立检查与热更新
-              </span>
-              <button
-                type="button"
-                className="ml-button sm"
-                disabled={checking}
-                onClick={() => void handleCheckUpdates()}
-              >
-                <RefreshCw className={checking ? 'spin' : ''} />
-                <span>{checking ? '检测中…' : '一键检测引擎'}</span>
-              </button>
+          <div style={{ display: 'grid', gap: 12, minWidth: 0 }}>
+            <div className="engine-summary-bar">
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 2, flex: '1 1 260px', minWidth: 0 }}>
+                <strong style={{ fontSize: 13 }}>
+                  核心下载引擎池（已就绪 {installedCount} / {engines.length}）
+                </strong>
+                <span style={{ fontSize: 12, color: 'var(--ed-text-muted)' }}>
+                  {missingCoreCount > 0
+                    ? `还缺 ${missingCoreCount} 个基础引擎（aria2c / yt-dlp / BBDown / ffmpeg），可一键自动拉取安装`
+                    : '四大基础下载与混流引擎均已就绪，点击「配置」可随时调整 RPC 或测试连通'}
+                </span>
+              </div>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', flexShrink: 0 }}>
+                <button
+                  type="button"
+                  className="ml-button sm"
+                  disabled={checking || installingAll}
+                  onClick={() => void handleCheckUpdates()}
+                >
+                  <RefreshCw className={checking ? 'spin' : ''} />
+                  <span>{checking ? '检测中…' : '检测更新'}</span>
+                </button>
+                <button
+                  type="button"
+                  className="ml-button primary sm"
+                  disabled={installingAll || updatingName !== null}
+                  onClick={() => void handleInstallAll()}
+                >
+                  <Download />
+                  <span>
+                    {installingAll
+                      ? '正在安装基础引擎…'
+                      : missingCoreCount > 0
+                        ? `一键下载缺失引擎 (${missingCoreCount})`
+                        : '一键校验基础引擎'}
+                  </span>
+                </button>
+              </div>
             </div>
 
-            <div className="flat-list">
-              {engines.map((eng) => (
-                <div key={eng.name} className="flat-row">
-                  <div className="flat-row-info">
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                      <strong>{eng.display_name}</strong>
-                      <span className={`badge dot ${eng.installed ? 'success' : 'warn'}`}>
-                        {eng.installed ? eng.version || '已就绪' : '未安装'}
-                      </span>
-                    </div>
-                    <small>
-                      {eng.role} · {eng.status_text}
-                    </small>
-                  </div>
+            <div style={{ minWidth: 0 }}>
+              {engines.map((eng) => {
+                const isExpanded = expandedEngine === eng.name;
+                const isBusy = updatingName === eng.name || installingAll;
+                const isConfiguring = configuringName === eng.name;
+                const feedback = engineFeedback[eng.name];
+                const isDefaultBt =
+                  (eng.name === 'aria2c' && draft.bt_engine === 'aria2') ||
+                  (eng.name === 'qBittorrent' && draft.bt_engine === 'qbit');
 
-                  {eng.hot_updatable && (
-                    <button
-                      type="button"
-                      className="ml-button sm"
-                      disabled={updatingName === eng.name}
-                      onClick={() => void handleUpdateOne(eng.name)}
-                    >
-                      {updatingName === eng.name
-                        ? '同步中…'
-                        : eng.installed
-                          ? '检查更新'
-                          : '拉取 / 校验'}
-                    </button>
-                  )}
-                </div>
-              ))}
+                return (
+                  <div key={eng.name} className="engine-item">
+                    <div className="engine-item-head">
+                      <div className="flat-row-info" style={{ flex: 1, minWidth: 0 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
+                          <strong>{eng.display_name}</strong>
+                          <span className={`badge dot ${eng.installed ? 'success' : 'warn'}`}>
+                            {eng.installed ? eng.version || '已就绪' : '未安装'}
+                          </span>
+                          {eng.update_available && eng.latest_version && (
+                            <span className="badge info">新版本 {eng.latest_version}</span>
+                          )}
+                          {isDefaultBt && <span className="badge info">默认 BT</span>}
+                        </div>
+                        <small style={{ overflowWrap: 'anywhere' }}>
+                          {eng.role} · {eng.status_text}
+                        </small>
+                        {eng.path && (
+                          <small className="mono engine-path" title={eng.path}>
+                            {eng.path}
+                          </small>
+                        )}
+                      </div>
+
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                        {eng.hot_updatable && (
+                          <button
+                            type="button"
+                            className={`ml-button sm ${!eng.installed || eng.update_available ? 'primary' : 'soft'}`}
+                            disabled={isBusy}
+                            onClick={() => void handleUpdateOne(eng.name)}
+                          >
+                            <Download />
+                            <span>
+                              {updatingName === eng.name
+                                ? '下载安装中…'
+                                : !eng.installed
+                                  ? '一键下载'
+                                  : eng.update_available
+                                    ? '更新'
+                                    : '重装/校验'}
+                            </span>
+                          </button>
+                        )}
+
+                        <button
+                          type="button"
+                          className="ml-button sm"
+                          onClick={() => setExpandedEngine(isExpanded ? null : eng.name)}
+                        >
+                          <SlidersHorizontal />
+                          <span>配置</span>
+                          {isExpanded ? <ChevronUp /> : <ChevronDown />}
+                        </button>
+                      </div>
+                    </div>
+
+                    {isExpanded && (
+                      <div className="engine-config-box">
+                        {eng.name === 'aria2c' && (
+                          <>
+                            <div className="engine-config-grid">
+                              <label className="ml-field">
+                                <span>aria2 JSON-RPC 地址</span>
+                                <input
+                                  type="text"
+                                  value={draft.aria2_rpc_url}
+                                  onChange={(e) => setDraft((p) => ({ ...p, aria2_rpc_url: e.target.value }))}
+                                  placeholder="http://127.0.0.1:6800/jsonrpc"
+                                />
+                              </label>
+                              <label className="ml-field">
+                                <span>RPC 密钥（可选）</span>
+                                <input
+                                  type="password"
+                                  value={draft.aria2_rpc_secret}
+                                  onChange={(e) => setDraft((p) => ({ ...p, aria2_rpc_secret: e.target.value }))}
+                                  placeholder="留空则无密码"
+                                />
+                              </label>
+                            </div>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+                              <span style={{ fontSize: 12, color: 'var(--ed-text-muted)' }}>
+                                安装本地 `aria2c.exe` 后即使未手动运行 RPC 服务，下载时也会自动直连执行
+                              </span>
+                              <div style={{ display: 'flex', gap: 6 }}>
+                                {!isDefaultBt && (
+                                  <button
+                                    type="button"
+                                    className="ml-button sm"
+                                    disabled={isConfiguring}
+                                    onClick={() => void handleConfigureOne(eng, true)}
+                                  >
+                                    设为默认 BT 并测试
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  className="ml-button primary sm"
+                                  disabled={isConfiguring}
+                                  onClick={() => void handleConfigureOne(eng, false)}
+                                >
+                                  <Check />
+                                  <span>{isConfiguring ? '测试中…' : '保存并测试连通'}</span>
+                                </button>
+                              </div>
+                            </div>
+                          </>
+                        )}
+
+                        {eng.name === 'qBittorrent' && (
+                          <>
+                            <div className="engine-config-grid">
+                              <label className="ml-field">
+                                <span>WebUI 地址</span>
+                                <input
+                                  type="text"
+                                  value={draft.qbit_url}
+                                  onChange={(e) => setDraft((p) => ({ ...p, qbit_url: e.target.value }))}
+                                  placeholder="http://127.0.0.1:8080"
+                                />
+                              </label>
+                              <label className="ml-field">
+                                <span>用户名</span>
+                                <input
+                                  type="text"
+                                  value={draft.qbit_username}
+                                  onChange={(e) => setDraft((p) => ({ ...p, qbit_username: e.target.value }))}
+                                  placeholder="admin"
+                                />
+                              </label>
+                              <label className="ml-field">
+                                <span>密码</span>
+                                <input
+                                  type="password"
+                                  value={draft.qbit_password}
+                                  onChange={(e) => setDraft((p) => ({ ...p, qbit_password: e.target.value }))}
+                                  placeholder="WebUI 密码"
+                                />
+                              </label>
+                            </div>
+                            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6, flexWrap: 'wrap' }}>
+                              {!isDefaultBt && (
+                                <button
+                                  type="button"
+                                  className="ml-button sm"
+                                  disabled={isConfiguring}
+                                  onClick={() => void handleConfigureOne(eng, true)}
+                                >
+                                  设为默认 BT 并测试
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                className="ml-button primary sm"
+                                disabled={isConfiguring}
+                                onClick={() => void handleConfigureOne(eng, false)}
+                              >
+                                <Check />
+                                <span>{isConfiguring ? '测试连接中…' : '保存并测试登录'}</span>
+                              </button>
+                            </div>
+                          </>
+                        )}
+
+                        {eng.name === 'slskd' && (
+                          <>
+                            <div className="engine-config-grid">
+                              <label className="ml-field">
+                                <span>slskd REST API 地址</span>
+                                <input
+                                  type="text"
+                                  value={draft.slskd_url}
+                                  onChange={(e) => setDraft((p) => ({ ...p, slskd_url: e.target.value }))}
+                                  placeholder="http://127.0.0.1:5030"
+                                />
+                              </label>
+                              <label className="ml-field">
+                                <span>X-API-Key</span>
+                                <input
+                                  type="password"
+                                  value={draft.slskd_api_key}
+                                  onChange={(e) => setDraft((p) => ({ ...p, slskd_api_key: e.target.value }))}
+                                  placeholder="slskd API Key"
+                                />
+                              </label>
+                            </div>
+                            <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                              <button
+                                type="button"
+                                className="ml-button primary sm"
+                                disabled={isConfiguring}
+                                onClick={() => void handleConfigureOne(eng, false)}
+                              >
+                                <Check />
+                                <span>{isConfiguring ? '测试中…' : '保存并测试连通'}</span>
+                              </button>
+                            </div>
+                          </>
+                        )}
+
+                        {eng.name === 'BBDown' && (
+                          <>
+                            <label className="ml-field">
+                              <span>Bilibili Cookie (SESSDATA) — 解锁 4K / 杜比 / 无水印</span>
+                              <input
+                                type="password"
+                                value={draft.bilibili_cookie}
+                                onChange={(e) => setDraft((p) => ({ ...p, bilibili_cookie: e.target.value }))}
+                                placeholder="SESSDATA=..."
+                              />
+                            </label>
+                            <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                              <button
+                                type="button"
+                                className="ml-button primary sm"
+                                disabled={isConfiguring}
+                                onClick={() => void handleConfigureOne(eng, false)}
+                              >
+                                <Check />
+                                <span>{isConfiguring ? '保存检测中…' : '保存凭证并检测内核'}</span>
+                              </button>
+                            </div>
+                          </>
+                        )}
+
+                        {(eng.name === 'yt-dlp' || eng.name === 'ffmpeg') && (
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                            <span style={{ fontSize: 12, color: 'var(--ed-text-secondary)' }}>
+                              {eng.name === 'yt-dlp'
+                                ? '自动复用全局代理设置，支持 YouTube / Bandcamp / 1000+ 站点与音频提取。'
+                                : '自动用于流媒体音视频无损混流、音频格式提取与封面嵌入。'}
+                            </span>
+                            <button
+                              type="button"
+                              className="ml-button sm"
+                              disabled={isConfiguring}
+                              onClick={() => void handleConfigureOne(eng, false)}
+                            >
+                              <RefreshCw />
+                              <span>{isConfiguring ? '检测中…' : '立即检测可用性'}</span>
+                            </button>
+                          </div>
+                        )}
+
+                        {feedback && (
+                          <div
+                            style={{
+                              fontSize: 12,
+                              color: feedback.ok ? 'var(--ed-status-success)' : 'var(--ed-status-warning)',
+                            }}
+                          >
+                            {feedback.text}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           </div>
         )}
@@ -322,52 +661,8 @@ export function SettingsDialog() {
           <div className="flat-list">
             <div className="flat-row">
               <div className="flat-row-info">
-                <strong>默认 BT 下载引擎</strong>
-                <small>内置 aria2c 开箱即用，也可切换外接 qBittorrent</small>
-              </div>
-              <select
-                value={draft.bt_engine}
-                onChange={(e) => setDraft((p) => ({ ...p, bt_engine: e.target.value as 'aria2' | 'qbit' }))}
-                style={{ width: 180 }}
-                aria-label="默认 BT 引擎"
-              >
-                <option value="aria2">aria2c (内置 RPC)</option>
-                <option value="qbit">qBittorrent WebUI</option>
-              </select>
-            </div>
-
-            <div className="flat-row">
-              <div className="flat-row-info">
-                <strong>qBittorrent WebUI 地址</strong>
-                <small>重度做种玩家可选外接</small>
-              </div>
-              <input
-                type="text"
-                value={draft.qbit_url}
-                onChange={(e) => setDraft((p) => ({ ...p, qbit_url: e.target.value }))}
-                style={{ width: 220 }}
-                placeholder="http://127.0.0.1:8080"
-              />
-            </div>
-
-            <div className="flat-row">
-              <div className="flat-row-info">
-                <strong>Soulseek (`slskd`) API</strong>
-                <small>用于检索并拉取无损绝版音乐专辑</small>
-              </div>
-              <input
-                type="text"
-                value={draft.slskd_url}
-                onChange={(e) => setDraft((p) => ({ ...p, slskd_url: e.target.value }))}
-                style={{ width: 220 }}
-                placeholder="http://127.0.0.1:5030"
-              />
-            </div>
-
-            <div className="flat-row">
-              <div className="flat-row-info">
-                <strong>TMDB API Key</strong>
-                <small>用于电影海报、年份与 IMDb ID 精确刮削</small>
+                <strong>TMDB API Key（可选）</strong>
+                <small>未填时默认使用免 Key IMDb 公开海报与编号；填写后可获得中文剧情简介与评分</small>
               </div>
               <input
                 type="password"
@@ -380,15 +675,35 @@ export function SettingsDialog() {
 
             <div className="flat-row">
               <div className="flat-row-info">
-                <strong>Bilibili Cookie (SESSDATA)</strong>
-                <small>解锁 BBDown 4K / HDR / 杜比视界与大会员音轨</small>
+                <strong>SubHD Cookie（可选）</strong>
+                <small>如遇字幕站频率限制可粘贴浏览器 Cookie，默认自动降级至 Zimuku / OpenSubtitles</small>
               </div>
               <input
                 type="password"
-                value={draft.bilibili_cookie}
-                onChange={(e) => setDraft((p) => ({ ...p, bilibili_cookie: e.target.value }))}
+                value={draft.subhd_cookie}
+                onChange={(e) => setDraft((p) => ({ ...p, subhd_cookie: e.target.value }))}
                 style={{ width: 220 }}
-                placeholder="SESSDATA=..."
+                placeholder="可选填"
+              />
+            </div>
+
+            <div className="flat-row">
+              <div className="flat-row-info">
+                <strong>Mikan RSS 自动追番间隔（分钟）</strong>
+                <small>后台定时拉取已启用的追番订阅并自动入队新话</small>
+              </div>
+              <input
+                type="number"
+                min={5}
+                max={720}
+                value={draft.rss_interval_minutes}
+                onChange={(e) =>
+                  setDraft((p) => ({
+                    ...p,
+                    rss_interval_minutes: Math.max(5, Math.min(720, Number(e.target.value) || 30)),
+                  }))
+                }
+                style={{ width: 96 }}
               />
             </div>
           </div>
@@ -397,11 +712,11 @@ export function SettingsDialog() {
 
       <div className="ml-dialog-footer">
         <span style={{ fontSize: 12, color: 'var(--ed-text-muted)' }}>
-          所有偏好仅保存在本地 SQLite，不上传云端
+          所有偏好与引擎配置仅保存在本地 SQLite
         </span>
         <div style={{ display: 'flex', gap: 8 }}>
           <button type="button" className="ml-button" onClick={() => setOpen(false)}>
-            取消
+            关闭
           </button>
           <button type="button" className="ml-button primary" onClick={() => void handleSave()}>
             保存偏好
