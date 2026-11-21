@@ -393,3 +393,45 @@ def format_speed(bps: float) -> str:
     """按界面契约的惯用速率单位格式化每秒字节数。"""
     value = format_bytes(round(bps)).replace("iB", "B")
     return f"{value}/s"
+
+
+BangumiDay = Literal["mon", "tue", "wed", "thu", "fri", "sat", "sun", "movie", "ova"]
+
+
+class BangumiCard(BaseModel):
+    bangumi_id: str
+    title: str
+    cover_url: str | None = None
+    day_of_week: BangumiDay
+    day_label: str
+    update_text: str = ""
+    updated_today: bool = False
+    rss_url: str
+    cover_theme: str = "slate"
+
+
+class BangumiListResponse(BaseModel):
+    items: list[BangumiCard] = Field(default_factory=list)
+    total: int = 0
+    is_fallback: bool = False
+    message: str | None = None
+
+
+class BangumiSubgroup(BaseModel):
+    id: str
+    name: str
+    rss_url: str
+    count: int = 0
+
+
+class BangumiDetailResponse(BaseModel):
+    bangumi_id: str
+    title: str
+    cover_url: str | None = None
+    day_of_week: str = "all"
+    day_label: str = ""
+    rss_url: str
+    subgroups: list[BangumiSubgroup] = Field(default_factory=list)
+    torrents: list[MediaItem] = Field(default_factory=list)
+    is_fallback: bool = False
+    message: str | None = None
