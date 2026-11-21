@@ -19,6 +19,7 @@ from pydantic import BaseModel
 from starlette.websockets import WebSocketDisconnect
 
 from app import __version__
+from app.core.cache import ApiResponseCache, DiskImageCache, api_cache_key
 from app.core.models import (
     AppSettings,
     AsmrWorkDetail,
@@ -52,7 +53,7 @@ from app.core.rss_scheduler import RssScheduler
 from app.db import Database
 from app.engines.base import EngineError, EngineRegistry
 from app.engines.manager import EngineManager
-from app.providers import ProviderRegistry, build_http_client
+from app.providers import BaseProvider, ProviderRegistry, build_http_client
 from app.providers.movie import search_all_subtitles
 
 logger = logging.getLogger(__name__)
@@ -60,8 +61,6 @@ logger = logging.getLogger(__name__)
 RssSync = Callable[[AppSettings, Database, TaskOrchestrator], Awaitable[RssSyncResponse]]
 _Item = TypeVar("_Item")
 _IMAGE_MAX_BYTES = 8 * 1024 * 1024
-_IMAGE_CACHE_MAX_BYTES = 2 * 1024 * 1024
-_IMAGE_CACHE_TTL = 30 * 60
 _IMAGE_ACCEPT = "image/avif,image/webp,image/apng,image/*,*/*;q=0.8"
 _TUN_FAKE_IP_NET = ip_network("198.18.0.0/15")
 
@@ -117,6 +116,12 @@ class ApiServices:
     rss_scheduler: RssScheduler | None = None
     use_default_subtitles: bool = False
     image_cache: OrderedDict[str, tuple[float, bytes, str]] = field(default_factory=OrderedDict)
+    image_disk_cache: DiskImageCache = field(init=False)
+    api_cache: ApiResponseCache[BaseModel] = field(default_factory=ApiResponseCache, init=False)
+
+    def __post_init__(self) -> None:
+        """将图片缓存放在当前数据库旁，共用应用生命周期。"""
+        self.image_disk_cache = DiskImageCache(self.db.path.parent / "cache" / "images", memory=self.image_cache)
 
     def token_matches(self, token: str | None) -> bool:
         """空 Token 对应开发模式，其余模式校验会话 Token。"""
@@ -262,13 +267,11 @@ async def image_proxy(
     if not services.token_matches(header_token or token):
         raise ApiError(401, "UNAUTHORIZED", "会话 Token 无效或缺失")
 
-    cache = services.image_cache
-    cached = cache.get(url)
-    if cached and cached[0] > monotonic():
-        _, data, media_type = cached
-        cache.move_to_end(url)
+    cache = services.image_disk_cache
+    cached = await asyncio.to_thread(cache.get, url, now_monotonic=monotonic())
+    if cached is not None:
+        data, media_type = cached
     else:
-        cache.pop(url, None)
         try:
             async with asyncio.timeout(8.0):
                 data, media_type = await _fetch_image(httpx.URL(url), await services.db.get_settings())
@@ -276,11 +279,7 @@ async def image_proxy(
             raise ApiError(400, "INVALID_IMAGE_URL", "图片地址无效") from exc
         except (httpx.HTTPError, TimeoutError) as exc:
             raise ApiError(502, "IMAGE_FETCH_FAILED", "图片请求失败，请检查网络或代理") from exc
-        if len(data) <= _IMAGE_CACHE_MAX_BYTES:
-            cache[url] = (monotonic() + _IMAGE_CACHE_TTL, data, media_type)
-            cache.move_to_end(url)
-            if len(cache) > 128:
-                cache.popitem(last=False)
+        await asyncio.to_thread(cache.put, url, data, media_type, now_monotonic=monotonic())
     return Response(data, media_type=media_type, headers={
         "Cache-Control": "public, max-age=86400",
         "Content-Security-Policy": "sandbox; default-src 'none'",
@@ -336,6 +335,34 @@ async def _query_provider(
         return [], ProviderHealth(ok=False, message="数据源查询失败，请检查网络、Cookie 或代理设置")
 
 
+async def _search_sources(
+    sources: list[BaseProvider],
+    provider: str,
+    q: str,
+    filters: dict[str, Any],
+    page: int,
+    settings: AppSettings,
+) -> tuple[SearchResponse, int]:
+    """并行查询数据源，并按成功返回的条目确定缓存时长。"""
+    if not sources and provider != "all":
+        return SearchResponse(
+            page=page, is_fallback=True,
+            provider_status={provider: ProviderHealth(ok=False, message="当前分类暂无此数据源")},
+        ), 30
+    results = await asyncio.gather(*(
+        _query_provider(source.name, source.search(q, filters.copy(), page, settings))
+        for source in sources
+    ))
+    items = [item for found, _ in results for item in found]
+    statuses = {source.name: status for source, (_, status) in zip(sources, results)}
+    ttl = 300 if any(found and status.ok for found, status in results) else 30
+    return SearchResponse(
+        items=items, total=len(items), page=page,
+        is_fallback=not statuses or any(not status.ok for status in statuses.values()),
+        provider_status=statuses,
+    ), ttl
+
+
 @api.get("/search")
 async def search(
     request: Request,
@@ -351,54 +378,56 @@ async def search(
     min_seeders: Annotated[int | None, Query(ge=0)] = None,
     has_lrc_only: bool | None = None,
     page: Annotated[int, Query(ge=1)] = 1,
+    refresh: bool = False,
 ) -> SearchResponse:
-    """按分类并行搜索已注册的媒体数据源。"""
-    if provider == "all":
-        providers = services.providers.for_category(category)
-    else:
-        selected = services.providers.get(provider)
-        if selected is None or category not in selected.supported_categories:
-            return SearchResponse(
-                page=page, is_fallback=True,
-                provider_status={provider: ProviderHealth(ok=False, message="当前分类暂无此数据源")},
-            )
-        providers = [selected]
+    """按分类搜索媒体数据源，支持穿透缓存实时刷新。"""
     filters = {
         "category": category, "subtype": subtype, "day": day, "quality": quality,
         "subtitle_lang": subtitle_lang, "sort": sort, "min_seeders": min_seeders,
         "has_lrc_only": has_lrc_only,
     }
+    if provider == "all":
+        sources = services.providers.for_category(category)
+    else:
+        selected = services.providers.get(provider)
+        sources = [selected] if selected is not None and category in selected.supported_categories else []
     settings = await services.db.get_settings()
-    results = await asyncio.gather(*(
-        _query_provider(source.name, source.search(q, filters.copy(), page, settings))
-        for source in providers
-    ))
+    key = api_cache_key(
+        settings, provider, q, page, tuple(id(source) for source in sources), *filters.values(),
+        provider_settings=(settings.slskd_url, settings.slskd_api_key) if category == MediaCategory.AUDIO else (),
+    )
+    result = None if refresh else services.api_cache.get("search", key)
+    if not isinstance(result, SearchResponse):
+        result, ttl = await _search_sources(sources, provider, q, filters, page, settings)
+        services.api_cache.set("search", key, result, ttl_seconds=ttl)
+    # 代理地址随本次请求生成，缓存里保留原始封面 URL。
     items = [
         item.model_copy(update={"cover_url": _proxied_cover(request, services, item.cover_url)})
-        if item.cover_url else item
-        for found, _ in results for item in found
+        if item.cover_url else item for item in result.items
     ]
-    statuses = {source.name: status for source, (_, status) in zip(providers, results)}
-    return SearchResponse(
-        items=items, total=len(items), page=page,
-        is_fallback=not statuses or any(not status.ok for status in statuses.values()),
-        provider_status=statuses,
-    )
+    return result.model_copy(update={"items": items})
 
 
 @api.get("/movies/meta")
-async def movie_meta(request: Request, services: Services, q: Annotated[str, Query(min_length=1)]) -> MovieMeta:
-    """查询电影元数据，服务不可用时保留用户输入供手动匹配。"""
+async def movie_meta(
+    request: Request, services: Services, q: Annotated[str, Query(min_length=1)], refresh: bool = False,
+) -> MovieMeta:
+    """短期复用电影元数据，服务不可用时保留用户输入供手动匹配。"""
+    settings = await services.db.get_settings()
     provider = services.providers.movie_meta_provider
-    if provider is not None:
-        try:
-            meta = await provider.get_meta(q, await services.db.get_settings())
-            if meta.poster_url:
-                meta = meta.model_copy(update={"poster_url": _proxied_cover(request, services, meta.poster_url)})
-            return meta
-        except Exception:
-            logger.exception("查询电影元数据失败")
-    return MovieMeta(title=q, is_fallback=True)
+    key = api_cache_key(settings, q, id(provider), provider_settings=(settings.tmdb_api_key,))
+    meta = None if refresh else services.api_cache.get("movie_meta", key)
+    if not isinstance(meta, MovieMeta):
+        meta = MovieMeta(title=q, is_fallback=True)
+        if provider is not None:
+            try:
+                meta = await provider.get_meta(q, settings)
+            except Exception:
+                logger.exception("查询电影元数据失败")
+        services.api_cache.set("movie_meta", key, meta, ttl_seconds=30 if meta.is_fallback else 900)
+    if meta.poster_url:
+        return meta.model_copy(update={"poster_url": _proxied_cover(request, services, meta.poster_url)})
+    return meta
 
 
 @api.get("/subtitles/search")
