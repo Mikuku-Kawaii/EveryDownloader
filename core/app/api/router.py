@@ -5,15 +5,17 @@ import logging
 import socket
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from hmac import compare_digest
 from ipaddress import IPv6Address, ip_address
 from time import monotonic
-from typing import Annotated, Literal, TypeVar
+from typing import Annotated, Any, Literal, TypeVar
 from uuid import uuid4
 
 import httpx
 from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Query, Request, Response, WebSocket
+from pydantic import BaseModel
 from starlette.websockets import WebSocketDisconnect
 
 from app import __version__
@@ -26,6 +28,7 @@ from app.core.models import (
     DownloadTask,
     EngineCheckUpdatesResponse,
     EngineListResponse,
+    EngineStatus,
     EngineType,
     EngineUpdateResponse,
     HealthResponse,
@@ -68,6 +71,33 @@ class ApiError(HTTPException):
     def __init__(self, status_code: int, code: str, detail: str) -> None:
         super().__init__(status_code, detail)
         self.code = code
+
+
+class EngineInstallAllResponse(EngineListResponse):
+    """基础引擎的批量安装回执。"""
+
+    ok: bool
+    installed: list[str]
+    failed: dict[str, str]
+    message: str
+
+
+class EngineConfigureRequest(BaseModel):
+    """引擎局部设置及本次操作选项。"""
+
+    settings_patch: dict[str, Any]
+    set_as_default_bt: bool = False
+    test_connection: bool = True
+
+
+class EngineConfigureResponse(BaseModel):
+    """返回保存后的设置、引擎状态和连通性结果。"""
+
+    ok: bool
+    connected: bool
+    engine: EngineStatus
+    settings: AppSettings
+    message: str
 
 
 @dataclass(slots=True)
@@ -520,9 +550,11 @@ async def get_settings(services: Services) -> AppSettings:
 @api.put("/settings")
 async def put_settings(body: AppSettings, services: Services) -> AppSettings:
     """保存设置并更新任务并发限制和 RSS 同步周期。"""
-    await services.orchestrator.save_settings(body)
-    if services.rss_scheduler is not None:
-        services.rss_scheduler.set_interval(body.rss_interval_minutes)
+    manager = services.engine_manager
+    async with manager.settings_write_lock if manager is not None else nullcontext():
+        await services.orchestrator.save_settings(body)
+        if services.rss_scheduler is not None:
+            services.rss_scheduler.set_interval(body.rss_interval_minutes)
     return body
 
 
@@ -546,6 +578,34 @@ async def check_engine_updates(services: Services) -> EngineCheckUpdatesResponse
         engines=await services.engines.list_statuses(check_updates=True),
         message="已检查下载引擎更新状态",
     )
+
+
+@api.post("/engines/install-all")
+async def install_all_engines(services: Services) -> EngineInstallAllResponse:
+    """依次安装缺失的基础引擎，返回每个引擎的安装结果。"""
+    if services.engine_manager is None:
+        raise ApiError(503, "ENGINE_UNAVAILABLE", "核心引擎池尚未接入")
+    settings = await services.db.get_settings()
+    ok, installed, failed, engines, message = await services.engine_manager.install_all_core(settings)
+    return EngineInstallAllResponse(ok=ok, installed=installed, failed=failed, engines=engines, message=message)
+
+
+@api.post("/engines/{engine_name}/configure")
+async def configure_engine(
+    engine_name: str, body: EngineConfigureRequest, services: Services,
+) -> EngineConfigureResponse:
+    """保存引擎的局部设置并按请求测试连通性。"""
+    if services.engine_manager is None:
+        raise ApiError(503, "ENGINE_UNAVAILABLE", "核心引擎池尚未接入")
+    try:
+        ok, connected, engine, settings, message = await services.engine_manager.configure_engine(
+            engine_name, body.settings_patch, body.set_as_default_bt, body.test_connection, services.db,
+        )
+    except EngineError as exc:
+        raise ApiError(404, "ENGINE_NOT_FOUND", str(exc)) from exc
+    except ValueError as exc:
+        raise ApiError(422, "VALIDATION_ERROR", str(exc)) from exc
+    return EngineConfigureResponse(ok=ok, connected=connected, engine=engine, settings=settings, message=message)
 
 
 @api.post("/engines/{engine_name}/update")

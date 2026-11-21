@@ -7,17 +7,23 @@ import json
 import os
 import shutil
 import sys
-from datetime import UTC, datetime
+import zipfile
+from contextlib import asynccontextmanager
 from ctypes import wintypes
+from datetime import UTC, datetime
+from io import BytesIO
 from pathlib import Path
 from time import monotonic
+from types import SimpleNamespace
 from urllib.parse import parse_qs
 
 import httpx
 import pytest
 import respx
 
-from app.core.models import AppSettings, DownloadTask, EngineType, MediaCategory
+from app.config import Settings
+from app.core.models import AppSettings, DownloadTask, EngineStatus, EngineType, MediaCategory
+from app.engines import manager as engine_manager_module
 from app.engines.aria2_engine import Aria2Engine
 from app.engines.base import EngineError, EngineRegistry, HttpTreeEngine as BasicHttpTreeEngine
 from app.engines.bbdown_engine import BBDownEngine
@@ -26,6 +32,7 @@ from app.engines.manager import EngineManager, interruptible, register_default_e
 from app.engines.qbit_engine import QbitEngine
 from app.engines.slskd_engine import SlskdEngine
 from app.engines.ytdlp_engine import YtDlpEngine
+from app.main import create_app
 
 
 def make_task(engine=EngineType.HTTP_TREE):
@@ -571,7 +578,8 @@ async def test_engine_update_validates_asset_before_replacement(tmp_path, monkey
     settings = AppSettings()
     monkeypatch.setattr(manager, "_asset_pattern", lambda name: r"yt-dlp\.exe")
 
-    async def version(name, binary):
+    async def version(name, binary, *, timeout=3):
+        """用测试内容确认校验通过后才替换旧程序。"""
         return "2026.11.01" if binary.read_bytes() == b"MZold" else "2026.11.02"
 
     monkeypatch.setattr(manager, "_version", version)
@@ -590,10 +598,262 @@ async def test_engine_update_validates_asset_before_replacement(tmp_path, monkey
             }],
         })
         mock.get(asset_url).mock(side_effect=[httpx.Response(200, content=b"MZbad"), httpx.Response(200, content=asset)])
-        ok, status, _ = await manager.update_engine("ytdlp", settings)
+        ok, status, message = await manager.update_engine("ytdlp", settings)
         assert not ok and status.update_available
+        assert "SHA-256" in message
         assert executable.read_bytes() == b"MZold"
         ok, status, _ = await manager.update_engine("yt-dlp", settings)
     assert ok and executable.read_bytes() == asset
     assert status.latest_version == "2026.11.02"
     assert not list(manager.bin_dir.glob(".update-*"))
+
+
+def _zip_asset(entries):
+    """在内存中构造上游发布包。"""
+    output = BytesIO()
+    with zipfile.ZipFile(output, "w") as archive:
+        for path, content in entries.items():
+            archive.writestr(path, content)
+    return output.getvalue()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("name", "repo", "tag", "filename", "version", "flag"), [
+    ("aria2c", "aria2/aria2", "release-1.37.0", "aria2-1.37.0-win-64bit-build1.zip", "1.37.0", "--version"),
+    ("BBDown", "nilaoda/BBDown", "1.6.3", "BBDown_1.6.3_20240814_win-x64.zip", "1.6.3", "--version"),
+    ("ffmpeg", "GyanD/codexffmpeg", "8.1.1", "ffmpeg-8.1.1-essentials_build.zip", "8.1.1", "-version"),
+    ("ffmpeg", "GyanD/codexffmpeg", "2025-12-02", "ffmpeg-2025-12-02-essentials_build.zip", "2025-12-02", "-version"),
+    ("slskd", "slskd/slskd", "0.26.2", "slskd-0.26.2-win-x64.zip", "0.26.2", "--version"),
+])
+async def test_engine_installs_official_zip_without_digest(tmp_path, monkeypatch, name, repo, tag, filename, version, flag):
+    """从无摘要发布包提取指定程序，并在原子替换前运行版本命令。"""
+    manager = EngineManager(tmp_path / "bin")
+    target = manager.bin_dir / f"{name}.exe"
+    monkeypatch.setattr(manager, "find_binary", lambda _: target if target.is_file() else None)
+    with monkeypatch.context() as windows:
+        windows.setattr(engine_manager_module, "os", SimpleNamespace(name="nt"))
+        windows.setattr(engine_manager_module.platform, "machine", lambda: "AMD64")
+        pattern = manager._asset_pattern(name)
+    monkeypatch.setattr(manager, "_asset_pattern", lambda _: pattern)
+
+    executable = b"MZofficial"
+    asset = _zip_asset({f"package/bin/{name.upper()}.EXE": executable, "../../outside.txt": b"unused"})
+    asset_url = f"https://github.com/{repo}/releases/download/{tag}/{filename}"
+    redirect_url = "https://release-assets.githubusercontent.com/asset?signature=test"
+    probes = []
+    start = asyncio.create_subprocess_exec
+
+    async def spawn(*args, **kwargs):
+        """用真实子进程模拟已校验的 Windows 程序输出版本。"""
+        binary = Path(args[0])
+        assert args[1:] == (flag,)
+        assert binary.name == target.name and binary.read_bytes() == executable
+        if binary != target:
+            assert binary.parent.parent == target.parent and not target.exists()
+        probes.append(binary)
+        return await start(sys.executable, "-c", f"print('{name} version {version}')", **kwargs)
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
+    with respx.mock(assert_all_called=True) as mock:
+        mock.get(f"https://api.github.com/repos/{repo}/releases/latest").respond(200, json={
+            "tag_name": tag, "assets": [{"name": filename, "size": len(asset), "browser_download_url": asset_url}],
+        })
+        mock.get(asset_url).respond(302, headers={"Location": redirect_url})
+        mock.get(redirect_url).respond(200, content=asset)
+        ok, status, _ = await manager.update_engine(name, AppSettings())
+    assert ok and status.installed and status.version == status.latest_version == version
+    assert len(probes) == 2 and probes[0] != target and probes[-1] == target
+    assert list(manager.bin_dir.iterdir()) == [target]
+    assert not (tmp_path / "outside.txt").exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("member", "executable", "size_delta", "exit_code", "expected"), [
+    (r"..\ARIA2C.EXE", b"MZnew", 0, 0, "程序路径无效"),
+    ("ARIA2C.EXE", b"badpe", 0, 0, "PE 文件头"),
+    ("ARIA2C.EXE", b"MZnew", 0, 1, "版本命令检测"),
+    ("ARIA2C.EXE", b"MZnew", 1, 0, "大小与发布记录不符"),
+])
+async def test_engine_rejects_invalid_unsigned_zip(tmp_path, monkeypatch, member, executable, size_delta, exit_code, expected):
+    """校验失败时保留原程序，只对已通过文件检查的候选程序运行版本命令。"""
+    manager = EngineManager(tmp_path / "bin")
+    target = manager.bin_dir / "aria2c.exe"
+    target.parent.mkdir()
+    target.write_bytes(b"MZold")
+    target.chmod(0o755)
+    monkeypatch.setattr(manager, "_asset_pattern", lambda _: r"aria2\.zip")
+    asset = _zip_asset({member: executable})
+    asset_url = "https://github.com/aria2/aria2/releases/download/release-1.37.0/aria2.zip"
+    start = asyncio.create_subprocess_exec
+    smoke_tests = []
+
+    async def spawn(*args, **kwargs):
+        """确认候选程序退出失败时旧版本仍在原位。"""
+        binary = Path(args[0])
+        code = 0
+        version = "1.36.0"
+        if binary != target:
+            assert binary.read_bytes() == executable and target.read_bytes() == b"MZold"
+            smoke_tests.append(binary)
+            code, version = exit_code, "1.37.0"
+        return await start(sys.executable, "-c", f"print('{version}'); raise SystemExit({code})", **kwargs)
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
+    with respx.mock(assert_all_called=True) as mock:
+        mock.get("https://api.github.com/repos/aria2/aria2/releases/latest").respond(200, json={
+            "tag_name": "release-1.37.0",
+            "assets": [{"name": "aria2.zip", "size": len(asset) + size_delta, "browser_download_url": asset_url}],
+        })
+        mock.get(asset_url).respond(200, content=asset)
+        ok, _, message = await manager.update_engine("aria2c", AppSettings())
+    assert not ok and expected in message
+    assert bool(smoke_tests) == bool(exit_code)
+    assert target.read_bytes() == b"MZold" and list(manager.bin_dir.iterdir()) == [target]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("checksum_name", ["yt-dlp.exe.sha256", "SHA2-256SUMS"])
+async def test_engine_rejects_digest_mismatch_from_companion(tmp_path, monkeypatch, checksum_name):
+    """官方伴生校验文件无论采用单文件还是清单格式，匹配到的摘要都必须核验。"""
+    manager = EngineManager(tmp_path / "bin")
+    monkeypatch.setattr(manager, "find_binary", lambda _: None)
+    monkeypatch.setattr(manager, "_asset_pattern", lambda _: r"yt-dlp\.exe")
+    base = "https://github.com/yt-dlp/yt-dlp/releases/download/2026.11.02/"
+    digest = hashlib.sha256(b"MZnew").hexdigest()
+    checksum = f"{digest}\n" if checksum_name.endswith(".sha256") else f"{digest} *yt-dlp.exe\n"
+    with respx.mock(assert_all_called=True) as mock:
+        mock.get("https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest").respond(200, json={
+            "tag_name": "2026.11.02", "assets": [
+                {"name": "yt-dlp.exe", "size": 5, "browser_download_url": base + "yt-dlp.exe"},
+                {"name": checksum_name, "size": len(checksum), "browser_download_url": base + checksum_name},
+            ],
+        })
+        mock.get(base + checksum_name).respond(200, text=checksum)
+        mock.get(base + "yt-dlp.exe").respond(200, content=b"MZbad")
+        ok, _, message = await manager.update_engine("yt-dlp", AppSettings())
+    assert not ok and "SHA-256" in message
+    assert not list(manager.bin_dir.iterdir())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("invalid_fields", [
+    {"browser_download_url": "https://github.com/other/yt-dlp/releases/download/2026.11.02/yt-dlp.exe"},
+    {"browser_download_url": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.11.02/yt-dlp.exe?extra=1"},
+    {"browser_download_url": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.11.02/yt-dlp.exe#extra"},
+    {"size": 0},
+    {"size": 256 * 1024**2 + 1},
+])
+async def test_engine_rejects_invalid_asset_metadata(tmp_path, monkeypatch, invalid_fields):
+    """来源或大小不符合约定时拒绝下载安装包。"""
+    manager = EngineManager(tmp_path / "bin")
+    monkeypatch.setattr(manager, "find_binary", lambda _: None)
+    monkeypatch.setattr(manager, "_asset_pattern", lambda _: r"yt-dlp\.exe")
+    asset = {
+        "name": "yt-dlp.exe", "size": 5,
+        "browser_download_url": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.11.02/yt-dlp.exe",
+        **invalid_fields,
+    }
+    with respx.mock(assert_all_called=True) as mock:
+        mock.get("https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest").respond(200, json={
+            "tag_name": "2026.11.02", "assets": [asset],
+        })
+        ok, status, _ = await manager.update_engine("yt-dlp", AppSettings())
+        assert len(mock.calls) == 1
+    assert not ok and not status.hot_updatable and not manager.bin_dir.exists()
+
+
+@asynccontextmanager
+async def open_engine_api(tmp_path):
+    """使用真实的 API 生命周期和独立的设置数据库。"""
+    app = create_app(Settings(
+        data_dir=tmp_path, db_path=tmp_path / "core.sqlite", bin_dir=tmp_path / "bin", session_token="",
+    ))
+    async with app.router.lifespan_context(app), httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver",
+    ) as client:
+        yield client, app.state.services.engine_manager
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fail_ytdlp", [False, True])
+async def test_engine_install_all_api(tmp_path, monkeypatch, fail_ytdlp):
+    """逐个安装缺失的基础引擎，跳过已有程序并汇总部分失败。"""
+    async with open_engine_api(tmp_path) as (client, manager):
+        installed = {"aria2c"}
+        attempted = []
+        monkeypatch.setattr(manager, "find_binary", lambda name: manager.bin_dir / f"{name}.exe" if name in installed else None)
+
+        async def version(name, binary):
+            """按测试记录报告程序版本。"""
+            return "1.0.0"
+
+        async def update(name, settings):
+            """记录实际尝试安装的引擎，并模拟下载成功或失败。"""
+            attempted.append(name)
+            if fail_ytdlp and name == "yt-dlp":
+                return False, await manager.binary_status(name), "网络不可用"
+            installed.add(name)
+            return True, await manager.binary_status(name), "下载引擎已安装"
+
+        monkeypatch.setattr(manager, "_version", version)
+        monkeypatch.setattr(manager, "update_engine", update)
+        settings = AppSettings()
+        with respx.mock(assert_all_called=True) as mock:
+            mock.post(settings.aria2_rpc_url).respond(503)
+            mock.get(settings.qbit_url + "/api/v2/app/version").respond(503)
+            mock.get(settings.slskd_url + "/api/v0/application/version").respond(503)
+            response = await client.post("/api/engines/install-all")
+    assert response.status_code == 200
+    result = response.json()
+    assert attempted == ["yt-dlp", "BBDown", "ffmpeg"]
+    assert result["ok"] is not fail_ytdlp
+    assert result["failed"] == ({"yt-dlp": "网络不可用"} if fail_ytdlp else {})
+    assert result["installed"] == [name for name in attempted if name in installed]
+    assert len(result["engines"]) == 6
+    assert {engine["name"] for engine in result["engines"] if engine["installed"]} == installed
+    assert "已就绪 1 个" in result["message"]
+
+
+@pytest.mark.asyncio
+async def test_engine_configure_api_saves_patch_and_checks_webui(tmp_path, monkeypatch):
+    """保存局部设置、切换默认 BT 引擎并以真实 WebUI 请求判断连接状态。"""
+    async with open_engine_api(tmp_path) as (client, manager):
+        monkeypatch.setattr(manager, "find_binary", lambda _: None)
+        original = (await client.get("/api/settings")).json()
+        original["max_concurrent_tasks"] = 2
+        assert (await client.put("/api/settings", json=original)).status_code == 200
+        patch = {"qbit_url": "http://127.0.0.1:18080", "qbit_username": "user", "qbit_password": "pass"}
+        base = patch["qbit_url"] + "/api/v2/"
+        with respx.mock(assert_all_called=True) as mock:
+            login = mock.post(base + "auth/login").respond(200, text="Ok.")
+            version = mock.get(base + "app/version").mock(side_effect=[
+                httpx.Response(200, text="v5.1.0"), httpx.Response(503),
+            ])
+            response = await client.post("/api/engines/QBIT/configure", json={
+                "settings_patch": patch, "set_as_default_bt": True,
+            })
+            assert response.status_code == 200
+            result = response.json()
+            expected = {**original, **patch, "bt_engine": "qbit"}
+            assert result["ok"] and result["connected"]
+            assert result["engine"]["name"] == "qBittorrent" and result["engine"]["version"] == "5.1.0"
+            assert result["settings"] == expected and "连接成功" in result["message"]
+            assert parse_qs(login.calls.last.request.content.decode()) == {"username": ["user"], "password": ["pass"]}
+
+            skipped = await client.post("/api/engines/qBittorrent/configure", json={
+                "settings_patch": {"qbit_password": "changed"}, "test_connection": False,
+            })
+            assert skipped.status_code == 200 and skipped.json()["ok"] and not skipped.json()["connected"]
+            assert login.call_count == version.call_count == 1
+            expected["qbit_password"] = "changed"
+            assert skipped.json()["settings"] == expected
+
+            failed = await client.post("/api/engines/qBittorrent/configure", json={"settings_patch": {}})
+            assert failed.status_code == 200 and failed.json()["ok"] and not failed.json()["connected"]
+            assert "无法连接 qBittorrent" in failed.json()["message"]
+            assert parse_qs(login.calls.last.request.content.decode())["password"] == ["changed"]
+
+        for invalid_patch in ({"max_concurrent_tasks": 99}, {"qbit_url": "file:///tmp"}, {"bt_engine": "http_tree"}):
+            invalid = await client.post("/api/engines/qbit/configure", json={"settings_patch": invalid_patch})
+            assert invalid.status_code == 422 and invalid.json()["code"] == "VALIDATION_ERROR"
+        assert (await client.get("/api/settings")).json() == expected

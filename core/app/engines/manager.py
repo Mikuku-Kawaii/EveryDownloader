@@ -11,18 +11,21 @@ import signal
 import subprocess
 import tempfile
 import zipfile
+import zlib
 from collections.abc import Awaitable, Callable, Coroutine
 from contextlib import asynccontextmanager, suppress
 from ctypes import wintypes
 from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
 from typing import Any, TypeVar
-from urllib.parse import unquote, urlsplit
+from urllib.parse import urlsplit
 
 import httpx
+from pydantic import ValidationError
 
 from app.config import Settings, safe_join, sanitize_filename
-from app.core.models import AppSettings, DownloadTask, EngineStatus
+from app.core.models import AppSettings, DownloadTask, EngineStatus, EngineType
+from app.db import Database
 from app.engines.base import BaseEngine, EngineError, EngineRegistry, ProgressCallback, ProgressUpdate
 from app.providers import build_http_client
 
@@ -30,12 +33,22 @@ _ENGINES = {
     "aria2c": ("BT / Magnet / HTTP 下载", "aria2/aria2"),
     "yt-dlp": ("流媒体下载", "yt-dlp/yt-dlp"),
     "BBDown": ("B 站视频下载", "nilaoda/BBDown"),
-    "ffmpeg": ("媒体转码与封装", None),
+    "ffmpeg": ("媒体转码与封装", "GyanD/codexffmpeg"),
     "qBittorrent": ("BT / Magnet 下载", "qbittorrent/qBittorrent"),
     "slskd": ("Soulseek 音频下载", "slskd/slskd"),
 }
+_CORE_ENGINES = ("aria2c", "yt-dlp", "BBDown", "ffmpeg")
 _ALIASES = {"aria2": "aria2c", "ytdlp": "yt-dlp", "qbit": "qBittorrent"}
+_BT_ENGINES = {"aria2c": EngineType.ARIA2, "qBittorrent": EngineType.QBIT}
+_ENGINE_URL_FIELDS = {"aria2_rpc_url", "qbit_url", "slskd_url"}
+_ENGINE_SETTINGS_FIELDS = _ENGINE_URL_FIELDS | {
+    "aria2_rpc_secret", "qbit_username", "qbit_password", "slskd_api_key", "bilibili_cookie", "bt_engine",
+}
 _VERSION = re.compile(r"\d+(?:\.\d+){1,3}")
+_FFMPEG_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+_ASSET_MAX_BYTES = 256 * 1024**2
+_CHECKSUM_MAX_BYTES = 1024**2
+_GITHUB_ASSET_HOSTS = {"release-assets.githubusercontent.com", "objects.githubusercontent.com"}
 _SPEED = re.compile(r"(\d+(?:\.\d+)?)\s*([kmgt]i?b|b)(?:/s|ps)", re.I)
 _CREATE_FLAGS = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {"start_new_session": True}
 _T = TypeVar("_T")
@@ -264,6 +277,7 @@ class _Release:
     url: str | None = None
     size: int = 0
     digest: str = ""
+    checksum_urls: tuple[str, ...] = ()
 
 
 class EngineManager:
@@ -277,6 +291,8 @@ class EngineManager:
         self.bin_dir = Path(bin_dir if bin_dir is not None else Settings().bin_dir).absolute()
         self._settings_loader = settings_loader
         self._update_lock = asyncio.Lock()
+        self._batch_lock = asyncio.Lock()
+        self.settings_write_lock = asyncio.Lock()
 
     async def settings(self) -> AppSettings:
         """为注册表的无参数方法读取应用设置。"""
@@ -296,11 +312,11 @@ class EngineManager:
         return None
 
     @staticmethod
-    async def _version(name: str, binary: Path) -> str | None:
+    async def _version(name: str, binary: Path, *, timeout: float = 3) -> str | None:
         """短时执行版本命令并从首行提取版本。"""
         args = [str(binary), "-version" if name == "ffmpeg" else "--version"]
         try:
-            async with asyncio.timeout(3), process_scope(args) as process:
+            async with asyncio.timeout(timeout), process_scope(args) as process:
                 output, _ = await process.communicate()
         except (OSError, TimeoutError):
             return None
@@ -326,12 +342,16 @@ class EngineManager:
             return r"aria2-[\d.]+-win-64bit-build\d+\.zip"
         if name == "BBDown" and (x64 or arm64):
             return rf"BBDown_[\d.]+_\d+_win-{'x64' if x64 else 'arm64'}\.zip"
+        if name == "ffmpeg" and x64:
+            return rf"ffmpeg-(?:[\d.]+|{_FFMPEG_DATE.pattern})-essentials_build\.zip"
+        if name == "slskd" and x64:
+            return r"slskd-[\d.]+-win-x64\.zip"
         return None
 
-    async def binary_status(self, name: str) -> EngineStatus:
+    async def binary_status(self, name: str, *, probe_version: bool = True) -> EngineStatus:
         """返回一个外部工具的安装位置和版本。"""
         binary = self.find_binary(name)
-        version = await self._version(name, binary) if binary else None
+        version = await self._version(name, binary) if binary and probe_version else None
         return EngineStatus(
             name=name, display_name=name, role=_ENGINES[name][0], installed=binary is not None,
             path=str(binary) if binary else None, version=version, hot_updatable=self._asset_pattern(name) is not None,
@@ -344,7 +364,7 @@ class EngineManager:
         from app.engines.qbit_engine import QbitEngine
         from app.engines.slskd_engine import SlskdEngine
 
-        remote = [engine(self).status_for(settings) for engine in (Aria2Engine, QbitEngine, SlskdEngine)]
+        remote = [self._service_status(engine(self), settings) for engine in (Aria2Engine, QbitEngine, SlskdEngine)]
         statuses = await asyncio.gather(
             *remote, *(self.binary_status(name) for name in ("yt-dlp", "BBDown", "ffmpeg")),
         )
@@ -352,45 +372,59 @@ class EngineManager:
         return [by_name[name] for name in _ENGINES]
 
     async def _release(self, name: str, settings: AppSettings) -> _Release | None:
-        """校验发布标签、资产来源、文件大小和 SHA-256 元数据。"""
+        """确认发布版本、官方资产地址与大小，并收集可用的 SHA-256 信息。"""
         repo = _ENGINES[name][1]
-        if repo is None:
-            return None
         async with asyncio.timeout(6), build_http_client(settings, timeout=5) as client:
             response = await client.get(f"https://api.github.com/repos/{repo}/releases/latest")
             response.raise_for_status()
             data = response.json()
         tag = data["tag_name"]
-        version = _VERSION.fullmatch(tag.removeprefix("release-").removeprefix("v"))
-        if version is None or data.get("draft") or data.get("prerelease"):
+        version = tag.removeprefix("release-").removeprefix("v")
+        valid_version = _VERSION.fullmatch(version) or (name == "ffmpeg" and _FFMPEG_DATE.fullmatch(version))
+        if not valid_version or data.get("draft") or data.get("prerelease"):
             raise ValueError("无效的发布版本")
         pattern = self._asset_pattern(name)
-        for asset in data.get("assets", []) if pattern else []:
-            filename = asset["name"]
+        if pattern is None:
+            return _Release(version)
+
+        official_assets = {}
+        base = f"https://github.com/{repo}/releases/download/{tag}/"
+        for asset in data.get("assets", []):
+            filename = asset.get("name")
+            url = asset.get("browser_download_url")
+            size = asset.get("size")
+            if (
+                isinstance(filename, str) and re.fullmatch(r"[A-Za-z0-9_.-]+", filename)
+                and filename not in {".", ".."} and url == base + filename
+                and type(size) is int and 0 < size <= _ASSET_MAX_BYTES
+            ):
+                official_assets[filename] = asset
+
+        for filename, asset in official_assets.items():
             if not re.fullmatch(pattern, filename, re.I):
                 continue
-            url = asset["browser_download_url"]
-            parsed = urlsplit(url)
-            size = asset["size"]
-            digest = asset.get("digest") or ""
-            if (
-                parsed.scheme == "https" and parsed.netloc == "github.com"
-                and unquote(parsed.path) == f"/{repo}/releases/download/{tag}/{filename}"
-                and not parsed.query and not parsed.fragment
-                and type(size) is int and 0 < size <= 256 * 1024**2
-                and re.fullmatch(r"sha256:[a-f0-9]{64}", digest)
-            ):
-                return _Release(version[0], url, size, digest[7:])
-        return _Release(version[0])
+            digest = asset.get("digest")
+            if isinstance(digest, str) and re.fullmatch(r"sha256:[a-f0-9]{64}", digest, re.I):
+                return _Release(version, asset["browser_download_url"], asset["size"], digest[7:].lower())
+            checksum_urls = tuple(
+                official_assets[checksum_name]["browser_download_url"]
+                for checksum_name in (f"{filename}.sha256", "SHA2-256SUMS")
+                if checksum_name in official_assets and official_assets[checksum_name]["size"] <= _CHECKSUM_MAX_BYTES
+            )
+            return _Release(version, asset["browser_download_url"], asset["size"], checksum_urls=checksum_urls)
+        return _Release(version)
 
     @staticmethod
     def _with_release(status: EngineStatus, release: _Release | None) -> EngineStatus:
         """将可确认的最新版本和更新状态填入引擎条目。"""
         if release is None:
             return status
-        reported = _VERSION.search(status.version or "")
-        current = tuple(map(int, reported[0].split("."))) if reported else ()
-        latest = tuple(map(int, release.version.split(".")))
+        date_version = status.name == "ffmpeg" and _FFMPEG_DATE.fullmatch(release.version)
+        pattern = _FFMPEG_DATE if date_version else _VERSION
+        delimiter = "-" if date_version else "."
+        reported = pattern.search(status.version or "")
+        current = tuple(map(int, reported[0].split(delimiter))) if reported else ()
+        latest = tuple(map(int, release.version.split(delimiter)))
         return status.model_copy(update={
             "latest_version": release.version,
             "update_available": bool(current and latest > current),
@@ -401,62 +435,132 @@ class EngineManager:
         """查询单个引擎更新并将查询失败转换为状态文案。"""
         try:
             return self._with_release(status, await self._release(status.name, settings))
-        except (httpx.HTTPError, TimeoutError, KeyError, ValueError, TypeError, AttributeError):
+        except (httpx.HTTPError, httpx.InvalidURL, TimeoutError, KeyError, ValueError, TypeError, AttributeError):
             return status.model_copy(update={"status_text": f"{status.status_text}，暂时无法检查更新"})
 
     async def check_updates(self, settings: AppSettings) -> tuple[list[EngineStatus], str]:
         """并行检查引擎更新，保留无法查询的本机条目。"""
         statuses = await self.list_statuses(settings)
-        checked = list(await asyncio.gather(*(self.check_status(item, settings) for item in statuses)))
+        # 批量检查只更新应用目录内 FFmpeg 的发布状态，单独安装仍可拉取官方发布。
+        candidates = [
+            item for item in statuses
+            if item.name != "ffmpeg" or (item.path and Path(item.path).is_relative_to(self.bin_dir))
+        ]
+        results = await asyncio.gather(*(self.check_status(item, settings) for item in candidates))
+        by_name = {item.name: item for item in results}
+        checked = [by_name.get(item.name, item) for item in statuses]
         failures = sum(item.status_text.endswith("暂时无法检查更新") for item in checked)
         message = f"更新检查完成，{failures} 个引擎暂时无法查询版本" if failures else "引擎更新检查完成"
         return checked, message
 
+    @staticmethod
+    @asynccontextmanager
+    async def _asset_stream(client: httpx.AsyncClient, url: str):
+        """从官方发布页下载，允许跳转到 GitHub 的 HTTPS 资产服务。"""
+        headers = {"Accept-Encoding": "identity"}
+        async with client.stream("GET", url, headers=headers, follow_redirects=False) as response:
+            if response.next_request is None:
+                response.raise_for_status()
+                yield response
+                return
+            redirect = response.next_request.url
+            if (
+                redirect.scheme != "https" or redirect.host not in _GITHUB_ASSET_HOSTS
+                or redirect.userinfo or redirect.port not in {None, 443}
+            ):
+                raise EngineError("安装包跳转地址不属于 GitHub 官方资产服务")
+        async with client.stream("GET", redirect, headers=headers, follow_redirects=False) as response:
+            response.raise_for_status()
+            yield response
+
+    async def _checksum(self, client: httpx.AsyncClient, release: _Release, filename: str) -> str:
+        """优先使用发布摘要，其次从可读取的官方校验文件中查找目标文件。"""
+        if release.digest:
+            return release.digest
+        for url in release.checksum_urls:
+            content = bytearray()
+            try:
+                async with asyncio.timeout(6), self._asset_stream(client, url) as response:
+                    async for chunk in response.aiter_bytes(chunk_size=16 * 1024):
+                        content.extend(chunk)
+                        if len(content) > _CHECKSUM_MAX_BYTES:
+                            break
+                if len(content) > _CHECKSUM_MAX_BYTES:
+                    continue
+            except (httpx.HTTPError, httpx.InvalidURL, TimeoutError, EngineError):
+                continue
+            checksum = content.decode("utf-8-sig", errors="replace")
+            if url.endswith(f"/{filename}.sha256") and re.fullmatch(r"[a-fA-F0-9]{64}", checksum.strip()):
+                return checksum.strip().lower()
+            for line in checksum.splitlines():
+                match = re.fullmatch(r"([a-fA-F0-9]{64})\s+\*?(.+)", line.strip())
+                if match and match[2].removeprefix("./") == filename:
+                    return match[1].lower()
+        return ""
+
     async def _install(self, name: str, release: _Release, settings: AppSettings) -> None:
         """校验安装包后只提取指定程序，并原子替换引擎目录中的可执行文件。"""
+        if release.url is None:
+            raise EngineError("缺少官方安装包地址")
         target = safe_join(self.bin_dir, f"{name}.exe")
         if target != self.bin_dir.resolve() / f"{name}.exe":
-            raise ValueError("引擎路径无效")
+            raise EngineError("引擎路径无效")
+        filename = urlsplit(release.url).path.rsplit("/", 1)[-1]
+        is_zip = filename.lower().endswith(".zip")
         self.bin_dir.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=self.bin_dir, prefix=".update-") as temporary:
-            archive = Path(temporary) / "release"
+            executable = Path(temporary) / target.name
+            archive = Path(temporary) / "release.zip" if is_zip else executable
             digest = hashlib.sha256()
             size = 0
             async with asyncio.timeout(90), build_http_client(settings, timeout=10) as client:
-                async with client.stream("GET", release.url, headers={"Accept-Encoding": "identity"}) as response:
-                    response.raise_for_status()
-                    if response.url.scheme != "https":
-                        raise ValueError("安装包需要使用 HTTPS")
+                expected_digest = await self._checksum(client, release, filename)
+                async with self._asset_stream(client, release.url) as response:
                     with archive.open("wb") as destination:
                         async for chunk in response.aiter_bytes(chunk_size=256 * 1024):
                             size += len(chunk)
                             if size > release.size:
-                                raise ValueError("安装包大小无效")
+                                raise EngineError("安装包大小与发布记录不符")
                             digest.update(chunk)
                             destination.write(chunk)
-            if size != release.size or digest.hexdigest() != release.digest:
-                raise ValueError("安装包校验失败")
-            executable = archive
-            if urlsplit(release.url).path.endswith(".zip"):
-                executable = Path(temporary) / target.name
+            if size != release.size:
+                raise EngineError("安装包大小与发布记录不符")
+            if expected_digest and digest.hexdigest() != expected_digest:
+                raise EngineError("安装包 SHA-256 校验失败")
+            if is_zip:
                 with zipfile.ZipFile(archive) as package:
-                    members = [item for item in package.infolist() if PureWindowsPath(item.filename).name == target.name]
-                    if len(members) != 1 or not 0 < members[0].file_size <= 256 * 1024**2:
-                        raise ValueError("安装包内缺少可执行文件")
-                    safe_join(Path(temporary), members[0].filename)
-                    with package.open(members[0]) as source, executable.open("wb") as destination:
+                    members = [
+                        item for item in package.infolist()
+                        if not item.is_dir() and PureWindowsPath(item.filename).name.casefold() == target.name.casefold()
+                    ]
+                    if len(members) != 1 or not 0 < members[0].file_size <= _ASSET_MAX_BYTES:
+                        raise EngineError(f"安装包内缺少唯一有效的 {target.name}")
+                    member = members[0]
+                    try:
+                        safe_join(Path(temporary), member.filename)
+                    except ValueError as exc:
+                        raise EngineError("安装包内的程序路径无效") from exc
+                    with package.open(member) as source, executable.open("wb") as destination:
                         shutil.copyfileobj(source, destination, length=256 * 1024)
             with executable.open("rb") as source:
                 if source.read(2) != b"MZ":
-                    raise ValueError("安装包内的程序格式无效")
+                    raise EngineError("安装包内的程序缺少 Windows PE 文件头")
+            if not await self._version(name, executable, timeout=15):
+                raise EngineError(f"{name} 未通过版本命令检测")
             executable.replace(target)
+
+    @staticmethod
+    def _engine_name(name: str) -> str:
+        """将支持的别名和大小写转换为引擎名称。"""
+        name = _ALIASES.get(name.casefold(), name)
+        for engine in _ENGINES:
+            if engine.casefold() == name.casefold():
+                return engine
+        raise EngineError("下载引擎不存在")
 
     async def update_engine(self, name: str, settings: AppSettings) -> tuple[bool, EngineStatus, str]:
         """安装可验证的更新，或返回手动安装位置与失败原因。"""
-        name = _ALIASES.get(name.casefold(), name)
-        name = next((item for item in _ENGINES if item.casefold() == name.casefold()), name)
-        if name not in _ENGINES:
-            raise EngineError("下载引擎不存在")
+        name = self._engine_name(name)
         async with self._update_lock:
             status = await self.binary_status(name)
             guide = f"请将官方版本放入核心引擎目录 {self.bin_dir}"
@@ -465,12 +569,118 @@ class EngineManager:
                 status = self._with_release(status, release)
                 if release is None or release.url is None:
                     return False, status, f"此引擎暂无可验证的自动安装包。{guide}"
-                if status.version and not status.update_available:
+                if status.installed and status.version and not status.update_available:
                     return True, status, "引擎已是最新版本"
                 await self._install(name, release, settings)
-            except (httpx.HTTPError, TimeoutError, KeyError, ValueError, TypeError, AttributeError, OSError, zipfile.BadZipFile):
+            except EngineError as exc:
+                return False, status, f"{exc}。{guide}"
+            except (
+                httpx.HTTPError, httpx.InvalidURL, TimeoutError, KeyError, ValueError, TypeError, AttributeError,
+                OSError, zipfile.BadZipFile, zlib.error, RuntimeError,
+            ):
                 return False, status, f"安装或更新失败，请检查网络、目录权限及引擎是否正在运行。{guide}"
-            return True, self._with_release(await self.binary_status(name), release), "下载引擎已更新"
+            message = "下载引擎已更新" if status.installed else "下载引擎已安装"
+            return True, self._with_release(await self.binary_status(name), release), message
+
+    async def install_all_core(
+        self, settings: AppSettings,
+    ) -> tuple[bool, list[str], dict[str, str], list[EngineStatus], str]:
+        """依次安装缺失的本地基础引擎并汇总结果。"""
+        installed = []
+        failed = {}
+        skipped = 0
+        async with self._batch_lock:
+            for name in _CORE_ENGINES:
+                if self.find_binary(name) is not None:
+                    skipped += 1
+                    continue
+                ok, _, message = await self.update_engine(name, settings)
+                if ok:
+                    installed.append(name)
+                else:
+                    failed[name] = message
+            statuses = await self.list_statuses(settings)
+        message = f"基础引擎安装结束，新增 {len(installed)} 个，已就绪 {skipped} 个，失败 {len(failed)} 个"
+        return not failed, installed, failed, statuses, message
+
+    async def configure_engine(
+        self, name: str, settings_patch: dict[str, Any], set_as_default_bt: bool, test_connection: bool, db: Database,
+    ) -> tuple[bool, bool, EngineStatus, AppSettings, str]:
+        """校验并保存引擎设置，按需探测当前配置对应的服务或程序。"""
+        name = self._engine_name(name)
+        if settings_patch.keys() - _ENGINE_SETTINGS_FIELDS:
+            raise ValueError("配置请求包含不支持的引擎设置字段")
+        async with self.settings_write_lock:
+            current = await db.get_settings()
+            try:
+                settings = AppSettings.model_validate({**current.model_dump(), **settings_patch})
+            except ValidationError as exc:
+                field = exc.errors(include_input=False)[0]["loc"][0]
+                raise ValueError(f"{field} 配置值无效") from exc
+            for field in settings_patch.keys() & _ENGINE_URL_FIELDS:
+                value = getattr(settings, field)
+                if not value:
+                    continue
+                try:
+                    url = httpx.URL(value)
+                    if (
+                        url.scheme not in {"http", "https"} or not url.host
+                        or re.search(r"[\x00-\x20\x7f]", value)
+                    ):
+                        raise ValueError
+                except (httpx.InvalidURL, ValueError) as exc:
+                    raise ValueError(f"{field} 需要填写有效的 HTTP 或 HTTPS 地址") from exc
+            if set_as_default_bt and name in _BT_ENGINES:
+                settings.bt_engine = _BT_ENGINES[name]
+            await db.save_settings(settings)
+
+        if not test_connection:
+            status = await self.binary_status(name, probe_version=False)
+            return True, False, status, settings, f"{name} 设置已保存，未运行连通性测试"
+        status, connected, message = await self._test_connection(name, settings)
+        if name == "BBDown" and "bilibili_cookie" in settings_patch:
+            saved = "已保存" if settings.bilibili_cookie else "已清除"
+            message = f"BBDown Cookie {saved}，{message}"
+        elif not connected:
+            message = f"设置已保存，{message}"
+        return True, connected, status, settings, message
+
+    async def _test_connection(self, name: str, settings: AppSettings) -> tuple[EngineStatus, bool, str]:
+        """读取服务连通性，或确认本地程序能执行版本命令。"""
+        from app.engines.aria2_engine import Aria2Engine
+        from app.engines.qbit_engine import QbitEngine
+        from app.engines.slskd_engine import SlskdEngine
+
+        services = {
+            "aria2c": (Aria2Engine, "aria2 RPC 已连接", "aria2 RPC 连接成功"),
+            "qBittorrent": (QbitEngine, "qBittorrent WebUI 已连接", "qBittorrent 连接成功"),
+            "slskd": (SlskdEngine, "slskd API 已连接", "slskd 连接成功"),
+        }
+        if name in services:
+            engine, online, success = services[name]
+            status = await self._service_status(engine(self), settings)
+            if status.status_text == online:
+                return status, True, success
+            if name == "aria2c" and status.version:
+                return status, True, "aria2c 本地内核已就绪"
+            if name == "aria2c" and status.installed:
+                return status, False, "无法连接 aria2 RPC，本地 aria2c 也未通过版本命令检测"
+            return status, False, status.status_text
+
+        status = await self.binary_status(name)
+        if status.version:
+            return status, True, "检测到本地内核" if name == "BBDown" else f"{name} 本地内核已就绪"
+        message = f"{name} 未通过版本命令检测" if status.installed else status.status_text
+        return status, False, message
+
+    async def _service_status(self, engine: "ManagedEngine", settings: AppSettings) -> EngineStatus:
+        """探测已配置的服务，遇到格式无效的旧设置时保留本地安装状态。"""
+        try:
+            return await engine.status_for(settings)
+        except (httpx.InvalidURL, UnicodeError):
+            status = await self.binary_status(engine.name)
+            status.status_text = f"{engine.name} 的服务地址或认证信息格式无效"
+            return status
 
 
 class ManagedEngine(BaseEngine):
