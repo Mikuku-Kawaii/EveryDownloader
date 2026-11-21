@@ -327,3 +327,58 @@
    ```json
    { "type": "toast", "level": "info|success|warn|error", "message": "..." }
    ```
+
+---
+
+## 5. 扩展契约：核心引擎一键安装配置 & Mikan 番剧封面墙
+
+### 5.1 核心引擎一键安装与配置
+- `POST /api/engines/install-all`
+  - 功能：一键安装全部缺失的基础核心引擎（`aria2c`, `yt-dlp`, `BBDown`, `ffmpeg`）。
+  - Response: `{ "ok": true, "installed": ["yt-dlp"], "failed": {}, "engines": [ ...EngineStatus ], "message": "..." }`
+- `POST /api/engines/{engine_name}/configure`
+  - Body: `{ "settings_patch": { ...AppSettings 局部字段 }, "set_as_default_bt": false, "test_connection": true }`
+  - Response: `{ "ok": true, "connected": true, "engine": EngineStatus, "settings": AppSettings, "message": "..." }`
+
+### 5.2 动画番剧封面墙（仿 Mikan）
+- `GET /api/anime/bangumi`
+  - Query: `day` (`all|mon|tue|wed|thu|fri|sat|sun|movie|ova`), `q` (可选关键词)
+  - Response:
+    ```json
+    {
+      "items": [
+        {
+          "bangumi_id": "3456",
+          "title": "胆大党",
+          "cover_url": "https://mikanani.me/images/Bangumi/...",
+          "day_of_week": "fri",
+          "day_label": "星期五",
+          "update_text": "2026/11/20 更新",
+          "updated_today": true,
+          "rss_url": "https://mikanani.me/RSS/Bangumi?bangumiId=3456",
+          "cover_theme": "slate"
+        }
+      ],
+      "total": 12,
+      "is_fallback": false,
+      "message": null
+    }
+    ```
+- `GET /api/anime/bangumi/{bangumi_id}`
+  - Response:
+    ```json
+    {
+      "bangumi_id": "3456",
+      "title": "胆大党",
+      "cover_url": "https://mikanani.me/images/Bangumi/...",
+      "day_of_week": "fri",
+      "day_label": "星期五",
+      "rss_url": "https://mikanani.me/RSS/Bangumi?bangumiId=3456",
+      "subgroups": [
+        { "id": "583", "name": "ANi", "rss_url": "https://mikanani.me/RSS/Bangumi?bangumiId=3456&subgroupid=583", "count": 8 }
+      ],
+      "torrents": [ ...MediaItem ],
+      "is_fallback": false,
+      "message": null
+    }
+    ```
