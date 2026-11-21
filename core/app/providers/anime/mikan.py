@@ -1,17 +1,23 @@
-"""Mikan 动画 RSS 搜索。"""
+"""Mikan 动画 RSS 搜索、番剧封面墙和字幕组发行列表。"""
 
-from typing import Any
-from urllib.parse import urljoin, urlsplit
+import asyncio
+import re
+from typing import Any, NamedTuple
+from urllib.parse import parse_qs, urljoin, urlsplit
 from xml.etree.ElementTree import Element, ParseError
 
 import httpx
+from bs4 import BeautifulSoup, Tag
+from defusedxml import ElementTree
 from defusedxml.common import DefusedXmlException
 
 from app.core.models import (
-    AppSettings, EngineType, MediaCategory, MediaDownloadPayload, MediaItem, ProviderHealth, format_bytes,
+    AppSettings, BangumiCard, BangumiDetailResponse, BangumiListResponse, BangumiSubgroup,
+    EngineType, MediaCategory, MediaDownloadPayload, MediaItem, ProviderHealth, format_bytes,
 )
 from app.providers.anime.nyaa import (
-    _anime_item, _anime_snapshot, _filter_anime, _http_url, _nonnegative_int, _published_at, _rss_items, _text,
+    _anime_item, _anime_snapshot, _filter_anime, _http_url, _nonnegative_int, _published_at,
+    _rss_items, _rss_size, _text,
 )
 from app.providers.base import BaseProvider, build_http_client
 
@@ -29,6 +35,10 @@ class MikanProvider(BaseProvider):
     display_name = "Mikan"
     supported_categories = [MediaCategory.ANIME]
     preferred_engine = EngineType.ARIA2
+
+    def __init__(self) -> None:
+        """保留最近一次首页分区，供无分区信息的搜索卡片和详情页使用。"""
+        self._wall_cards: dict[str, BangumiCard] = {}
 
     async def search(
         self, query: str, filters: dict[str, Any], page: int, settings: AppSettings
@@ -73,3 +83,444 @@ class MikanProvider(BaseProvider):
             published_at=_published_at(published), day=_text(node, "dayOfWeek") or _text(node, "day"),
             subtitle_text=_text(node, "description"), payload=MediaDownloadPayload(torrent_url=torrent_url),
         )
+
+    async def list_bangumi(
+        self, day: str = "all", query: str = "", settings: AppSettings | None = None,
+    ) -> BangumiListResponse:
+        """读取首页或站内搜索的番剧卡片，按放送星期筛选。"""
+        query = query.strip()
+        message = None
+        try:
+            async with build_http_client(settings or AppSettings(), timeout=10.0) as client:
+                if query:
+                    page = await _read_page(client, "/Home/Search", params={"searchstr": query})
+                    cards, message = await _search_cards(client, page, self._wall_cards)
+                else:
+                    page = await _read_page(client, "/")
+                    sections = page.select(".sk-bangumi[data-dayofweek]")
+                    if not sections:
+                        raise _PageError("Mikan 首页缺少放送分区")
+                    cards = []
+                    for section in sections:
+                        weekday = _day_code(section)
+                        for li in section.select("li"):
+                            if weekday and (card := _card(li, weekday)):
+                                cards.append(card)
+                    self._wall_cards = {card.bangumi_id: card for card in cards}
+        except (httpx.HTTPError, ValueError) as exc:
+            message = f"{_reason(exc)}，已显示离线番剧快照。请检查网络或代理设置。"
+            cards = [
+                show.card(bangumi_id) for bangumi_id, show in _SHOWS.items()
+                if query.casefold() in show.title.casefold()
+            ]
+        if day == "weekend":
+            cards = [card for card in cards if card.day_of_week in ("sat", "sun")]
+        elif day != "all":
+            cards = [card for card in cards if card.day_of_week == day]
+        items = list({card.bangumi_id: card for card in cards}.values())
+        return BangumiListResponse(items=items, total=len(items), is_fallback=bool(message), message=message)
+
+    async def get_bangumi_detail(
+        self, bangumi_id: str, settings: AppSettings | None = None,
+    ) -> BangumiDetailResponse:
+        """优先读取分组种子表，详情不可用时依次读取 RSS 与本地快照。"""
+        if not re.fullmatch(r"[0-9]+", bangumi_id):
+            raise ValueError("Mikan 番剧编号必须为数字")
+        detail = BangumiDetailResponse(
+            bangumi_id=bangumi_id, title=f"番剧 {bangumi_id}", rss_url=_feed(bangumi_id),
+        )
+        show = _SHOWS.get(bangumi_id)
+        card = self._wall_cards.get(bangumi_id) or (show.card(bangumi_id) if show else None)
+        if card:
+            detail.title, detail.cover_url = card.title, card.cover_url
+            detail.day_of_week, detail.day_label = card.day_of_week, card.day_label
+        try:
+            async with build_http_client(settings or AppSettings(), timeout=10.0) as client:
+                try:
+                    page = await _read_page(client, f"/Home/Bangumi/{bangumi_id}")
+                    return _parse_detail(page, detail)
+                except (httpx.HTTPError, ValueError) as exc:
+                    detail.is_fallback = True
+                    detail.message = _reason(exc)
+                response = await client.get(detail.rss_url)
+                response.raise_for_status()
+                channel = ElementTree.fromstring(response.content).find("{*}channel")
+                if channel is None:
+                    raise _PageError("Mikan 返回的内容缺少 RSS 频道")
+                title = _text(channel, "title").removeprefix("Mikan Project - ").strip()
+                detail.title = title or detail.title
+                nodes = channel.findall("{*}item")
+                detail.torrents = [item for node in nodes if (item := self._parse_item(node))]
+                if nodes and not detail.torrents:
+                    raise _PageError("RSS 条目缺少种子附件")
+                detail.message += "，已读取番剧 RSS。RSS 未提供每条种子的字幕组编号。"
+                return detail
+        except (httpx.HTTPError, ParseError, DefusedXmlException, ValueError) as exc:
+            detail.is_fallback = True
+            reason = detail.message or _reason(exc)
+            if show:
+                show.add_releases(detail)
+                detail.message = f"{reason}，且 RSS 不可用。已显示该番剧的离线种子快照。"
+            else:
+                detail.message = f"{reason}，且 RSS 不可用。本地尚无该番剧快照，请检查网络或代理设置。"
+            return detail
+
+
+_DAY_CODES = {
+    "0": "sun", "1": "mon", "2": "tue", "3": "wed", "4": "thu",
+    "5": "fri", "6": "sat", "7": "movie", "8": "ova",
+}
+_LABELS = {
+    "mon": "星期一", "tue": "星期二", "wed": "星期三", "thu": "星期四", "fri": "星期五",
+    "sat": "星期六", "sun": "星期日", "movie": "剧场版", "ova": "OVA",
+}
+
+
+class _PageError(ValueError):
+    """可以直接向用户说明的页面读取错误。"""
+
+
+def _reason(exc: Exception) -> str:
+    """将网络与页面错误转换为中文提示。"""
+    if isinstance(exc, _PageError):
+        return str(exc)
+    if isinstance(exc, httpx.HTTPStatusError):
+        return f"Mikan 返回 HTTP {exc.response.status_code}"
+    return "无法读取 Mikan"
+
+
+async def _read_page(client: httpx.AsyncClient, path: str, **kwargs: Any) -> BeautifulSoup:
+    """读取公开页面，遇到访问限制时交给调用方降级。"""
+    response = await client.get(_SITE + path, **kwargs)
+    if response.headers.get("cf-mitigated") == "challenge":
+        raise _PageError("Mikan 要求人机验证")
+    if response.status_code in (403, 429):
+        raise _PageError(f"Mikan 限制访问（HTTP {response.status_code}）")
+    response.raise_for_status()
+    page = BeautifulSoup(response.text, "lxml")
+    if page.select_one("#challenge-form, .cf-turnstile, #captcha") or (
+        page.title and re.search(r"Just a moment|人机验证|验证码", page.title.get_text(), re.I)
+    ):
+        raise _PageError("Mikan 要求人机验证")
+    return page
+
+
+def _feed(bangumi_id: str, subgroup_id: str = "") -> str:
+    """拼出番剧或指定字幕组的精确订阅地址。"""
+    base = f"{_SITE}/RSS/Bangumi?bangumiId={bangumi_id}"
+    return f"{base}&subgroupid={subgroup_id}" if subgroup_id else base
+
+
+def _asset(path: str) -> str | None:
+    """将站内资源路径或 CDN 地址补全为 HTTP 地址。"""
+    return _http_url(urljoin(_SITE + "/", path.strip())) if path.strip() else None
+
+
+def _day_code(node: Tag) -> str:
+    """读取卡片自身或所在分区的 Mikan 星期编码。"""
+    owner = node if node.has_attr("data-dayofweek") else node.find_parent(attrs={"data-dayofweek": True})
+    if owner is None:
+        owner = node.select_one("[data-dayofweek]")
+    return _DAY_CODES.get(str(owner["data-dayofweek"]), "") if owner else ""
+
+
+def _schedule(page: BeautifulSoup) -> str:
+    """从详情页的放送日期识别星期、剧场版或 OVA。"""
+    for info in page.select(".bangumi-info"):
+        value = info.get_text(strip=True)
+        if "放送日期" in value:
+            return next((day for day, label in _LABELS.items() if label in value), "")
+    node = page.select_one("[data-dayofweek]")
+    return _day_code(node) if node else ""
+
+
+def _card_id(li: Tag) -> str:
+    """读取卡片的数字编号，兼容搜索页包裹整个封面的详情链接。"""
+    node = li.select_one("[data-bangumiid]")
+    if node and re.fullmatch(r"[0-9]+", str(node["data-bangumiid"])):
+        return str(node["data-bangumiid"])
+    link = li.select_one('a[href*="/Home/Bangumi/"]')
+    match = re.search(r"/Home/Bangumi/([0-9]+)(?:[/?#]|$)", str(link["href"])) if link else None
+    return match[1] if match else ""
+
+
+def _card(li: Tag, day: str) -> BangumiCard | None:
+    """提取番剧卡片的标题、封面、更新标签和订阅地址。"""
+    identifier = _card_id(li)
+    title = li.select_one(".an-text")
+    if not identifier or not title:
+        return None
+    name = str(title.get("title") or title.get_text(" ", strip=True)).strip()
+    if not name:
+        return None
+    cover = li.select_one("[data-src]") or li.select_one("img[src]")
+    date = li.select_one(".date-text")
+    return BangumiCard(
+        bangumi_id=identifier, title=name, day_of_week=day, day_label=_LABELS[day],
+        cover_url=_asset(str(cover.get("data-src") or cover.get("src") or "")) if cover else None,
+        update_text=date.get_text(" ", strip=True) if date else "",
+        updated_today=li.select_one(".num-node") is not None, rss_url=_feed(identifier),
+    )
+
+
+async def _search_cards(
+    client: httpx.AsyncClient, page: BeautifulSoup, wall_cards: dict[str, BangumiCard],
+) -> tuple[list[BangumiCard], str | None]:
+    """搜索卡片缺少放送信息时，限并发读取各番剧详情补齐星期。"""
+    if not page.select_one(".an-ul, .no-subscribe-bangumi, .m-search-akarin, table.table-striped"):
+        raise _PageError("无法识别 Mikan 搜索结果页")
+    limit = asyncio.Semaphore(4)
+
+    async def resolve(li: Tag) -> tuple[BangumiCard | None, str | None]:
+        """读取一张卡片的实际放送分区，保留其他成功的搜索结果。"""
+        identifier = _card_id(li)
+        if not identifier or not li.select_one(".an-text"):
+            return None, None
+        weekday = _day_code(li)
+        if not weekday and identifier in wall_cards:
+            weekday = wall_cards[identifier].day_of_week
+        if not weekday and identifier in _SHOWS:
+            weekday = _SHOWS[identifier].day
+        if not weekday:
+            try:
+                async with limit:
+                    detail = await _read_page(client, f"/Home/Bangumi/{identifier}")
+                weekday = _schedule(detail)
+            except (httpx.HTTPError, ValueError) as exc:
+                return None, f"{_reason(exc)}，已略过无法确认放送星期的番剧。"
+        if not weekday:
+            return None, "部分番剧未标注放送星期，已略过。"
+        return _card(li, weekday), None
+
+    rows = await asyncio.gather(*(resolve(li) for li in page.select(".an-ul > li")))
+    return [card for card, _ in rows if card], next((msg for _, msg in rows if msg), None)
+
+
+def _group_id(node: Tag) -> str:
+    """从分区属性、导航锚点或订阅链接读取字幕组编号。"""
+    for key in ("data-subtitlegroupid", "data-subgroupid", "data-anchor", "id", "href"):
+        value = str(node.get(key, ""))
+        match = re.fullmatch(r"#?(?:subgroup-)?([0-9]+)", value)
+        if match:
+            return match[1]
+    if node.name == "a" and "/RSS/Bangumi?" in str(node.get("href", "")):
+        query = parse_qs(urlsplit(node["href"]).query)
+        for key, values in query.items():
+            if key.lower() == "subgroupid" and re.fullmatch(r"[0-9]+", values[0]):
+                return values[0]
+    return ""
+
+
+def _read_groups(page: BeautifulSoup, bangumi_id: str) -> dict[str, BangumiSubgroup]:
+    """从左栏和分组标题读取字幕组；发布组主页编号与订阅编号可能不同。"""
+    groups = {}
+    for node in page.select(".leftbar-item, a.subgroup-name, .subgroup-text"):
+        name = node.select_one('.subgroup-name, a[href*="/Home/PublishGroup/"]') or node.find("a") or node
+        rss = node.select_one('a[href*="/RSS/Bangumi?"]')
+        identifier = _group_id(rss) if rss else ""
+        identifier = identifier or _group_id(node) or _group_id(name)
+        label = name.get_text(" ", strip=True)
+        if identifier and label and identifier not in groups:
+            groups[identifier] = BangumiSubgroup(id=identifier, name=label, rss_url=_feed(bangumi_id, identifier))
+    return groups
+
+
+def _set_group(item: MediaItem, group: BangumiSubgroup) -> None:
+    """用表格所属的字幕组覆盖从发行标题推测的组名。"""
+    old_name = item.metadata.subgroup
+    if old_name and item.quality_tags[:1] == [old_name]:
+        item.quality_tags.pop(0)
+    languages = item.subtitle.removeprefix(old_name or "").removeprefix(" · ")
+    item.subtitle = " · ".join(filter(None, (group.name, languages)))
+    item.quality_tags.insert(0, group.name)
+    item.metadata.subgroup = group.name
+    item.metadata.subgroup_id = group.id
+    group.count += 1
+
+
+def _release(row: Tag, day: str) -> MediaItem | None:
+    """按标题所在列定位大小和时间，兼容带复选框和无复选框的种子表。"""
+    title_link = row.select_one('.magnet-link-wrap, a[href*="/Home/Episode/"], .torrent-title')
+    if not title_link:
+        return None
+    title = title_link.get_text(" ", strip=True)
+    link = row.select_one('a[href*=".torrent"], a.torrent[href]')
+    torrent = _asset(str(link["href"])) if link else None
+    clipboard = row.select_one('[data-clipboard-text^="magnet:"]')
+    magnet = str(clipboard["data-clipboard-text"]) if clipboard else None
+    if not title or not (torrent or magnet):
+        return None
+    cell = title_link.find_parent("td")
+    columns = cell.find_next_siblings("td") if cell else []
+    size = columns[0].get_text(strip=True) if columns else ""
+    date = columns[1].get_text(strip=True).replace("/", "-") if len(columns) >= 2 else ""
+    if torrent:
+        identifier = urlsplit(torrent).path.rsplit("/", 1)[-1].removesuffix(".torrent")
+    else:
+        identifier = parse_qs(urlsplit(magnet).query).get("xt", [""])[0].removeprefix("urn:btih:")
+    if not identifier:
+        return None
+    return _anime_item(
+        "mikan", identifier, title, size_text=size, size_bytes=_rss_size(size), day=day,
+        published_at=_published_at(date), payload=MediaDownloadPayload(magnet=magnet, torrent_url=torrent),
+    )
+
+
+def _poster(page: BeautifulSoup) -> str | None:
+    """提取详情海报的背景图或图片地址。"""
+    poster = page.select_one(".bangumi-poster")
+    if poster:
+        match = re.search(r"""url\(\s*['"]?([^'")]+)['"]?\s*\)""", str(poster.get("style", "")), re.I)
+        if match:
+            return _asset(match[1])
+        img = poster if poster.name == "img" else poster.find("img")
+        if img:
+            return _asset(str(img.get("data-src") or img.get("src") or ""))
+    return None
+
+
+def _parse_detail(page: BeautifulSoup, base: BangumiDetailResponse) -> BangumiDetailResponse:
+    """按文档内的分区锚点关联表格，保留左栏顺序和没有种子的组。"""
+    title = page.select_one("p.bangumi-title")
+    if title:
+        for rss in title.select("a.mikan-rss, a[href*='/RSS/']"):
+            rss.decompose()
+    if not title or not title.get_text(strip=True):
+        raise _PageError("Mikan 详情页缺少番剧标题")
+    detail = base.model_copy(deep=True)
+    detail.title = title.get_text(" ", strip=True)
+    detail.cover_url = _poster(page) or detail.cover_url
+    if detail.day_of_week == "all" and (day := _schedule(page)):
+        detail.day_of_week, detail.day_label = day, _LABELS[day]
+    groups = _read_groups(page, detail.bangumi_id)
+    current = ""
+    tables_seen = False
+    rows_seen = False
+    for node in page.select(".subgroup-text, [id], table.table-striped"):
+        if node.name != "table":
+            identifier = _group_id(node)
+            if not identifier and "subgroup-text" in node.get("class", []):
+                rss = node.select_one('a[href*="/RSS/Bangumi?"]')
+                identifier = _group_id(rss) if rss else ""
+            if identifier in groups:
+                current = identifier
+            continue
+        if "table-striped" not in node.get("class", []):
+            continue
+        tables_seen = True
+        # 有的页面将编号放在表格或其外层容器，有的使用前置的字幕组标题。
+        identifier = _group_id(node)
+        if not identifier:
+            owner = node.find_parent(attrs={"data-subtitlegroupid": True}) or node.find_parent(
+                attrs={"data-subgroupid": True}
+            )
+            identifier = _group_id(owner) if owner else current
+        group = groups.get(identifier)
+        if group is None and len(groups) == 1:
+            group = next(iter(groups.values()))
+        for row in node.select("tbody tr"):
+            rows_seen = True
+            if item := _release(row, detail.day_of_week):
+                if group is None:
+                    raise _PageError("无法确认 Mikan 种子列表所属的字幕组")
+                _set_group(item, group)
+                detail.torrents.append(item)
+    if (groups and not tables_seen) or (rows_seen and not detail.torrents):
+        raise _PageError("Mikan 详情页未能读取种子链接")
+    detail.subgroups = list(groups.values())
+    return detail
+
+
+class _ReleaseSample(NamedTuple):
+    group_id: str
+    group_name: str
+    title: str
+    size: str
+    published: str
+    info_hash: str
+
+
+class _ShowSample(NamedTuple):
+    title: str
+    day: str
+    poster: str
+    updated: str
+    releases: tuple[_ReleaseSample, ...]
+
+    def card(self, bangumi_id: str) -> BangumiCard:
+        """把快照转换为封面卡片，历史更新不显示今日角标。"""
+        return BangumiCard(
+            bangumi_id=bangumi_id, title=self.title, day_of_week=self.day, day_label=_LABELS[self.day],
+            cover_url=f"{_SITE}/images/Bangumi/{self.poster}.jpg", update_text=f"{self.updated} 更新",
+            rss_url=_feed(bangumi_id),
+        )
+
+    def add_releases(self, detail: BangumiDetailResponse) -> None:
+        """还原已记录的发行条目及其实际下载、订阅地址。"""
+        groups = {}
+        for sample in self.releases:
+            group = groups.get(sample.group_id)
+            if group is None:
+                group = BangumiSubgroup(
+                    id=sample.group_id, name=sample.group_name, rss_url=_feed(detail.bangumi_id, sample.group_id),
+                )
+                groups[group.id] = group
+            date = sample.published[:10].replace("-", "")
+            item = _anime_item(
+                "mikan", sample.info_hash, sample.title, size_bytes=_rss_size(sample.size), size_text=sample.size,
+                published_at=_published_at(sample.published), day=self.day, payload=MediaDownloadPayload(
+                    magnet=f"magnet:?xt=urn:btih:{sample.info_hash}",
+                    torrent_url=f"{_SITE}/Download/{date}/{sample.info_hash}.torrent",
+                ),
+            )
+            _set_group(item, group)
+            item.metadata.is_fallback = True
+            detail.torrents.append(item)
+        detail.subgroups = list(groups.values())
+
+
+# 取自 Mikan 2026-11-21 的放送分区，每部保留可核对的真实发行样本。
+_SHOWS = {
+    "4063": _ShowSample("魔法少女育成计划 restart", "mon", "202610/eb8f3663", "2026/11/20", (
+        _ReleaseSample("1236", "绿茶字幕组", "[绿茶字幕组] 魔法少女育成计划 restart [06][WebRip][1080p][简繁日内封]",
+                       "304.3 MB", "2026-11-18 22:51", "6388f179bb6f0f08ec541ecde47a9b010e7e95a9"),
+    )),
+    "4031": _ShowSample("天是红河岸", "tue", "202607/936c616f", "2026/11/18", (
+        _ReleaseSample("583", "ANi", "[ANi] 赤河恋影 - 20 [1080P][Baha][WEB-DL][AAC AVC][CHT][MP4]",
+                       "423.1 MB", "2026-11-18 02:15", "59340ba432ba1309f6c8fd612f5f232fc2994825"),
+    )),
+    "4056": _ShowSample("转生就是剑 第二季", "wed", "202610/6c0b660f", "2026/11/18", (
+        _ReleaseSample("583", "ANi", "[ANi] 转生就是剑 第二季 - 08 [1080P][Baha][WEB-DL][AAC AVC][CHT][MP4]",
+                       "398.8 MB", "2026-11-18 23:31", "8b09be1a04e5dbd0646e78989b466b412984da60"),
+    )),
+    "3887": _ShowSample("飙马野郎 JOJO的奇妙冒险 第一赛段", "thu", "202603/712cede8", "2026/11/20", (
+        _ReleaseSample("370", "LoliHouse", "[悠哈璃羽字幕社&LoliHouse] JOJO的奇妙冒险 飙马野郎 - 09 [WebRip 1080p HEVC-10bit AAC][简繁日内封字幕]",
+                       "576.91 MB", "2026-11-20 23:33", "83db664a97bf50e5fa5c78f6fda8847be4bc080a"),
+    )),
+    "681": _ShowSample("哆啦A梦", "fri", "200504/1df90634", "2026/10/31", (
+        _ReleaseSample("124", "夜莺工作室", "[夜莺家族&YYQ字幕组]New Doraemon 哆啦A梦新番[937][2026.10.10][AVC][1080P][GB_JP]",
+                       "543.3MB", "2026-10-31 13:46", "cf326424aa2e4cc87df04ea517aa895d309cf1f3"),
+    )),
+    "3015": _ShowSample("宝可梦 地平线", "fri", "202304/1d84a9bf", "2026/11/20", (
+        _ReleaseSample("615", "Kirara Fantasia", "[黒ネズミたち] 宝可梦 地平线 / Pokemon (2023) - 158 (ABEMA 1920x1080 AVC AAC MKV)",
+                       "736.1 MB", "2026-11-20 18:31", "325101be8f6e2ce99d7f2045c18096c246734d90"),
+    )),
+    "3964": _ShowSample("轻松熊", "sat", "202604/257a9ec8", "2026/11/21", (
+        _ReleaseSample("615", "Kirara Fantasia", "[黒ネズミたち] 拉拉熊 / Rilakkuma - 33 (ABEMA 1920x1080 AVC AAC MKV)",
+                       "44.8 MB", "2026-11-21 11:11", "e88a1792424209e2e1e76a42e0a5d2f497495276"),
+        _ReleaseSample("1256", "Nix-Raws", "[Nix-Raws] 拉拉熊 S01E33 [CR WEB-DL 1080p AVC AAC][简繁内封]",
+                       "58.9 MB", "2026-11-21 10:03", "d1461eaa3320b97bed38066aabe7f682ca4a75d1"),
+    )),
+    "227": _ShowSample("名侦探柯南", "sun", "201310/91d95f43", "2026/11/17", (
+        _ReleaseSample("161", "银色子弹字幕组", "[银色子弹字幕组][名侦探柯南][第1220集 女生聚会神秘事件5（前篇）][WEBRIP][简繁日多语MKV][PGS][1080P]",
+                       "423.9MB", "2026-11-15 02:12", "d6fde5875e393c5a430d46a2cd526d7b46d1276e"),
+    )),
+    "4122": _ShowSample("机动战士高达 闪光的哈萨维 喀耳刻的魔女", "movie", "202610/7bd49331", "2026/09/22", (
+        _ReleaseSample("370", "LoliHouse", "[LoliHouse] 机动战士高达 闪光的哈萨维 喀耳刻的魔女 [WebRip 1080p HEVC-10bit AAC][简繁日内封字幕]",
+                       "2.4GB", "2026-09-22 17:35", "780b379c63514447b73d27f3ec05d1f7ebd56f0f"),
+    )),
+    "4121": _ShowSample("怪兽8号 鸣海的平日", "ova", "202610/4cbdea0e", "2026/09/27", (
+        _ReleaseSample("370", "LoliHouse", "[LoliHouse] 怪兽8号 鸣海的平日 [01-04 合集][WebRip 1080p HEVC-10bit AAC][简繁内封字幕][Fin]",
+                       "268.1MB", "2026-09-27 13:51", "409486487caa006f7afae7a3a432f7fb99b1f7a4"),
+    )),
+}
