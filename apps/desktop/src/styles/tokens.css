@@ -30,9 +30,9 @@
   --ed-text-muted: #767887;
   --ed-text-disabled: #a1a2b0;
 
-  /* 结构与组件边界 */
+  /* 结构与组件边界（shell 使用精准实色，彻底杜绝物理便签页外翻角半透明叠加变深） */
   --ed-border-subtle: rgb(24 24 34 / 0.08);
-  --ed-border-shell: rgb(24 24 34 / 0.13);
+  --ed-border-shell: #cfd1db;
   --ed-border-card: rgb(24 24 34 / 0.095);
   --ed-border-button: #d0d2dd;
   --ed-border-strong: rgb(24 24 34 / 0.19);
@@ -128,7 +128,7 @@
   --ed-text-disabled: #525461;
 
   --ed-border-subtle: rgb(255 255 255 / 0.085);
-  --ed-border-shell: rgb(255 255 255 / 0.13);
+  --ed-border-shell: #292b34;
   --ed-border-card: rgb(255 255 255 / 0.095);
   --ed-border-button: rgb(255 255 255 / 0.15);
   --ed-border-strong: rgb(255 255 255 / 0.22);
@@ -567,14 +567,14 @@ button.badge:hover {
 }
 .brand-title { font-weight: 700; font-size: 13.5px; letter-spacing: -0.02em; }
 
-/* 方案 A 物理便签页组（禁止设置 overflow 裁断外翻圆角和 -1px 接缝！） */
+/* 方案 A 精修：零重叠单笔连续描边物理便签页（禁用 overflow 裁剪外翻底角） */
 .folder-tabs {
   display: flex;
   align-items: flex-end;
   gap: 2px;
   height: 44px;
   padding-top: 8px;
-  padding-left: 10px;
+  padding-left: 8px;
   padding-right: 10px;
   flex-shrink: 0;
 }
@@ -584,10 +584,10 @@ button.badge:hover {
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  height: 35px;
-  padding: 0 17px;
-  border: 1px solid transparent;
-  border-bottom: 0;
+  height: 36px;
+  margin-bottom: -1px;
+  padding: 0 18px 1px;
+  border: 0;
   border-radius: 10px 10px 0 0;
   background: transparent;
   color: var(--ed-text-secondary);
@@ -595,20 +595,39 @@ button.badge:hover {
   font-weight: 500;
   white-space: nowrap;
   flex-shrink: 0;
-  transition: background-color 140ms ease, color 140ms ease;
+  transition: color 140ms ease;
 }
 .folder-tab svg:not(.tab-curve-l):not(.tab-curve-r) {
   width: 15px;
   height: 15px;
   flex-shrink: 0;
+  position: relative;
+  z-index: 2;
+}
+.folder-tab > span {
+  position: relative;
+  z-index: 2;
+}
+/* 未激活态悬浮圆角胶囊（不破坏底边分割线） */
+.folder-tab:not([aria-selected='true'])::after {
+  content: '';
+  position: absolute;
+  inset: 3px 3px 5px;
+  border-radius: 7px;
+  background: transparent;
+  pointer-events: none;
+  z-index: 1;
+  transition: background-color 140ms ease;
 }
 .folder-tab:hover:not([aria-selected='true']) {
-  background: color-mix(in srgb, var(--ed-bg-canvas) 55%, transparent);
   color: var(--ed-text-primary);
+}
+.folder-tab:hover:not([aria-selected='true'])::after {
+  background: color-mix(in srgb, var(--ed-bg-canvas) 62%, transparent);
 }
 .folder-tab:focus-visible {
   outline: 2px solid var(--ed-border-focus);
-  outline-offset: -3px;
+  outline-offset: -4px;
 }
 
 /* 未激活标签间的精致短竖线 */
@@ -617,52 +636,66 @@ button.badge:hover {
   position: absolute;
   left: -1.5px;
   top: 9px;
-  bottom: 9px;
+  bottom: 10px;
   width: 1px;
   background: var(--ed-border-strong);
-  opacity: 0.45;
+  opacity: 0.42;
   pointer-events: none;
   transition: opacity 120ms ease;
 }
-.folder-tab[aria-selected='true']::before,
 .folder-tab[aria-selected='true'] + .folder-tab::before,
 .folder-tab:hover::before,
 .folder-tab:hover + .folder-tab::before {
   opacity: 0;
 }
 
-/* 激活态便签页：与下方 L1 画布物理无缝融通 */
+/* 激活态便签页：上半部连续描边精准停在 bottom: 10px，彻底杜绝与外翻底角重叠锯齿 */
 .folder-tab[aria-selected='true'] {
-  height: 36px;
-  margin-bottom: -1px;
-  padding-bottom: 1px;
   background: var(--ed-bg-canvas);
   color: var(--ed-text-primary);
   font-weight: 600;
-  border-color: var(--ed-border-shell);
   z-index: 4;
 }
-/* 激活态底边 2px 遮罩条：彻底吞没画布 border-top 亚像素缝隙 */
+.folder-tab[aria-selected='true']::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 10px;
+  width: auto;
+  background: transparent;
+  border: 1px solid var(--ed-border-shell);
+  border-bottom: 0;
+  border-radius: 10px 10px 0 0;
+  opacity: 1;
+  pointer-events: none;
+  z-index: 1;
+}
+/* 激活态底边 2px 遮罩条：无缝覆盖下方画布 border-top */
 .folder-tab[aria-selected='true']::after {
   content: '';
   position: absolute;
-  left: 0;
-  right: 0;
+  left: 1px;
+  right: 1px;
   bottom: -1px;
   height: 2px;
   background: var(--ed-bg-canvas);
   pointer-events: none;
+  z-index: 2;
 }
 
-/* 精确带 1px 外弧描边的左右外翻圆角 */
-.tab-curve-l, .tab-curve-r {
+/* 与上半部描边 (x=0.5 / x=W-0.5) 及底线 (y=44.5) 严格相切的外翻圆角 */
+.tab-curve-l,
+.tab-curve-r {
   position: absolute;
   bottom: 0;
-  width: 10px;
+  width: 11px;
   height: 10px;
   pointer-events: none;
   opacity: 0;
   overflow: visible;
+  z-index: 3;
 }
 .folder-tab[aria-selected='true'] .tab-curve-l,
 .folder-tab[aria-selected='true'] .tab-curve-r {
@@ -1193,6 +1226,19 @@ button.badge:hover {
   transition: background-color 120ms ease;
 }
 .dock-bar:hover { background-color: var(--ed-bg-hover); }
+.dock-expand-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 4px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ed-text-secondary);
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: color 120ms ease;
+}
+.dock-bar:hover .dock-expand-hint { color: var(--ed-text-primary); }
 .dock-headline { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
 .dock-headline-top { display: flex; justify-content: space-between; align-items: center; gap: 10px; font-size: 12.5px; }
 .dock-headline-top strong { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -1222,18 +1268,78 @@ button.badge:hover {
 
 /* 原生 Popover 与原生 Modal Dialog */
 .dropdown-popover {
-  inline-size: min(310px, calc(100vw - 24px));
-  padding: 14px;
+  inline-size: min(368px, calc(100vw - 24px));
+  padding: 15px 16px;
   border: 1px solid var(--ed-border-overlay);
-  border-radius: 13px;
+  border-radius: 14px;
   background: color-mix(in srgb, var(--ed-bg-elevated) 97%, transparent);
-  backdrop-filter: blur(16px);
+  backdrop-filter: blur(18px);
   color: var(--ed-text-primary);
   box-shadow: var(--ed-shadow-overlay);
 }
 .dropdown-popover:is(:popover-open, .\:popover-open) {
   display: grid;
-  gap: 12px;
+  gap: 14px;
+}
+.filter-popover-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--ed-border-subtle);
+}
+.filter-section {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.filter-section-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ed-text-muted);
+  letter-spacing: 0.01em;
+}
+.filter-chip-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.filter-chip {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 28px;
+  padding: 4px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--ed-border-card);
+  background-color: var(--ed-bg-input-well);
+  color: var(--ed-text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.25;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, box-shadow 120ms ease;
+}
+.filter-chip:hover {
+  background-color: var(--ed-bg-surface);
+  border-color: var(--ed-border-strong);
+  color: var(--ed-text-primary);
+}
+.filter-chip[aria-pressed='true'] {
+  background-color: var(--ed-selection-soft);
+  border-color: var(--ed-border-selected);
+  color: var(--ed-text-primary);
+  font-weight: 600;
+  box-shadow: 0 0 0 1px var(--ed-selection-ring);
+}
+.filter-popover-foot {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--ed-border-subtle);
 }
 @supports (position-area: block-end) {
   .dropdown-popover[data-anchored='css'] {
