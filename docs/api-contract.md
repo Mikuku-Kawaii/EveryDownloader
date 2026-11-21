@@ -420,3 +420,22 @@
   - Body: `{ "executable_path": "C:\\Tools\\aria2c.exe", "launch_after_import": true }`
   - 功能：将用户通过原生文件选择框挑选的本机可执行文件（校验 PE `MZ` 头与对应引擎标识）导入至核心引擎目录（对于 `qBittorrent` 则校验后直接启动并探测 WebUI 连通性），返回最新引擎状态与中文提示。
   - Response: `{ "ok": true, "engine": EngineStatus, "message": "已导入并验证 aria2c" }`
+
+### 5.4 本地持久化缓存管理与刷新参数
+- `GET /api/cache/stats`
+  - 功能：返回本地磁盘图片缓存与接口 TTL 缓存占用统计。
+  - Response:
+    ```json
+    {
+      "image_count": 42,
+      "image_bytes": 12582912,
+      "api_entries": 6,
+      "total_bytes": 12582912,
+      "total_text": "12.0 MB",
+      "cache_dir": "C:\\Users\\...\\EveryDownloader\\cache"
+    }
+    ```
+- `POST /api/cache/clear`
+  - 功能：清理全部本地磁盘图片缓存与内存接口缓存。
+  - Response: `{ "ok": true, "cleared_files": 42, "freed_bytes": 12582912, "message": "已清理 42 项缓存，释放 12.0 MB 空间" }`
+- 查询刷新参数：`GET /api/search`、`GET /api/anime/bangumi`、`GET /api/anime/bangumi/{bangumi_id}`、`GET /api/movies/meta` 均支持可选参数 `refresh: bool = false`（为 `true` 时绕过服务端短期 TTL 缓存实时拉取并覆写缓存）。
