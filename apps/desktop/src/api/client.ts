@@ -1,11 +1,13 @@
 import type {
   AppSettings,
   AsmrWorkDetail,
+  AutoConfigureResponse,
   BangumiDetailResponse,
   BangumiListResponse,
   CreateTaskRequest,
   DownloadTask,
   EngineConfigureResponse,
+  EngineImportResponse,
   EngineInstallAllResponse,
   EngineListResponse,
   EngineStatus,
@@ -17,6 +19,9 @@ import type {
   SniffResponse,
   StreamParseResult,
   SubtitleSearchResponse,
+  SystemOpenResponse,
+  SystemOpenTargetType,
+  SystemPickResponse,
   TasksResponse,
   WsMessage,
 } from '@/types/api';
@@ -263,6 +268,48 @@ export const api = {
     request<EngineConfigureResponse>(`/api/engines/${encodeURIComponent(name)}/configure`, {
       method: 'POST',
       body: JSON.stringify(body),
+    }),
+
+  autoConfigure: (body?: {
+    detect_proxy?: boolean;
+    start_local_services?: boolean;
+    install_missing_engines?: boolean;
+  }) =>
+    request<AutoConfigureResponse>('/api/settings/auto-configure', {
+      method: 'POST',
+      body: JSON.stringify({
+        detect_proxy: body?.detect_proxy ?? true,
+        start_local_services: body?.start_local_services ?? true,
+        install_missing_engines: body?.install_missing_engines ?? false,
+      }),
+    }),
+
+  systemOpen: (target_type: SystemOpenTargetType, target = '') =>
+    request<SystemOpenResponse>('/api/system/open', {
+      method: 'POST',
+      body: JSON.stringify({ target_type, target }),
+    }),
+
+  systemPick: (body: {
+    mode: 'directory' | 'executable' | 'file';
+    title?: string;
+    initial_dir?: string | null;
+  }) =>
+    request<SystemPickResponse>('/api/system/pick', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  importEngineBinary: (
+    name: string,
+    body: { executable_path: string; launch_after_import?: boolean },
+  ) =>
+    request<EngineImportResponse>(`/api/engines/${encodeURIComponent(name)}/import`, {
+      method: 'POST',
+      body: JSON.stringify({
+        executable_path: body.executable_path,
+        launch_after_import: body.launch_after_import ?? true,
+      }),
     }),
 };
 

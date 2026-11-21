@@ -1,7 +1,29 @@
 import { useEffect, useRef, useState } from 'react';
-import { Check, ChevronDown, ChevronUp, Download, RefreshCw, SlidersHorizontal, X } from 'lucide-react';
+import {
+  Check,
+  ChevronDown,
+  ChevronUp,
+  Download,
+  ExternalLink,
+  FileCode2,
+  FolderOpen,
+  FolderSearch,
+  Play,
+  RefreshCw,
+  SlidersHorizontal,
+  Terminal,
+  Upload,
+  Wand2,
+  X,
+} from 'lucide-react';
 import { useAppStore } from '@/store/useAppStore';
-import type { AccentName, AppSettings, EngineStatus, ThemePreference } from '@/types/api';
+import type {
+  AccentName,
+  AppSettings,
+  AutoConfigAction,
+  EngineStatus,
+  ThemePreference,
+} from '@/types/api';
 import { attachDialogLightDismissFallback } from '@/utils/dialogFallback';
 import { getSystemTheme } from '@/utils/theme';
 
@@ -16,6 +38,13 @@ const ACCENT_SWATCHES: Array<{ key: AccentName; title: string; color: string }> 
 ];
 
 const CORE_ENGINE_NAMES = ['aria2c', 'yt-dlp', 'BBDown', 'ffmpeg'];
+
+const STATUS_BADGE_MAP: Record<AutoConfigAction['status'], { cls: string; text: string }> = {
+  applied: { cls: 'info', text: '已应用' },
+  ok: { cls: 'success', text: '正常' },
+  skipped: { cls: '', text: '跳过' },
+  warn: { cls: 'warn', text: '需处理' },
+};
 
 export function SettingsDialog() {
   const dialogRef = useRef<HTMLDialogElement>(null);
@@ -32,12 +61,19 @@ export function SettingsDialog() {
   const updateEngine = useAppStore((s) => s.updateEngine);
   const installAllEngines = useAppStore((s) => s.installAllEngines);
   const configureEngine = useAppStore((s) => s.configureEngine);
+  const autoConfigure = useAppStore((s) => s.autoConfigure);
+  const systemOpen = useAppStore((s) => s.systemOpen);
+  const systemPick = useAppStore((s) => s.systemPick);
+  const importEngineBinary = useAppStore((s) => s.importEngineBinary);
 
   const [tab, setTab] = useState<'general' | 'engines' | 'integrations'>('general');
   const [draft, setDraft] = useState<AppSettings>(settings);
   const [checking, setChecking] = useState(false);
   const [installingAll, setInstallingAll] = useState(false);
+  const [autoConfiguring, setAutoConfiguring] = useState(false);
+  const [autoReport, setAutoReport] = useState<AutoConfigAction[]>([]);
   const [updatingName, setUpdatingName] = useState<string | null>(null);
+  const [importingName, setImportingName] = useState<string | null>(null);
   const [expandedEngine, setExpandedEngine] = useState<string | null>(null);
   const [configuringName, setConfiguringName] = useState<string | null>(null);
   const [engineFeedback, setEngineFeedback] = useState<Record<string, { ok: boolean; text: string }>>({});
@@ -55,6 +91,7 @@ export function SettingsDialog() {
       setTab(initialTab);
       setExpandedEngine(null);
       setEngineFeedback({});
+      setAutoReport([]);
       void refreshEngines();
       if (!dlg.open) dlg.showModal();
     } else if (dlg.open) {
@@ -83,6 +120,52 @@ export function SettingsDialog() {
   const handleSave = async () => {
     const ok = await saveSettings(draft);
     if (ok) setOpen(false);
+  };
+
+  const handleAutoConfigure = async (opts?: {
+    detectProxy?: boolean;
+    startLocalServices?: boolean;
+    installMissingEngines?: boolean;
+  }) => {
+    setAutoConfiguring(true);
+    try {
+      const res = await autoConfigure(opts);
+      if (res) {
+        setDraft(res.settings);
+        setAutoReport(res.actions);
+      }
+    } finally {
+      setAutoConfiguring(false);
+    }
+  };
+
+  const handlePickDownloadDir = async () => {
+    const picked = await systemPick({
+      mode: 'directory',
+      title: '选择下载归档根目录',
+      initialDir: draft.download_dir || null,
+    });
+    if (picked) {
+      setDraft((prev) => ({ ...prev, download_dir: picked }));
+    }
+  };
+
+  const handlePickAndImportEngine = async (eng: EngineStatus) => {
+    setImportingName(eng.name);
+    try {
+      const picked = await systemPick({
+        mode: 'executable',
+        title: `选择本机 ${eng.display_name} 可执行文件 (.exe)`,
+      });
+      if (!picked) return;
+      const res = await importEngineBinary(eng.name, picked, true);
+      setEngineFeedback((prev) => ({
+        ...prev,
+        [eng.name]: { ok: res.ok, text: res.message },
+      }));
+    } finally {
+      setImportingName(null);
+    }
   };
 
   const handleCheckUpdates = async () => {
@@ -165,16 +248,18 @@ export function SettingsDialog() {
       className="ml-dialog"
       {...({ closedby: 'any' } as Record<string, unknown>)}
       aria-labelledby="settingsDialogTitle"
-      onClose={() => setOpen(false)}
+      onClose={() => {
+        if (open) setOpen(false);
+      }}
     >
       <div className="ml-dialog-head">
-        <h2 id="settingsDialogTitle" style={{ fontSize: 15 }}>
+        <strong id="settingsDialogTitle" style={{ fontSize: 15 }}>
           设置与核心引擎中心
-        </h2>
+        </strong>
         <button
           type="button"
-          className="icon-btn-30"
-          aria-label="关闭设置"
+          className="icon-btn"
+          aria-label="关闭设置弹窗"
           onClick={() => setOpen(false)}
         >
           <X />
@@ -182,86 +267,161 @@ export function SettingsDialog() {
       </div>
 
       <div className="ml-dialog-body">
-        <div className="settings-tabs" role="tablist" aria-label="设置分组">
-          <div className="segmented-group">
-            <button
-              type="button"
-              className="pill-btn"
-              aria-pressed={tab === 'general'}
-              onClick={() => setTab('general')}
-            >
-              外观与网络
-            </button>
-            <button
-              type="button"
-              className="pill-btn"
-              aria-pressed={tab === 'engines'}
-              onClick={() => setTab('engines')}
-            >
-              核心引擎池 ({installedCount}/{engines.length})
-            </button>
-            <button
-              type="button"
-              className="pill-btn"
-              aria-pressed={tab === 'integrations'}
-              onClick={() => setTab('integrations')}
-            >
-              元数据与站点凭证
-            </button>
+        <div className="settings-tabs" role="tablist">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'general'}
+            className="pill-btn"
+            aria-pressed={tab === 'general'}
+            onClick={() => setTab('general')}
+          >
+            外观与网络
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'engines'}
+            className="pill-btn"
+            aria-pressed={tab === 'engines'}
+            onClick={() => setTab('engines')}
+          >
+            核心引擎池 ({installedCount}/{engines.length})
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'integrations'}
+            className="pill-btn"
+            aria-pressed={tab === 'integrations'}
+            onClick={() => setTab('integrations')}
+          >
+            元数据与站点凭证
+          </button>
+        </div>
+
+        {/* 跨页签常驻：一键自动配置 + 快速打开本地文件/目录 */}
+        <div className="quick-setup-bar">
+          <div className="quick-setup-top">
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 2, flex: '1 1 220px', minWidth: 0 }}>
+              <strong style={{ fontSize: 13 }}>一键环境配置与本机快捷打开</strong>
+              <span style={{ fontSize: 11.5, color: 'var(--ed-text-muted)' }}>
+                自动探测本机代理、校验下载目录、扫描并拉起本地下载内核
+              </span>
+            </div>
+            <div className="quick-setup-actions">
+              <button
+                type="button"
+                className="ml-button primary sm"
+                disabled={autoConfiguring || installingAll}
+                onClick={() => void handleAutoConfigure({ detectProxy: true, startLocalServices: true })}
+              >
+                <Wand2 className={autoConfiguring ? 'spin' : ''} />
+                <span>{autoConfiguring ? '一键配置中…' : '一键自动配置'}</span>
+              </button>
+              <button
+                type="button"
+                className="ml-button sm"
+                title="在资源管理器中打开下载目录"
+                onClick={() => void systemOpen('download_dir')}
+              >
+                <FolderOpen />
+                <span>下载目录</span>
+              </button>
+              <button
+                type="button"
+                className="ml-button sm"
+                title="在资源管理器中打开核心引擎目录"
+                onClick={() => void systemOpen('bin_dir')}
+              >
+                <FolderOpen />
+                <span>引擎目录</span>
+              </button>
+              <button
+                type="button"
+                className="ml-button sm"
+                title="导出并请求系统默认程序打开本地 settings.json 配置文件"
+                onClick={() => void systemOpen('config_file')}
+              >
+                <FileCode2 />
+                <span>配置文件</span>
+              </button>
+            </div>
           </div>
+
+          {autoReport.length > 0 && (
+            <div className="auto-config-report">
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <span style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--ed-text-secondary)' }}>
+                  本次一键配置检测明细
+                </span>
+                <button
+                  type="button"
+                  className="ml-button ghost sm"
+                  style={{ height: 22, padding: '0 6px', fontSize: 11 }}
+                  onClick={() => setAutoReport([])}
+                >
+                  收起
+                </button>
+              </div>
+              {autoReport.map((item) => {
+                const badge = STATUS_BADGE_MAP[item.status] ?? STATUS_BADGE_MAP.ok;
+                return (
+                  <div key={`${item.key}-${item.label}`} className="auto-config-row">
+                    <span className={`badge ${badge.cls}`}>{badge.text}</span>
+                    <strong>{item.label}</strong>
+                    <span>{item.detail}</span>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
 
         {tab === 'general' && (
           <div className="flat-list">
             <div className="flat-row">
               <div className="flat-row-info">
-                <strong>外观模式</strong>
-                <small>亮色与暗色均独立遵循 L0–L4 五级表面阶梯</small>
+                <strong>主题外观</strong>
+                <small>默认跟随操作系统（当前系统：{sysThemeLabel}），切换即时生效</small>
               </div>
-              <div className="inline-switch">
-                <button
-                  type="button"
-                  className="pill-btn"
-                  aria-pressed={draft.theme === 'system'}
-                  onClick={() => handleThemeSelect('system')}
-                >
-                  跟随系统 ({sysThemeLabel})
-                </button>
-                <button
-                  type="button"
-                  className="pill-btn"
-                  aria-pressed={draft.theme === 'light'}
-                  onClick={() => handleThemeSelect('light')}
-                >
-                  亮色
-                </button>
-                <button
-                  type="button"
-                  className="pill-btn"
-                  aria-pressed={draft.theme === 'dark'}
-                  onClick={() => handleThemeSelect('dark')}
-                >
-                  暗色
-                </button>
+              <div className="segmented-group" role="group" aria-label="主题模式">
+                {(
+                  [
+                    ['system', '跟随系统'],
+                    ['light', '亮色'],
+                    ['dark', '暗色'],
+                  ] as const
+                ).map(([val, label]) => (
+                  <button
+                    key={val}
+                    type="button"
+                    className="pill-btn"
+                    aria-pressed={draft.theme === val}
+                    onClick={() => handleThemeSelect(val)}
+                  >
+                    {label}
+                  </button>
+                ))}
               </div>
             </div>
 
             <div className="flat-row">
               <div className="flat-row-info">
-                <strong>主题强调色</strong>
-                <small>默认 Mono 极简中性色；支持六套克制强调色</small>
+                <strong>克制强调色（Accent）</strong>
+                <small>仅作用于主操作、进度条与高亮选中态，界面主体保持纯净中性灰</small>
               </div>
               <div className="accent-swatches">
-                {ACCENT_SWATCHES.map((sw) => (
+                {ACCENT_SWATCHES.map((s) => (
                   <button
-                    key={sw.key}
+                    key={s.key}
                     type="button"
                     className="swatch"
-                    aria-pressed={draft.accent === sw.key}
-                    title={sw.title}
-                    aria-label={sw.title}
-                    style={{ background: sw.color }}
-                    onClick={() => handleAccentSelect(sw.key)}
+                    title={s.title}
+                    aria-label={s.title}
+                    aria-pressed={draft.accent === s.key}
+                    style={{ background: s.color }}
+                    onClick={() => handleAccentSelect(s.key)}
                   />
                 ))}
               </div>
@@ -269,11 +429,11 @@ export function SettingsDialog() {
 
             <div className="flat-row">
               <div className="flat-row-info">
-                <strong>网络代理 (HTTP / SOCKS5)</strong>
-                <small>同时用于站点检索、封面图片代理、下载引擎与引擎一键安装</small>
+                <strong>网络代理（HTTP / SOCKS5）</strong>
+                <small>抓取 Nyaa / Mikan / YouTube / Bandcamp 与海报封面时自动走代理</small>
               </div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12.5 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+                <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12.5, cursor: 'pointer' }}>
                   <input
                     type="checkbox"
                     checked={draft.proxy_enabled}
@@ -285,10 +445,20 @@ export function SettingsDialog() {
                   type="text"
                   value={draft.proxy_url}
                   onChange={(e) => setDraft((p) => ({ ...p, proxy_url: e.target.value }))}
-                  style={{ width: 210 }}
+                  style={{ width: 175 }}
                   aria-label="代理地址"
                   placeholder="http://127.0.0.1:7897"
                 />
+                <button
+                  type="button"
+                  className="ml-button sm"
+                  disabled={autoConfiguring}
+                  title="自动扫描本机系统代理及 Clash / v2rayN 常用端口"
+                  onClick={() => void handleAutoConfigure({ detectProxy: true, startLocalServices: false })}
+                >
+                  <Wand2 />
+                  <span>探测</span>
+                </button>
               </div>
             </div>
 
@@ -297,13 +467,33 @@ export function SettingsDialog() {
                 <strong>下载归档根目录</strong>
                 <small>自动按 Anime / Movies / Audio / Streaming 分类整理</small>
               </div>
-              <input
-                type="text"
-                value={draft.download_dir}
-                onChange={(e) => setDraft((p) => ({ ...p, download_dir: e.target.value }))}
-                style={{ width: 240 }}
-                aria-label="下载归档根目录"
-              />
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+                <input
+                  type="text"
+                  value={draft.download_dir}
+                  onChange={(e) => setDraft((p) => ({ ...p, download_dir: e.target.value }))}
+                  style={{ width: 185 }}
+                  aria-label="下载归档根目录"
+                />
+                <button
+                  type="button"
+                  className="ml-button sm"
+                  title="呼起系统文件夹选择对话框"
+                  onClick={() => void handlePickDownloadDir()}
+                >
+                  <FolderSearch />
+                  <span>浏览</span>
+                </button>
+                <button
+                  type="button"
+                  className="ml-button sm"
+                  title="在资源管理器中打开该目录"
+                  onClick={() => void systemOpen('download_dir')}
+                >
+                  <FolderOpen />
+                  <span>打开</span>
+                </button>
+              </div>
             </div>
 
             <div className="flat-row">
@@ -345,17 +535,17 @@ export function SettingsDialog() {
         {tab === 'engines' && (
           <div style={{ display: 'grid', gap: 12, minWidth: 0 }}>
             <div className="engine-summary-bar">
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 2, flex: '1 1 260px', minWidth: 0 }}>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 2, flex: '1 1 240px', minWidth: 0 }}>
                 <strong style={{ fontSize: 13 }}>
                   核心下载引擎池（已就绪 {installedCount} / {engines.length}）
                 </strong>
                 <span style={{ fontSize: 12, color: 'var(--ed-text-muted)' }}>
                   {missingCoreCount > 0
-                    ? `还缺 ${missingCoreCount} 个基础引擎（aria2c / yt-dlp / BBDown / ffmpeg），可一键自动拉取安装`
-                    : '四大基础下载与混流引擎均已就绪，点击「配置」可随时调整 RPC 或测试连通'}
+                    ? `还缺 ${missingCoreCount} 个基础引擎（aria2c / yt-dlp / BBDown / ffmpeg），可一键下载或导入本机程序`
+                    : '四大基础下载与混流引擎均已就绪，点击「配置」可启动软件、定位文件或测试连通'}
                 </span>
               </div>
-              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', flexShrink: 0 }}>
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', flexShrink: 0 }}>
                 <button
                   type="button"
                   className="ml-button sm"
@@ -374,10 +564,10 @@ export function SettingsDialog() {
                   <Download />
                   <span>
                     {installingAll
-                      ? '正在安装基础引擎…'
+                      ? '安装中…'
                       : missingCoreCount > 0
-                        ? `一键下载缺失引擎 (${missingCoreCount})`
-                        : '一键校验基础引擎'}
+                        ? `一键下载缺失 (${missingCoreCount})`
+                        : '一键校验引擎'}
                   </span>
                 </button>
               </div>
@@ -386,7 +576,7 @@ export function SettingsDialog() {
             <div style={{ minWidth: 0 }}>
               {engines.map((eng) => {
                 const isExpanded = expandedEngine === eng.name;
-                const isBusy = updatingName === eng.name || installingAll;
+                const isBusy = updatingName === eng.name || installingAll || importingName === eng.name;
                 const isConfiguring = configuringName === eng.name;
                 const feedback = engineFeedback[eng.name];
                 const isDefaultBt =
@@ -428,7 +618,7 @@ export function SettingsDialog() {
                             <Download />
                             <span>
                               {updatingName === eng.name
-                                ? '下载安装中…'
+                                ? '安装中…'
                                 : !eng.installed
                                   ? '一键下载'
                                   : eng.update_available
@@ -475,10 +665,37 @@ export function SettingsDialog() {
                               </label>
                             </div>
                             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
-                              <span style={{ fontSize: 12, color: 'var(--ed-text-muted)' }}>
-                                安装本地 `aria2c.exe` 后即使未手动运行 RPC 服务，下载时也会自动直连执行
-                              </span>
-                              <div style={{ display: 'flex', gap: 6 }}>
+                              <div className="engine-quick-ops">
+                                <button
+                                  type="button"
+                                  className="ml-button sm"
+                                  title="拉起本地 aria2c 后台 RPC 服务"
+                                  onClick={() => void systemOpen('app', 'aria2c')}
+                                >
+                                  <Play />
+                                  <span>启动 RPC</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  className="ml-button sm"
+                                  disabled={importingName === eng.name}
+                                  title="从磁盘选择本机已有 aria2c.exe 并导入"
+                                  onClick={() => void handlePickAndImportEngine(eng)}
+                                >
+                                  <Upload />
+                                  <span>选本地 exe</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  className="ml-button sm"
+                                  title="在资源管理器中定位 aria2c 程序文件"
+                                  onClick={() => void systemOpen(eng.installed ? 'engine_file' : 'bin_dir', 'aria2c')}
+                                >
+                                  <FolderOpen />
+                                  <span>定位文件</span>
+                                </button>
+                              </div>
+                              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                                 {!isDefaultBt && (
                                   <button
                                     type="button"
@@ -486,7 +703,7 @@ export function SettingsDialog() {
                                     disabled={isConfiguring}
                                     onClick={() => void handleConfigureOne(eng, true)}
                                   >
-                                    设为默认 BT 并测试
+                                    设为默认 BT
                                   </button>
                                 )}
                                 <button
@@ -534,26 +751,58 @@ export function SettingsDialog() {
                                 />
                               </label>
                             </div>
-                            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6, flexWrap: 'wrap' }}>
-                              {!isDefaultBt && (
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                              <div className="engine-quick-ops">
                                 <button
                                   type="button"
                                   className="ml-button sm"
-                                  disabled={isConfiguring}
-                                  onClick={() => void handleConfigureOne(eng, true)}
+                                  title="请求系统打开本机已安装的 qBittorrent 客户端"
+                                  onClick={() => void systemOpen('app', 'qbittorrent')}
                                 >
-                                  设为默认 BT 并测试
+                                  <Play />
+                                  <span>打开软件</span>
                                 </button>
-                              )}
-                              <button
-                                type="button"
-                                className="ml-button primary sm"
-                                disabled={isConfiguring}
-                                onClick={() => void handleConfigureOne(eng, false)}
-                              >
-                                <Check />
-                                <span>{isConfiguring ? '测试连接中…' : '保存并测试登录'}</span>
-                              </button>
+                                <button
+                                  type="button"
+                                  className="ml-button sm"
+                                  title="在浏览器中打开 qBittorrent WebUI"
+                                  onClick={() => void systemOpen('url', draft.qbit_url || 'http://127.0.0.1:8080')}
+                                >
+                                  <ExternalLink />
+                                  <span>WebUI</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  className="ml-button sm"
+                                  disabled={importingName === eng.name}
+                                  title="手动选择 qbittorrent.exe 并直接启动"
+                                  onClick={() => void handlePickAndImportEngine(eng)}
+                                >
+                                  <Upload />
+                                  <span>选择程序</span>
+                                </button>
+                              </div>
+                              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                                {!isDefaultBt && (
+                                  <button
+                                    type="button"
+                                    className="ml-button sm"
+                                    disabled={isConfiguring}
+                                    onClick={() => void handleConfigureOne(eng, true)}
+                                  >
+                                    设为默认 BT
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  className="ml-button primary sm"
+                                  disabled={isConfiguring}
+                                  onClick={() => void handleConfigureOne(eng, false)}
+                                >
+                                  <Check />
+                                  <span>{isConfiguring ? '测试连接中…' : '保存并测试登录'}</span>
+                                </button>
+                              </div>
                             </div>
                           </>
                         )}
@@ -580,7 +829,34 @@ export function SettingsDialog() {
                                 />
                               </label>
                             </div>
-                            <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                              <div className="engine-quick-ops">
+                                <button
+                                  type="button"
+                                  className="ml-button sm"
+                                  onClick={() => void systemOpen('app', 'slskd')}
+                                >
+                                  <Play />
+                                  <span>启动 slskd</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  className="ml-button sm"
+                                  onClick={() => void systemOpen('url', draft.slskd_url || 'http://127.0.0.1:5030')}
+                                >
+                                  <ExternalLink />
+                                  <span>打开 WebUI</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  className="ml-button sm"
+                                  disabled={importingName === eng.name}
+                                  onClick={() => void handlePickAndImportEngine(eng)}
+                                >
+                                  <Upload />
+                                  <span>选本地 exe</span>
+                                </button>
+                              </div>
                               <button
                                 type="button"
                                 className="ml-button primary sm"
@@ -605,7 +881,35 @@ export function SettingsDialog() {
                                 placeholder="SESSDATA=..."
                               />
                             </label>
-                            <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                              <div className="engine-quick-ops">
+                                <button
+                                  type="button"
+                                  className="ml-button sm"
+                                  title="打开独立终端运行 BBDown login 扫码登录 B站"
+                                  onClick={() => void systemOpen('app', 'bbdown_login')}
+                                >
+                                  <Terminal />
+                                  <span>终端扫码登录</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  className="ml-button sm"
+                                  disabled={importingName === eng.name}
+                                  onClick={() => void handlePickAndImportEngine(eng)}
+                                >
+                                  <Upload />
+                                  <span>选本地 exe</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  className="ml-button sm"
+                                  onClick={() => void systemOpen(eng.installed ? 'engine_file' : 'bin_dir', 'BBDown')}
+                                >
+                                  <FolderOpen />
+                                  <span>定位文件</span>
+                                </button>
+                              </div>
                               <button
                                 type="button"
                                 className="ml-button primary sm"
@@ -613,7 +917,7 @@ export function SettingsDialog() {
                                 onClick={() => void handleConfigureOne(eng, false)}
                               >
                                 <Check />
-                                <span>{isConfiguring ? '保存检测中…' : '保存凭证并检测内核'}</span>
+                                <span>{isConfiguring ? '检测中…' : '保存并检测内核'}</span>
                               </button>
                             </div>
                           </>
@@ -621,11 +925,25 @@ export function SettingsDialog() {
 
                         {(eng.name === 'yt-dlp' || eng.name === 'ffmpeg') && (
                           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-                            <span style={{ fontSize: 12, color: 'var(--ed-text-secondary)' }}>
-                              {eng.name === 'yt-dlp'
-                                ? '自动复用全局代理设置，支持 YouTube / Bandcamp / 1000+ 站点与音频提取。'
-                                : '自动用于流媒体音视频无损混流、音频格式提取与封面嵌入。'}
-                            </span>
+                            <div className="engine-quick-ops">
+                              <button
+                                type="button"
+                                className="ml-button sm"
+                                disabled={importingName === eng.name}
+                                onClick={() => void handlePickAndImportEngine(eng)}
+                              >
+                                <Upload />
+                                <span>选本地 exe 导入</span>
+                              </button>
+                              <button
+                                type="button"
+                                className="ml-button sm"
+                                onClick={() => void systemOpen(eng.installed ? 'engine_file' : 'bin_dir', eng.name)}
+                              >
+                                <FolderOpen />
+                                <span>{eng.installed ? '定位文件' : '打开引擎目录'}</span>
+                              </button>
+                            </div>
                             <button
                               type="button"
                               className="ml-button sm"
@@ -662,29 +980,51 @@ export function SettingsDialog() {
             <div className="flat-row">
               <div className="flat-row-info">
                 <strong>TMDB API Key（可选）</strong>
-                <small>未填时默认使用免 Key IMDb 公开海报与编号；填写后可获得中文剧情简介与评分</small>
+                <small>未填时默认使用免 Key IMDb 公开海报；填写后获得中文简介与评分</small>
               </div>
-              <input
-                type="password"
-                value={draft.tmdb_api_key}
-                onChange={(e) => setDraft((p) => ({ ...p, tmdb_api_key: e.target.value }))}
-                style={{ width: 220 }}
-                placeholder="可选填"
-              />
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+                <input
+                  type="password"
+                  value={draft.tmdb_api_key}
+                  onChange={(e) => setDraft((p) => ({ ...p, tmdb_api_key: e.target.value }))}
+                  style={{ width: 170 }}
+                  placeholder="可选填"
+                />
+                <button
+                  type="button"
+                  className="ml-button sm"
+                  title="打开 TMDB 官方 API 申请页"
+                  onClick={() => void systemOpen('url', 'https://www.themoviedb.org/settings/api')}
+                >
+                  <ExternalLink />
+                  <span>去申请</span>
+                </button>
+              </div>
             </div>
 
             <div className="flat-row">
               <div className="flat-row-info">
                 <strong>SubHD Cookie（可选）</strong>
-                <small>如遇字幕站频率限制可粘贴浏览器 Cookie，默认自动降级至 Zimuku / OpenSubtitles</small>
+                <small>如遇字幕站限流可粘贴 Cookie，默认自动降级至 Zimuku / OpenSubtitles</small>
               </div>
-              <input
-                type="password"
-                value={draft.subhd_cookie}
-                onChange={(e) => setDraft((p) => ({ ...p, subhd_cookie: e.target.value }))}
-                style={{ width: 220 }}
-                placeholder="可选填"
-              />
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+                <input
+                  type="password"
+                  value={draft.subhd_cookie}
+                  onChange={(e) => setDraft((p) => ({ ...p, subhd_cookie: e.target.value }))}
+                  style={{ width: 170 }}
+                  placeholder="可选填"
+                />
+                <button
+                  type="button"
+                  className="ml-button sm"
+                  title="在浏览器中打开 SubHD 网站"
+                  onClick={() => void systemOpen('url', 'https://subhd.tv/')}
+                >
+                  <ExternalLink />
+                  <span>打开站点</span>
+                </button>
+              </div>
             </div>
 
             <div className="flat-row">
@@ -705,6 +1045,31 @@ export function SettingsDialog() {
                 }
                 style={{ width: 96 }}
               />
+            </div>
+
+            <div className="flat-row">
+              <div className="flat-row-info">
+                <strong>本地配置与数据文件</strong>
+                <small>直接请求系统打开配置文件、SQLite 数据目录或引擎目录</small>
+              </div>
+              <div className="engine-quick-ops">
+                <button
+                  type="button"
+                  className="ml-button sm"
+                  onClick={() => void systemOpen('config_file')}
+                >
+                  <FileCode2 />
+                  <span>打开 settings.json</span>
+                </button>
+                <button
+                  type="button"
+                  className="ml-button sm"
+                  onClick={() => void systemOpen('data_dir')}
+                >
+                  <FolderOpen />
+                  <span>数据目录</span>
+                </button>
+              </div>
             </div>
           </div>
         )}

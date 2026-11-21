@@ -3,12 +3,14 @@ import { api } from '@/api/client';
 import type {
   AccentName,
   AppSettings,
+  AutoConfigureResponse,
   CreateTaskRequest,
   DownloadTask,
   EngineStatus,
   MediaCategory,
   RssSubscription,
   SniffResponse,
+  SystemOpenTargetType,
   TaskSummary,
   ThemePreference,
 } from '@/types/api';
@@ -157,6 +159,22 @@ interface AppState {
     patch: Partial<AppSettings>,
     opts?: { setAsDefaultBt?: boolean; testConnection?: boolean },
   ) => Promise<{ ok: boolean; connected: boolean; message: string }>;
+  autoConfigure: (opts?: {
+    detectProxy?: boolean;
+    startLocalServices?: boolean;
+    installMissingEngines?: boolean;
+  }) => Promise<AutoConfigureResponse | null>;
+  systemOpen: (targetType: SystemOpenTargetType, target?: string) => Promise<boolean>;
+  systemPick: (opts: {
+    mode: 'directory' | 'executable' | 'file';
+    title?: string;
+    initialDir?: string | null;
+  }) => Promise<string | null>;
+  importEngineBinary: (
+    name: string,
+    executablePath: string,
+    launchAfterImport?: boolean,
+  ) => Promise<{ ok: boolean; message: string }>;
 
   openSettingsDialog: (tab?: 'general' | 'engines' | 'integrations') => void;
   setSettingsDialogOpen: (open: boolean) => void;
@@ -538,6 +556,71 @@ export const useAppStore = create<AppState>((set, get) => ({
       const message = err instanceof Error ? err.message : `配置 ${name} 失败`;
       get().showToast(message, 'error');
       return { ok: false, connected: false, message };
+    }
+  },
+
+  autoConfigure: async (opts) => {
+    try {
+      const res = await api.autoConfigure({
+        detect_proxy: opts?.detectProxy ?? true,
+        start_local_services: opts?.startLocalServices ?? true,
+        install_missing_engines: opts?.installMissingEngines ?? false,
+      });
+      set({ settings: res.settings, engines: res.engines });
+      get().showToast(res.message, res.ok ? 'success' : 'warn');
+      return res;
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : '一键自动配置失败', 'error');
+      return null;
+    }
+  },
+
+  systemOpen: async (targetType, target = '') => {
+    try {
+      const res = await api.systemOpen(targetType, target);
+      get().showToast(res.message, res.ok ? 'success' : 'warn');
+      if (res.ok && targetType === 'app') {
+        void get().refreshEngines();
+      }
+      return res.ok;
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : '请求打开系统目标失败', 'error');
+      return false;
+    }
+  },
+
+  systemPick: async (opts) => {
+    try {
+      const res = await api.systemPick({
+        mode: opts.mode,
+        title: opts.title,
+        initial_dir: opts.initialDir ?? null,
+      });
+      if (res.cancelled || !res.path) {
+        return null;
+      }
+      return res.path;
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : '呼起文件选择框失败', 'error');
+      return null;
+    }
+  },
+
+  importEngineBinary: async (name, executablePath, launchAfterImport = true) => {
+    try {
+      const res = await api.importEngineBinary(name, {
+        executable_path: executablePath,
+        launch_after_import: launchAfterImport,
+      });
+      set((s) => ({
+        engines: s.engines.map((e) => (e.name === res.engine.name ? res.engine : e)),
+      }));
+      get().showToast(res.message, res.ok ? 'success' : 'warn');
+      return { ok: res.ok, message: res.message };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : `导入 ${name} 失败`;
+      get().showToast(message, 'error');
+      return { ok: false, message };
     }
   },
 

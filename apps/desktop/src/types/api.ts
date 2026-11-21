@@ -304,6 +304,51 @@ export interface EngineConfigureResponse {
   message: string;
 }
 
+export interface AutoConfigAction {
+  key: string;
+  label: string;
+  status: 'applied' | 'ok' | 'skipped' | 'warn';
+  detail: string;
+}
+
+export interface AutoConfigureResponse {
+  ok: boolean;
+  actions: AutoConfigAction[];
+  settings: AppSettings;
+  engines: EngineStatus[];
+  message: string;
+}
+
+export type SystemOpenTargetType =
+  | 'download_dir'
+  | 'bin_dir'
+  | 'data_dir'
+  | 'config_file'
+  | 'engine_dir'
+  | 'engine_file'
+  | 'app'
+  | 'url'
+  | 'path';
+
+export interface SystemOpenResponse {
+  ok: boolean;
+  opened_path: string | null;
+  message: string;
+}
+
+export interface SystemPickResponse {
+  ok: boolean;
+  cancelled: boolean;
+  path: string | null;
+  message: string;
+}
+
+export interface EngineImportResponse {
+  ok: boolean;
+  engine: EngineStatus;
+  message: string;
+}
+
 export interface BangumiCard {
   bangumi_id: string;
   title: string;
