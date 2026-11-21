@@ -301,3 +301,32 @@ async def test_youtube_thumbnail_without_engine(monkeypatch, url):
     monkeypatch.setattr(sniffer.shutil, "which", lambda name: None)
     result = await StreamSniffer().parse(StreamParseRequest(url=url), AppSettings())
     assert result.cover_url == "https://i.ytimg.com/vi/abcde_12345/hqdefault.jpg"
+
+
+async def test_image_proxy_supports_tun_fake_ip_for_public_domains_only(desktop_api, respx_mock, monkeypatch):
+    """本机 TUN Fake-IP（198.18.0.0/15）下合法公网域名按原域名拉图，裸 IP 或混入私网仍 403。"""
+    async def fake_dns(host, port, **kwargs):
+        if host == "mikanani.me.":
+            addrs = ["2a03:2880:f127:83:face:b00c:0:25de", "198.18.0.31"]
+        elif host == "poison.example.":
+            addrs = ["198.18.0.31", "192.168.1.10"]
+        else:
+            addrs = [_PUBLIC_IP]
+        return [(socket.AF_INET6 if ":" in a else socket.AF_INET, socket.SOCK_STREAM, 6, "", (a, port)) for a in addrs]
+
+    monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", AsyncMock(side_effect=fake_dns))
+    upstream = respx_mock.get("https://mikanani.me/images/Bangumi/demo.jpg").respond(
+        content=b"\xff\xd8\xff\xe0", headers={"Content-Type": "image/jpeg"},
+    )
+    ok_resp = await desktop_api.get(
+        _PROXY_PATH, params={"url": "https://mikanani.me/images/Bangumi/demo.jpg", "token": _TOKEN},
+    )
+    assert ok_resp.status_code == 200
+    assert ok_resp.content == b"\xff\xd8\xff\xe0"
+    assert upstream.calls.last.request.headers.get("Referer") == "https://mikanani.me/"
+
+    literal_resp = await desktop_api.get(_PROXY_PATH, params={"url": "http://198.18.0.31/img.jpg", "token": _TOKEN})
+    assert literal_resp.status_code == 403
+
+    mixed_resp = await desktop_api.get(_PROXY_PATH, params={"url": "https://poison.example/img.jpg", "token": _TOKEN})
+    assert mixed_resp.status_code == 403

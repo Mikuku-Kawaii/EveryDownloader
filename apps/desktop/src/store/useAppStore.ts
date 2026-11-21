@@ -151,6 +151,12 @@ interface AppState {
   refreshEngines: () => Promise<void>;
   checkEngineUpdates: () => Promise<void>;
   updateEngine: (name: string) => Promise<void>;
+  installAllEngines: () => Promise<void>;
+  configureEngine: (
+    name: string,
+    patch: Partial<AppSettings>,
+    opts?: { setAsDefaultBt?: boolean; testConnection?: boolean },
+  ) => Promise<{ ok: boolean; connected: boolean; message: string }>;
 
   openSettingsDialog: (tab?: 'general' | 'engines' | 'integrations') => void;
   setSettingsDialogOpen: (open: boolean) => void;
@@ -502,6 +508,36 @@ export const useAppStore = create<AppState>((set, get) => ({
       get().showToast(res.message, res.ok ? 'success' : 'warn');
     } catch (err) {
       get().showToast(err instanceof Error ? err.message : `更新 ${name} 失败`, 'error');
+    }
+  },
+
+  installAllEngines: async () => {
+    try {
+      const res = await api.installAllEngines();
+      set({ engines: res.engines });
+      get().showToast(res.message, res.ok ? 'success' : 'warn');
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : '批量安装核心引擎失败', 'error');
+    }
+  },
+
+  configureEngine: async (name, patch, opts) => {
+    try {
+      const res = await api.configureEngine(name, {
+        settings_patch: patch,
+        set_as_default_bt: opts?.setAsDefaultBt ?? false,
+        test_connection: opts?.testConnection ?? true,
+      });
+      set((s) => ({
+        settings: res.settings,
+        engines: s.engines.map((e) => (e.name === res.engine.name ? res.engine : e)),
+      }));
+      get().showToast(res.message, res.connected ? 'success' : 'warn');
+      return { ok: res.ok, connected: res.connected, message: res.message };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : `配置 ${name} 失败`;
+      get().showToast(message, 'error');
+      return { ok: false, connected: false, message };
     }
   },
 

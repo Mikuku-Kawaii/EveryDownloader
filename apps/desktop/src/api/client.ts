@@ -1,8 +1,12 @@
 import type {
   AppSettings,
   AsmrWorkDetail,
+  BangumiDetailResponse,
+  BangumiListResponse,
   CreateTaskRequest,
   DownloadTask,
+  EngineConfigureResponse,
+  EngineInstallAllResponse,
   EngineListResponse,
   EngineStatus,
   HealthResponse,
@@ -224,6 +228,16 @@ export const api = {
       body: JSON.stringify(settings),
     }),
 
+  listBangumi: (params: { day?: string; q?: string }) => {
+    const qs = new URLSearchParams();
+    if (params.day) qs.set('day', params.day);
+    if (params.q) qs.set('q', params.q);
+    return request<BangumiListResponse>(`/api/anime/bangumi?${qs.toString()}`);
+  },
+
+  bangumiDetail: (bangumiId: string) =>
+    request<BangumiDetailResponse>(`/api/anime/bangumi/${encodeURIComponent(bangumiId)}`),
+
   listEngines: () => request<EngineListResponse>('/api/engines'),
 
   checkEngineUpdates: () =>
@@ -234,6 +248,22 @@ export const api = {
       `/api/engines/${encodeURIComponent(name)}/update`,
       { method: 'POST' },
     ),
+
+  installAllEngines: () =>
+    request<EngineInstallAllResponse>('/api/engines/install-all', { method: 'POST' }),
+
+  configureEngine: (
+    name: string,
+    body: {
+      settings_patch: Partial<AppSettings>;
+      set_as_default_bt?: boolean;
+      test_connection?: boolean;
+    },
+  ) =>
+    request<EngineConfigureResponse>(`/api/engines/${encodeURIComponent(name)}/configure`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
 };
 
 /**

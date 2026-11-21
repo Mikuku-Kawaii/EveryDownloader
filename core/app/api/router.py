@@ -8,7 +8,7 @@ from collections.abc import Awaitable, Callable
 from contextlib import nullcontext
 from dataclasses import dataclass, field
 from hmac import compare_digest
-from ipaddress import IPv6Address, ip_address
+from ipaddress import IPv4Address, IPv6Address, ip_address, ip_network
 from time import monotonic
 from typing import Annotated, Any, Literal, TypeVar
 from uuid import uuid4
@@ -63,6 +63,7 @@ _IMAGE_MAX_BYTES = 8 * 1024 * 1024
 _IMAGE_CACHE_MAX_BYTES = 2 * 1024 * 1024
 _IMAGE_CACHE_TTL = 30 * 60
 _IMAGE_ACCEPT = "image/avif,image/webp,image/apng,image/*,*/*;q=0.8"
+_TUN_FAKE_IP_NET = ip_network("198.18.0.0/15")
 
 
 class ApiError(HTTPException):
@@ -152,14 +153,16 @@ router = APIRouter()
 api = APIRouter(prefix="/api", dependencies=[Depends(require_token)])
 
 
-async def _public_image_address(url: httpx.URL) -> str:
-    """校验图片地址和全部 DNS 记录，返回本次连接使用的公网 IP。"""
+async def _public_image_address(url: httpx.URL) -> tuple[str, bool]:
+    """校验图片地址和全部 DNS 记录，返回 (连接目标 IP, 是否经本机 TUN Fake-IP)。"""
     host = url.raw_host.decode("ascii").rstrip(".")
     if url.scheme not in ("http", "https") or not host or url.userinfo or "%" in host:
         raise ApiError(400, "INVALID_IMAGE_URL", "图片地址必须是无凭据的 HTTP 或 HTTPS URL")
+    is_literal_ip = True
     try:
         addresses = [ip_address(host)]
     except ValueError:
+        is_literal_ip = False
         if "." not in host or host.endswith((".localhost", ".local", ".internal", ".home.arpa")):
             raise ApiError(403, "IMAGE_HOST_FORBIDDEN", "图片地址必须指向公网")
         try:
@@ -170,43 +173,62 @@ async def _public_image_address(url: httpx.URL) -> str:
         except (OSError, ValueError) as exc:
             raise ApiError(502, "IMAGE_DNS_FAILED", "无法解析图片服务器地址") from exc
     public_addresses = []
+    fake_ip_addresses = []
     for address in addresses:
         if isinstance(address, IPv6Address):
             if address.scope_id or address.is_site_local or address.sixtofour:
                 raise ApiError(403, "IMAGE_HOST_FORBIDDEN", "图片地址必须指向公网")
             address = address.ipv4_mapped or address
+        # 合法公网域名在本机 TUN 代理（Clash/Mihomo/Sing-box）下会解析到 RFC 2544 Fake-IP 段 198.18.0.0/15；
+        # 裸 IP 字面量访问该网段仍严格拒绝，且任意真实私网/回环/链路本地记录均直接拒绝。
+        if not is_literal_ip and isinstance(address, IPv4Address) and address in _TUN_FAKE_IP_NET:
+            fake_ip_addresses.append(address)
+            continue
         if not address.is_global or address.is_multicast or address.is_reserved:
             raise ApiError(403, "IMAGE_HOST_FORBIDDEN", "图片地址必须指向公网")
         public_addresses.append(address)
+    if fake_ip_addresses:
+        return str(fake_ip_addresses[0]), True
     if not public_addresses:
         raise ApiError(502, "IMAGE_DNS_FAILED", "无法解析图片服务器地址")
-    return str(min(public_addresses, key=lambda address: address.version))
+    return str(min(public_addresses, key=lambda address: address.version)), False
 
 
 async def _fetch_image(url: httpx.URL, settings: AppSettings) -> tuple[bytes, str]:
-    """逐跳检查目标，用固定 IP 下载受大小限制的图片。"""
+    """逐跳检查目标，用固定 IP（或 TUN Fake-IP 下的已校验域名）下载受大小限制的图片。"""
     proxy = settings.proxy_url.strip() if settings.proxy_enabled else ""
     for _ in range(6):
-        address = await _public_image_address(url)
+        address, via_fake_ip = await _public_image_address(url)
         host = url.raw_host.decode("ascii").rstrip(".")
-        headers = {"Host": url.netloc.decode("ascii"), "Accept": _IMAGE_ACCEPT, "Accept-Encoding": "identity"}
+        headers = {"Accept": _IMAGE_ACCEPT, "Accept-Encoding": "identity"}
         if any(host == domain or host.endswith("." + domain) for domain in ("hdslb.com", "bilibili.com")):
             headers["Referer"] = "https://www.bilibili.com/"
+        elif any(host == domain or host.endswith("." + domain) for domain in ("mikanani.me", "mikanime.tv")):
+            headers["Referer"] = "https://mikanani.me/"
 
-        async def tunnel_sni(event: str, info: dict) -> None:
-            """在 HTTP 代理隧道内按原始域名校验证书。"""
-            if event == "proxy.start_tls.started":
-                info["server_hostname"] = host
-
-        if proxy and httpx.URL(proxy).scheme in ("http", "https"):
-            # HTTP CONNECT 的 TLS 握手不读取 sni_hostname 扩展。
-            extensions = {"trace": tunnel_sni}
+        if via_fake_ip:
+            # 本机 DNS 返回 TUN Fake-IP（198.18.0.0/15）时保持已校验公网域名发包，
+            # 让本机 TUN 或系统 HTTP 代理正确完成 TLS SNI 与域名路由，并继续逐跳校验重定向。
+            request_url = url
+            extensions: dict[str, Any] = {}
         else:
-            extensions = {"sni_hostname": host}
+            headers["Host"] = url.netloc.decode("ascii")
+            request_url = url.copy_with(host=address)
+
+            async def tunnel_sni(event: str, info: dict) -> None:
+                """在 HTTP 代理隧道内按原始域名校验证书。"""
+                if event == "proxy.start_tls.started":
+                    info["server_hostname"] = host
+
+            if proxy and httpx.URL(proxy).scheme in ("http", "https"):
+                # HTTP CONNECT 的 TLS 握手不读取 sni_hostname 扩展。
+                extensions = {"trace": tunnel_sni}
+            else:
+                extensions = {"sni_hostname": host}
 
         # 每跳独立建连，避免同一 IP 上的多个域名共用已建立的 TLS 会话。
         async with build_http_client(settings, timeout=8.0) as client, client.stream(
-            "GET", url.copy_with(host=address), headers=headers, extensions=extensions, follow_redirects=False,
+            "GET", request_url, headers=headers, extensions=extensions, follow_redirects=False,
         ) as upstream:
             if upstream.has_redirect_location:
                 url = url.join(upstream.headers["location"])
