@@ -1,0 +1,466 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1254" height="1254" viewBox="0 0 1254 1254" role="img" aria-labelledby="title description">
+  <title id="title">爱弥斯 · 粉底 Q 版头像</title>
+  <desc id="description">以可编辑的贝塞尔曲线、色块和渐变重绘。</desc>
+  <defs>
+    <clipPath id="icon-rounded-frame" clipPathUnits="userSpaceOnUse">
+      <rect x="0" y="0" width="1254" height="1254" rx="280" ry="280"/>
+    </clipPath>
+    <clipPath id="portrait-outline" clipPathUnits="userSpaceOnUse">
+      <path clip-rule="evenodd" d="M 674.0 138.0 C 676.1 127.5 681.7 117.8 679.8 106.2 C 672.4 60.7 597.4 57.3 567.0 79.0 C 545.3 94.5 537.5 132.7 541.0 157.0 C 561.4 156.0 581.6 152.9 602.0 152.0 C 686.5 148.3 771.6 172.1 843.0 217.0 C 852.7 189.4 870.3 168.1 899.1 159.1 C 907.3 156.5 916.0 156.7 924.1 154.1 C 935.1 150.5 944.3 143.5 956.1 141.1 C 996.2 132.8 1035.5 151.6 1063.5 179.5 C 1086.2 202.3 1102.0 233.4 1110.7 264.3 C 1114.9 279.0 1116.5 295.2 1122.9 309.1 C 1133.0 331.1 1147.1 351.6 1157.4 373.6 C 1200.4 465.8 1252.4 629.2 1208.0 726.0 C 1195.2 753.9 1175.2 772.7 1153.0 793.0 C 1155.5 807.5 1158.8 821.5 1165.0 835.0 C 1184.9 878.3 1219.5 914.6 1211.9 965.9 C 1208.7 987.4 1197.7 1003.7 1181.0 1017.0 C 1184.5 1031.8 1188.9 1045.2 1187.7 1060.7 C 1183.7 1115.2 1133.5 1145.9 1085.9 1159.9 C 1063.7 1166.4 1039.9 1168.9 1019.5 1180.5 C 1007.9 1187.2 994.1 1199.8 999.2 1214.8 C 1000.7 1219.3 1004.4 1221.4 1007.8 1224.2 C 1008.6 1224.8 1012.8 1226.3 1012.6 1227.8 C 1012.2 1231.0 1007.1 1229.8 1005.0 1230.0 C 988.0 1229.6 970.6 1227.4 955.1 1219.9 C 949.8 1217.4 945.1 1214.1 940.5 1210.5 C 939.7 1210.0 934.7 1204.4 933.8 1206.0 C 932.0 1209.2 939.7 1220.8 941.0 1224.0 C 927.8 1217.8 917.2 1208.6 910.0 1196.0 C 894.3 1195.1 877.7 1198.6 861.9 1199.9 C 830.7 1202.5 799.1 1204.6 767.9 1205.9 C 742.6 1207.0 717.2 1204.6 692.0 1206.0 C 648.2 1208.5 604.7 1208.3 561.0 1206.0 C 551.3 1205.5 541.7 1206.9 532.1 1206.9 C 508.3 1206.8 484.7 1204.3 461.0 1203.0 C 444.1 1202.1 427.0 1203.7 410.0 1203.0 C 381.1 1201.7 353.1 1195.7 325.0 1189.0 C 292.1 1212.8 237.8 1210.6 203.8 1190.2 C 191.5 1182.8 183.4 1172.0 173.0 1163.0 C 143.6 1150.7 120.1 1125.1 108.5 1095.5 C 104.6 1085.3 102.3 1074.6 101.3 1063.7 C 101.0 1061.4 102.3 1053.2 100.0 1051.8 C 98.9 1051.1 96.1 1057.1 95.7 1057.7 C 92.2 1063.6 89.6 1070.2 87.7 1076.7 C 80.7 1101.5 87.8 1121.7 100.0 1143.0 C 85.4 1141.8 70.7 1128.6 61.5 1117.5 C 51.7 1105.8 45.5 1090.8 43.2 1075.8 C 35.7 1027.1 67.7 993.6 97.0 960.0 C 85.1 939.2 85.0 917.4 85.0 894.0 C 68.9 882.8 56.9 865.0 52.0 846.0 C 34.5 777.9 91.0 724.9 117.4 668.4 C 131.3 638.5 138.4 608.1 145.0 576.0 C 124.6 571.1 96.0 565.0 89.0 543.0 C 116.3 544.3 135.9 539.8 158.0 523.0 C 184.5 420.1 249.3 308.5 334.1 243.1 C 361.9 221.6 392.5 203.5 424.9 189.9 C 431.4 187.2 466.0 177.2 468.3 173.6 C 470.3 170.5 467.9 166.0 467.4 162.6 C 465.9 152.8 466.5 143.7 469.1 134.1 C 476.8 105.3 501.9 80.9 526.3 65.3 C 573.3 35.2 651.3 16.7 697.3 58.7 C 725.9 84.9 709.3 135.1 674.0 138.0 Z M 129.0 751.0 C 90.8 784.3 52.8 836.7 86.0 887.0 C 90.8 875.6 93.5 863.0 98.3 851.3 C 107.0 830.0 117.7 809.7 124.6 787.6 C 127.8 777.5 135.8 758.9 129.0 751.0 Z M 1163.0 915.0 C 1160.8 930.1 1161.4 945.5 1157.6 960.6 C 1156.4 965.7 1152.0 972.9 1153.3 978.1 C 1154.6 983.5 1168.4 997.0 1172.0 1003.0 C 1196.3 977.6 1179.9 939.5 1163.0 915.0 Z"/>
+    </clipPath>
+    <linearGradient id="hair-base-fill" gradientUnits="userSpaceOnUse" x1="265.8" y1="903.0" x2="908.6" y2="981.5">
+      <stop offset="0" stop-color="#fbbfcb"/>
+      <stop offset="0.33" stop-color="#f1a5bc"/>
+      <stop offset="0.67" stop-color="#eb99b5"/>
+      <stop offset="1" stop-color="#ea9db6"/>
+    </linearGradient>
+    <linearGradient id="outer-left-strand-fill" gradientUnits="userSpaceOnUse" x1="191.1" y1="643.1" x2="24.7" y2="811.6">
+      <stop offset="0" stop-color="#f1a9c1"/>
+      <stop offset="0.33" stop-color="#f9b6cb"/>
+      <stop offset="0.67" stop-color="#fdc1d2"/>
+      <stop offset="1" stop-color="#fdc1d0"/>
+    </linearGradient>
+    <linearGradient id="left-wave-fill" gradientUnits="userSpaceOnUse" x1="200.0" y1="781.3" x2="76.8" y2="914.3">
+      <stop offset="0" stop-color="#ea9ab5"/>
+      <stop offset="0.33" stop-color="#f2a8c0"/>
+      <stop offset="0.67" stop-color="#f6b1c7"/>
+      <stop offset="1" stop-color="#f7b5c8"/>
+    </linearGradient>
+    <linearGradient id="left-bottom-hair-fill" gradientUnits="userSpaceOnUse" x1="229.6" y1="911.5" x2="95.3" y2="1099.5">
+      <stop offset="0" stop-color="#eea1ba"/>
+      <stop offset="0.33" stop-color="#f7b4c7"/>
+      <stop offset="0.67" stop-color="#fcc3cf"/>
+      <stop offset="1" stop-color="#fdcdd0"/>
+    </linearGradient>
+    <linearGradient id="left-bottom-hair-light-fill" gradientUnits="userSpaceOnUse" x1="114.3" y1="909.0" x2="190.4" y2="1006.8">
+      <stop offset="0" stop-color="#fdc0d2"/>
+      <stop offset="0.33" stop-color="#fcc8d4"/>
+      <stop offset="0.67" stop-color="#fdccd3"/>
+      <stop offset="1" stop-color="#fecdcf"/>
+    </linearGradient>
+    <linearGradient id="peach-left-tip-fill" gradientUnits="userSpaceOnUse" x1="272.7" y1="1064.9" x2="178.1" y2="1159.0">
+      <stop offset="0" stop-color="#fdc4cf"/>
+      <stop offset="0.33" stop-color="#fdd2da"/>
+      <stop offset="0.67" stop-color="#fdddde"/>
+      <stop offset="1" stop-color="#fcdfdc"/>
+    </linearGradient>
+    <linearGradient id="left-curl-inner-fill" gradientUnits="userSpaceOnUse" x1="276.1" y1="914.4" x2="257.8" y2="1105.7">
+      <stop offset="0" stop-color="#ea9bb5"/>
+      <stop offset="0.33" stop-color="#f3a9c0"/>
+      <stop offset="0.67" stop-color="#f9bacb"/>
+      <stop offset="1" stop-color="#fdcbd4"/>
+    </linearGradient>
+    <linearGradient id="far-right-hair-fill" gradientUnits="userSpaceOnUse" x1="888.7" y1="688.5" x2="1205.6" y2="727.7">
+      <stop offset="0" stop-color="#ea99b2"/>
+      <stop offset="0.33" stop-color="#eda0b9"/>
+      <stop offset="0.67" stop-color="#f3aac1"/>
+      <stop offset="1" stop-color="#fab5c9"/>
+    </linearGradient>
+    <linearGradient id="right-tendril-light-fill" gradientUnits="userSpaceOnUse" x1="1120.5" y1="814.2" x2="1219.9" y2="975.4">
+      <stop offset="0" stop-color="#f3a7be"/>
+      <stop offset="0.33" stop-color="#fab7c8"/>
+      <stop offset="0.67" stop-color="#fec2cf"/>
+      <stop offset="1" stop-color="#fdc5cf"/>
+    </linearGradient>
+    <linearGradient id="right-tip-underlay-fill" gradientUnits="userSpaceOnUse" x1="1137.2" y1="950.9" x2="1079.3" y2="1011.9">
+      <stop offset="0" stop-color="#fecfda"/>
+      <stop offset="0.33" stop-color="#fddadf"/>
+      <stop offset="0.67" stop-color="#fdd2d9"/>
+      <stop offset="1" stop-color="#feb9c8"/>
+    </linearGradient>
+    <linearGradient id="right-inner-wave-fill" gradientUnits="userSpaceOnUse" x1="871.0" y1="1022.1" x2="943.7" y2="1077.9">
+      <stop offset="0" stop-color="#ef9fb9"/>
+      <stop offset="0.33" stop-color="#f3a9c0"/>
+      <stop offset="0.67" stop-color="#f6b0c4"/>
+      <stop offset="1" stop-color="#f7b4c4"/>
+    </linearGradient>
+    <linearGradient id="right-curl-underlayer-fill" gradientUnits="userSpaceOnUse" x1="1144.5" y1="807.8" x2="1032.3" y2="1065.2">
+      <stop offset="0" stop-color="#f7afc4"/>
+      <stop offset="0.33" stop-color="#fcc2d1"/>
+      <stop offset="0.67" stop-color="#fdd8dd"/>
+      <stop offset="1" stop-color="#fce0db"/>
+    </linearGradient>
+    <linearGradient id="ponytail-base-fill" gradientUnits="userSpaceOnUse" x1="1010.6" y1="164.3" x2="858.9" y2="228.9">
+      <stop offset="0" stop-color="#f1a9c2"/>
+      <stop offset="0.33" stop-color="#f5aec6"/>
+      <stop offset="0.67" stop-color="#f8b3ca"/>
+      <stop offset="1" stop-color="#fab6cd"/>
+    </linearGradient>
+    <linearGradient id="ponytail-mid-fold-fill" gradientUnits="userSpaceOnUse" x1="1052.7" y1="210.2" x2="1046.1" y2="526.1">
+      <stop offset="0" stop-color="#fbbbd0"/>
+      <stop offset="0.33" stop-color="#fcc1d5"/>
+      <stop offset="0.67" stop-color="#fdc6d9"/>
+      <stop offset="1" stop-color="#fccbdb"/>
+    </linearGradient>
+    <linearGradient id="crown-and-back-hair-fill" gradientUnits="userSpaceOnUse" x1="280.3" y1="313.6" x2="910.7" y2="859.9">
+      <stop offset="0" stop-color="#f2a8c2"/>
+      <stop offset="0.33" stop-color="#ea9cb6"/>
+      <stop offset="0.67" stop-color="#e796b1"/>
+      <stop offset="1" stop-color="#e896b2"/>
+    </linearGradient>
+    <linearGradient id="deep-rose-temple-fold-fill" gradientUnits="userSpaceOnUse" x1="1067.4" y1="557.9" x2="991.3" y2="598.5">
+      <stop offset="0" stop-color="#df8daa"/>
+      <stop offset="0.33" stop-color="#df8daa"/>
+      <stop offset="0.67" stop-color="#e290ad"/>
+      <stop offset="1" stop-color="#e998b4"/>
+    </linearGradient>
+    <linearGradient id="far-ponytail-fold-fill" gradientUnits="userSpaceOnUse" x1="1169.8" y1="444.2" x2="1149.6" y2="503.2">
+      <stop offset="0" stop-color="#f1a6bf"/>
+      <stop offset="0.33" stop-color="#f2a7c0"/>
+      <stop offset="0.67" stop-color="#f3a9c1"/>
+      <stop offset="1" stop-color="#f5acc3"/>
+    </linearGradient>
+    <linearGradient id="left-shoulder-hair-fill" gradientUnits="userSpaceOnUse" x1="298.2" y1="828.2" x2="336.1" y2="1034.5">
+      <stop offset="0" stop-color="#f2a6be"/>
+      <stop offset="0.33" stop-color="#fab9cd"/>
+      <stop offset="0.67" stop-color="#fecbd8"/>
+      <stop offset="1" stop-color="#fcd4dc"/>
+    </linearGradient>
+    <linearGradient id="right-shoulder-hair-fill" gradientUnits="userSpaceOnUse" x1="872.3" y1="877.9" x2="894.2" y2="1002.6">
+      <stop offset="0" stop-color="#ef9fba"/>
+      <stop offset="0.33" stop-color="#f8b3c8"/>
+      <stop offset="0.67" stop-color="#fdc3d3"/>
+      <stop offset="1" stop-color="#fccfda"/>
+    </linearGradient>
+    <linearGradient id="left-under-cheek-hair-fill" gradientUnits="userSpaceOnUse" x1="278.2" y1="692.5" x2="310.6" y2="892.8">
+      <stop offset="0" stop-color="#f9b2c8"/>
+      <stop offset="0.33" stop-color="#fcbfd1"/>
+      <stop offset="0.67" stop-color="#fdcdda"/>
+      <stop offset="1" stop-color="#fcdae3"/>
+    </linearGradient>
+    <linearGradient id="neck-fill" gradientUnits="userSpaceOnUse" x1="626.8" y1="974.9" x2="624.5" y2="1065.0">
+      <stop offset="0" stop-color="#fdaeb2"/>
+      <stop offset="0.33" stop-color="#fdc8c9"/>
+      <stop offset="0.67" stop-color="#fdddda"/>
+      <stop offset="1" stop-color="#fde5e0"/>
+    </linearGradient>
+    <linearGradient id="ivory-bust-fill" gradientUnits="userSpaceOnUse" x1="614.3" y1="1105.2" x2="613.2" y2="1200.2">
+      <stop offset="0" stop-color="#e9e2f8"/>
+      <stop offset="0.33" stop-color="#f0eafa"/>
+      <stop offset="0.67" stop-color="#f5effa"/>
+      <stop offset="1" stop-color="#f6effa"/>
+    </linearGradient>
+    <linearGradient id="left-shoulder-blue-fill" gradientUnits="userSpaceOnUse" x1="456.3" y1="1129.6" x2="368.9" y2="1164.5">
+      <stop offset="0" stop-color="#d1dffa"/>
+      <stop offset="0.33" stop-color="#d6e3fa"/>
+      <stop offset="0.67" stop-color="#d7e5fb"/>
+      <stop offset="1" stop-color="#d6e5fb"/>
+    </linearGradient>
+    <linearGradient id="right-shoulder-blue-fill" gradientUnits="userSpaceOnUse" x1="879.8" y1="1145.8" x2="792.7" y2="1148.7">
+      <stop offset="0" stop-color="#d7e3fb"/>
+      <stop offset="0.33" stop-color="#d7e4fb"/>
+      <stop offset="0.67" stop-color="#d6e4fb"/>
+      <stop offset="1" stop-color="#d4e1fa"/>
+    </linearGradient>
+    <linearGradient id="left-collar-underfold-fill" gradientUnits="userSpaceOnUse" x1="414.3" y1="1100.8" x2="412.3" y2="1108.6">
+      <stop offset="0" stop-color="#e3d1ee"/>
+      <stop offset="0.33" stop-color="#cfd5f5"/>
+      <stop offset="0.67" stop-color="#c4d6f8"/>
+      <stop offset="1" stop-color="#c6d4f7"/>
+    </linearGradient>
+    <linearGradient id="right-collar-underfold-fill" gradientUnits="userSpaceOnUse" x1="839.7" y1="1099.9" x2="842.0" y2="1108.9">
+      <stop offset="0" stop-color="#e1cdeb"/>
+      <stop offset="0.33" stop-color="#cbd1f3"/>
+      <stop offset="0.67" stop-color="#c0d3f7"/>
+      <stop offset="1" stop-color="#c6d5f7"/>
+    </linearGradient>
+    <linearGradient id="left-pleat-fill" gradientUnits="userSpaceOnUse" x1="515.1" y1="1153.8" x2="520.0" y2="1202.2">
+      <stop offset="0" stop-color="#8aaee8"/>
+      <stop offset="0.33" stop-color="#9abcef"/>
+      <stop offset="0.67" stop-color="#a5c6f3"/>
+      <stop offset="1" stop-color="#aac9f4"/>
+    </linearGradient>
+    <linearGradient id="right-pleat-fill" gradientUnits="userSpaceOnUse" x1="737.1" y1="1149.5" x2="735.9" y2="1201.6">
+      <stop offset="0" stop-color="#89aae5"/>
+      <stop offset="0.33" stop-color="#97b9ed"/>
+      <stop offset="0.67" stop-color="#a3c4f2"/>
+      <stop offset="1" stop-color="#a8c9f3"/>
+    </linearGradient>
+    <linearGradient id="central-blue-pleat-fill" gradientUnits="userSpaceOnUse" x1="623.9" y1="1121.9" x2="627.9" y2="1203.8">
+      <stop offset="0" stop-color="#86abe7"/>
+      <stop offset="0.33" stop-color="#97b9ee"/>
+      <stop offset="0.67" stop-color="#a2c4f2"/>
+      <stop offset="1" stop-color="#a8c9f4"/>
+    </linearGradient>
+    <linearGradient id="central-light-fold-fill" gradientUnits="userSpaceOnUse" x1="637.6" y1="1125.2" x2="619.5" y2="1202.4">
+      <stop offset="0" stop-color="#9dc1f1"/>
+      <stop offset="0.33" stop-color="#a8c9f5"/>
+      <stop offset="0.67" stop-color="#aecdf6"/>
+      <stop offset="1" stop-color="#afcef5"/>
+    </linearGradient>
+    <linearGradient id="blue-choker-fill" gradientUnits="userSpaceOnUse" x1="627.3" y1="994.6" x2="625.6" y2="1020.8">
+      <stop offset="0" stop-color="#3b4378"/>
+      <stop offset="0.33" stop-color="#3e487c"/>
+      <stop offset="0.67" stop-color="#404c81"/>
+      <stop offset="1" stop-color="#434f86"/>
+    </linearGradient>
+    <linearGradient id="left-ivory-collar-fill" gradientUnits="userSpaceOnUse" x1="519.3" y1="1032.7" x2="504.8" y2="1152.0">
+      <stop offset="0" stop-color="#f6eef9"/>
+      <stop offset="0.33" stop-color="#f7f1fb"/>
+      <stop offset="0.67" stop-color="#f7f2fb"/>
+      <stop offset="1" stop-color="#f7f1fb"/>
+    </linearGradient>
+    <linearGradient id="right-ivory-collar-fill" gradientUnits="userSpaceOnUse" x1="739.0" y1="1032.8" x2="743.8" y2="1153.5">
+      <stop offset="0" stop-color="#f6eff9"/>
+      <stop offset="0.33" stop-color="#f7f1fb"/>
+      <stop offset="0.67" stop-color="#f7f1fb"/>
+      <stop offset="1" stop-color="#f6f0fb"/>
+    </linearGradient>
+    <linearGradient id="left-sky-collar-trim-fill" gradientUnits="userSpaceOnUse" x1="419.8" y1="1075.1" x2="542.5" y2="1133.4">
+      <stop offset="0" stop-color="#d1e4fb"/>
+      <stop offset="0.33" stop-color="#c7dcfa"/>
+      <stop offset="0.67" stop-color="#bbd6f9"/>
+      <stop offset="1" stop-color="#b0d1f8"/>
+    </linearGradient>
+    <linearGradient id="right-sky-collar-trim-fill" gradientUnits="userSpaceOnUse" x1="805.9" y1="1053.6" x2="740.4" y2="1143.1">
+      <stop offset="0" stop-color="#cee1fb"/>
+      <stop offset="0.33" stop-color="#c5dcfa"/>
+      <stop offset="0.67" stop-color="#bed8f9"/>
+      <stop offset="1" stop-color="#b8d4f9"/>
+    </linearGradient>
+    <linearGradient id="gold-star-pendant-fill" gradientUnits="userSpaceOnUse" x1="617.6" y1="1027.3" x2="635.8" y2="1069.1">
+      <stop offset="0" stop-color="#e6bb8c"/>
+      <stop offset="0.33" stop-color="#e1b587"/>
+      <stop offset="0.67" stop-color="#dfb284"/>
+      <stop offset="1" stop-color="#e0b485"/>
+    </linearGradient>
+    <linearGradient id="peach-face-fill" gradientUnits="userSpaceOnUse" x1="623.9" y1="581.8" x2="594.6" y2="956.6">
+      <stop offset="0" stop-color="#fde1db"/>
+      <stop offset="0.33" stop-color="#fde5df"/>
+      <stop offset="0.67" stop-color="#fde7e1"/>
+      <stop offset="1" stop-color="#fde6e0"/>
+    </linearGradient>
+    <linearGradient id="left-eye-fill" gradientUnits="userSpaceOnUse" x1="500.3" y1="663.4" x2="446.3" y2="800.9">
+      <stop offset="0" stop-color="#7f4155"/>
+      <stop offset="0.33" stop-color="#834257"/>
+      <stop offset="0.67" stop-color="#7d4054"/>
+      <stop offset="1" stop-color="#6e3b4d"/>
+    </linearGradient>
+    <linearGradient id="right-eye-fill" gradientUnits="userSpaceOnUse" x1="765.9" y1="656.2" x2="792.6" y2="807.7">
+      <stop offset="0" stop-color="#7b3f53"/>
+      <stop offset="0.33" stop-color="#834257"/>
+      <stop offset="0.67" stop-color="#7d4055"/>
+      <stop offset="1" stop-color="#6c394c"/>
+    </linearGradient>
+    <linearGradient id="mouth-fill" gradientUnits="userSpaceOnUse" x1="631.6" y1="848.8" x2="622.1" y2="856.7">
+      <stop offset="0" stop-color="#733f52"/>
+      <stop offset="0.33" stop-color="#6b394d"/>
+      <stop offset="0.67" stop-color="#6e3a4d"/>
+      <stop offset="1" stop-color="#794154"/>
+    </linearGradient>
+    <linearGradient id="right-side-ribbon-fill" gradientUnits="userSpaceOnUse" x1="1245.3" y1="433.2" x2="989.7" y2="900.5">
+      <stop offset="0" stop-color="#f9b1c7"/>
+      <stop offset="0.33" stop-color="#fcbfd1"/>
+      <stop offset="0.67" stop-color="#fdcfdc"/>
+      <stop offset="1" stop-color="#fcd8e3"/>
+    </linearGradient>
+    <linearGradient id="right-peach-end-fill" gradientUnits="userSpaceOnUse" x1="988.2" y1="1115.3" x2="1104.7" y2="1159.8">
+      <stop offset="0" stop-color="#fddfda"/>
+      <stop offset="0.33" stop-color="#fdddd9"/>
+      <stop offset="0.67" stop-color="#fdd1cf"/>
+      <stop offset="1" stop-color="#fdbcbd"/>
+    </linearGradient>
+    <linearGradient id="right-peach-tip-light-fill" gradientUnits="userSpaceOnUse" x1="1055.2" y1="1030.1" x2="911.1" y2="1184.1">
+      <stop offset="0" stop-color="#fcb9bd"/>
+      <stop offset="0.33" stop-color="#fdd5d4"/>
+      <stop offset="0.67" stop-color="#fde2dd"/>
+      <stop offset="1" stop-color="#fce1d9"/>
+    </linearGradient>
+    <linearGradient id="left-top-sweep-fill" gradientUnits="userSpaceOnUse" x1="355.6" y1="178.6" x2="182.7" y2="585.8">
+      <stop offset="0" stop-color="#f5aac3"/>
+      <stop offset="0.33" stop-color="#fabed2"/>
+      <stop offset="0.67" stop-color="#fdccdc"/>
+      <stop offset="1" stop-color="#fccbdb"/>
+    </linearGradient>
+    <linearGradient id="left-swept-lock-fill" gradientUnits="userSpaceOnUse" x1="378.0" y1="571.4" x2="133.4" y2="593.7">
+      <stop offset="0" stop-color="#fbbed4"/>
+      <stop offset="0.33" stop-color="#fcbed2"/>
+      <stop offset="0.67" stop-color="#fdcbda"/>
+      <stop offset="1" stop-color="#fcdde7"/>
+    </linearGradient>
+    <linearGradient id="left-temple-shadow-fill" gradientUnits="userSpaceOnUse" x1="455.5" y1="258.3" x2="394.5" y2="634.8">
+      <stop offset="0" stop-color="#f1a4be"/>
+      <stop offset="0.33" stop-color="#f7afc7"/>
+      <stop offset="0.67" stop-color="#fab3ca"/>
+      <stop offset="1" stop-color="#f7b0c7"/>
+    </linearGradient>
+    <linearGradient id="left-face-framing-lock-fill" gradientUnits="userSpaceOnUse" x1="560.1" y1="423.5" x2="229.2" y2="556.0">
+      <stop offset="0" stop-color="#f5a8c0"/>
+      <stop offset="0.33" stop-color="#fab8ce"/>
+      <stop offset="0.67" stop-color="#fdc3d6"/>
+      <stop offset="1" stop-color="#fcc8d8"/>
+    </linearGradient>
+    <linearGradient id="right-side-swept-lock-fill" gradientUnits="userSpaceOnUse" x1="1028.3" y1="410.4" x2="764.0" y2="797.9">
+      <stop offset="0" stop-color="#f7b0c7"/>
+      <stop offset="0.33" stop-color="#fab8cd"/>
+      <stop offset="0.67" stop-color="#fdc4d5"/>
+      <stop offset="1" stop-color="#fdd2de"/>
+    </linearGradient>
+    <linearGradient id="right-front-fold-shadow-fill" gradientUnits="userSpaceOnUse" x1="950.0" y1="774.9" x2="982.4" y2="779.2">
+      <stop offset="0" stop-color="#fccbd9"/>
+      <stop offset="0.33" stop-color="#fbbbce"/>
+      <stop offset="0.67" stop-color="#f3a7c0"/>
+      <stop offset="1" stop-color="#e491af"/>
+    </linearGradient>
+    <linearGradient id="right-fringe-shadow-fill" gradientUnits="userSpaceOnUse" x1="853.0" y1="440.9" x2="694.4" y2="469.6">
+      <stop offset="0" stop-color="#f7b0c6"/>
+      <stop offset="0.33" stop-color="#f4abc2"/>
+      <stop offset="0.67" stop-color="#f0a5be"/>
+      <stop offset="1" stop-color="#eb9db8"/>
+    </linearGradient>
+    <linearGradient id="right-face-framing-lock-fill" gradientUnits="userSpaceOnUse" x1="860.7" y1="256.7" x2="922.4" y2="782.8">
+      <stop offset="0" stop-color="#ec9db7"/>
+      <stop offset="0.33" stop-color="#f5acc4"/>
+      <stop offset="0.67" stop-color="#fbbed1"/>
+      <stop offset="1" stop-color="#fdd0de"/>
+    </linearGradient>
+    <linearGradient id="central-bangs-swept-tips-fill" gradientUnits="userSpaceOnUse" x1="447.7" y1="568.8" x2="708.4" y2="618.1">
+      <stop offset="0" stop-color="#f5aac3"/>
+      <stop offset="0.33" stop-color="#f9b2c8"/>
+      <stop offset="0.67" stop-color="#fbb8cc"/>
+      <stop offset="1" stop-color="#fcbcce"/>
+    </linearGradient>
+    <linearGradient id="central-bangs-main-lock-fill" gradientUnits="userSpaceOnUse" x1="677.2" y1="268.3" x2="651.6" y2="653.6">
+      <stop offset="0" stop-color="#f0a6bf"/>
+      <stop offset="0.33" stop-color="#f7afc7"/>
+      <stop offset="0.67" stop-color="#f9b2c8"/>
+      <stop offset="1" stop-color="#f6adc2"/>
+    </linearGradient>
+    <linearGradient id="central-sweep-soft-occlusion-fill" gradientUnits="userSpaceOnUse" x1="616.9" y1="555.4" x2="617.1" y2="571.0">
+      <stop offset="0" stop-color="#f2a2bc"/>
+      <stop offset="0.33" stop-color="#f3a4bd"/>
+      <stop offset="0.67" stop-color="#f4a7bf"/>
+      <stop offset="1" stop-color="#f7aac3"/>
+    </linearGradient>
+    <linearGradient id="central-sweep-highlight-fill" gradientUnits="userSpaceOnUse" x1="534.8" y1="286.1" x2="550.3" y2="562.6">
+      <stop offset="0" stop-color="#fbb6cd"/>
+      <stop offset="0.33" stop-color="#fcbfd3"/>
+      <stop offset="0.67" stop-color="#fdc7d9"/>
+      <stop offset="1" stop-color="#fdcfdd"/>
+    </linearGradient>
+    <linearGradient id="top-curl-fill" gradientUnits="userSpaceOnUse" x1="495.0" y1="80.2" x2="553.6" y2="238.0">
+      <stop offset="0" stop-color="#fdc5da"/>
+      <stop offset="0.33" stop-color="#fcc5da"/>
+      <stop offset="0.67" stop-color="#fcc2d7"/>
+      <stop offset="1" stop-color="#fdbed2"/>
+    </linearGradient>
+    <linearGradient id="top-curl-turn-fill" gradientUnits="userSpaceOnUse" x1="605.0" y1="39.2" x2="709.0" y2="94.7">
+      <stop offset="0" stop-color="#ec9bb6"/>
+      <stop offset="0.33" stop-color="#ec9cb7"/>
+      <stop offset="0.67" stop-color="#ed9eb9"/>
+      <stop offset="1" stop-color="#eea0ba"/>
+    </linearGradient>
+    <linearGradient id="feather-soft-occlusion-fill" gradientUnits="userSpaceOnUse" x1="865.0" y1="433.2" x2="884.1" y2="452.9">
+      <stop offset="0" stop-color="#f2a8c1"/>
+      <stop offset="0.33" stop-color="#f0a1bc"/>
+      <stop offset="0.67" stop-color="#f09fbb"/>
+      <stop offset="1" stop-color="#f0a1bc"/>
+    </linearGradient>
+    <linearGradient id="ivory-wing-clip-fill" gradientUnits="userSpaceOnUse" x1="917.2" y1="295.3" x2="866.3" y2="446.0">
+      <stop offset="0" stop-color="#fbf5fc"/>
+      <stop offset="0.33" stop-color="#faf3fb"/>
+      <stop offset="0.67" stop-color="#f9f1fa"/>
+      <stop offset="1" stop-color="#f9f1fa"/>
+    </linearGradient>
+    <linearGradient id="crescent-soft-occlusion-fill" gradientUnits="userSpaceOnUse" x1="988.9" y1="425.6" x2="888.4" y2="524.3">
+      <stop offset="0" stop-color="#e897b3"/>
+      <stop offset="0.33" stop-color="#ea9cb7"/>
+      <stop offset="0.67" stop-color="#eda1bc"/>
+      <stop offset="1" stop-color="#f1a8c1"/>
+    </linearGradient>
+    <linearGradient id="ice-blue-crescent-fill" gradientUnits="userSpaceOnUse" x1="950.2" y1="451.9" x2="958.0" y2="468.9">
+      <stop offset="0" stop-color="#d4f2fe"/>
+      <stop offset="0.33" stop-color="#cbedfd"/>
+      <stop offset="0.67" stop-color="#bde7fd"/>
+      <stop offset="1" stop-color="#b1e2fd"/>
+    </linearGradient>
+    <linearGradient id="crescent-light-fold-fill" gradientUnits="userSpaceOnUse" x1="933.6" y1="405.3" x2="939.3" y2="483.0">
+      <stop offset="0" stop-color="#def7fe"/>
+      <stop offset="0.33" stop-color="#d6f2fd"/>
+      <stop offset="0.67" stop-color="#cbedfd"/>
+      <stop offset="1" stop-color="#bde7fd"/>
+    </linearGradient>
+  </defs>
+  <g clip-path="url(#icon-rounded-frame)">
+    <rect id="blush-pink-background" x="0" y="0" width="1254" height="1254" fill="#fbe3eb"/>
+    <g id="portrait-scale" transform="translate(-84.65 -22.00) scale(1.1350)">
+      <g id="portrait" clip-path="url(#portrait-outline)">
+    <g id="hair-behind-face">
+      <rect id="hair-base" x="0" y="0" width="1254" height="1254" fill="url(#hair-base-fill)"/>
+      <path id="outer-left-strand" d="M 156 511 C 185 509 221 544 222 593 C 202 676 178 723 137 755 C 108 776 76 813 72 847 C 69 865 75 883 88 896 C 40 873 20 825 44 774 C 58 741 83 712 103 678 C 135 622 143 583 156 511 Z" fill="url(#outer-left-strand-fill)"/>
+      <path id="left-wave" d="M 137 747 C 166 754 196 738 210 724 C 214 767 206 818 185 852 C 158 900 122 932 97 961 C 73 925 83 875 111 820 C 123 795 135 768 137 747 Z" fill="url(#left-wave-fill)"/>
+      <path id="left-bottom-hair" d="M 251 738 C 275 815 268 869 241 926 C 209 995 158 1038 159 1106 C 159 1137 176 1178 205 1200 L 139 1223 L 88 1154 L 24 1170 L 22 1017 C 61 972 135 945 177 892 C 213 847 224 778 210 720 Z" fill="url(#left-bottom-hair-fill)"/>
+      <path id="left-bottom-hair-light" d="M 208 750 C 219 744 229 735 235 728 C 245 757 251 799 247 834 C 241 883 224 912 198 937 C 162 970 113 989 87 1019 C 56 1057 65 1115 102 1146 L 66 1150 L 22 1146 L 23 1038 C 53 992 123 952 162 905 C 198 862 213 811 208 750 Z" fill="url(#left-bottom-hair-light-fill)"/>
+      <path id="peach-left-tip" d="M 268 842 C 276 919 211 986 222 1072 C 232 1126 267 1178 326 1188 L 333 1224 L 185 1234 C 154 1187 142 1130 163 1081 C 181 1036 217 984 236 931 C 249 894 252 857 268 842 Z" fill="url(#peach-left-tip-fill)"/>
+      <path id="left-curl-inner" d="M 248 784 C 273 833 286 892 284 960 C 282 1036 302 1094 364 1109 C 319 1129 265 1117 242 1087 C 218 1058 218 1027 223 998 C 232 943 248 898 248 845 C 249 822 247 801 248 784 Z" fill="url(#left-curl-inner-fill)"/>
+      <path id="far-right-hair" d="M 1014 254 C 1130 263 1190 367 1224 486 L 1237 784 C 1210 790 1174 793 1151 793 C 1157 858 1214 898 1218 949 C 1221 981 1201 1008 1174 1017 C 1191 988 1188 954 1160 912 C 1167 965 1152 1011 1128 1054 C 1173 1173 1107 1204 914 1248 C 884 1158 805 1108 825 1038 C 836 982 868 919 885 835 C 914 696 955 518 1014 254 Z" fill="url(#far-right-hair-fill)"/>
+      <path id="right-tendril-light" d="M 1143 781 C 1161 792 1152 834 1173 869 C 1204 921 1214 934 1213 959 C 1215 987 1192 1011 1173 1017 C 1197 982 1184 949 1159 909 C 1128 863 1116 826 1143 781 Z" fill="url(#right-tendril-light-fill)"/>
+      <path id="right-tip-underlay" d="M 1070 836 C 1098 862 1082 908 1109 936 C 1149 978 1190 1007 1189 1056 C 1189 1111 1147 1144 1109 1151 C 1152 1114 1132 1061 1090 1024 C 1021 974 977 952 984 910 C 990 875 1027 851 1070 836 Z" fill="url(#right-tip-underlay-fill)"/>
+      <path id="right-inner-wave" d="M 1033 718 C 982 775 923 835 924 925 C 927 981 951 1016 948 1054 C 946 1090 918 1127 902 1168 C 911 1098 835 1083 858 1029 C 875 981 911 937 929 852 C 947 786 989 738 1033 718 Z" fill="url(#right-inner-wave-fill)"/>
+      <path id="right-curl-underlayer" d="M 1147 755 C 1101 826 1051 912 1101 966 C 1127 994 1185 1033 1188 1070 C 1177 1126 1149 1154 1091 1167 C 1053 1175 1014 1178 1001 1203 C 995 1215 1005 1225 1018 1231 L 928 1242 C 873 1196 900 1140 932 1107 C 965 1074 1016 1053 1017 1006 C 1017 963 978 921 1000 874 C 1030 820 1088 785 1147 755 Z" fill="url(#right-curl-underlayer-fill)"/>
+      <path id="ponytail-base" d="M 828 233 C 855 173 888 160 923 156 C 958 128 1013 130 1052 158 C 1105 196 1119 273 1128 334 C 1154 444 1117 557 1012 635 C 1048 592 1078 526 1077 477 C 1073 404 1035 330 985 280 C 948 241 907 221 878 246 Z" fill="url(#ponytail-base-fill)"/>
+      <path id="ponytail-luminous-fold" d="M 877 246 C 880 191 910 148 964 136 C 1000 130 1037 144 1061 167 C 1107 207 1124 268 1124 310 C 1092 260 1039 225 991 207 C 939 188 902 197 877 246 Z" fill="#fcc2d6"/>
+      <path id="ponytail-mid-fold" d="M 878 246 C 906 192 948 188 994 207 C 1078 235 1110 284 1124 336 C 1141 447 1104 555 1012 635 C 1055 573 1087 510 1075 451 C 1063 380 1034 326 989 282 C 945 240 905 220 878 246 Z" fill="url(#ponytail-mid-fold-fill)"/>
+      <path id="crown-and-back-hair" d="M 151 547 C 177 418 200 354 279 275 C 357 198 448 167 533 152 C 683 130 816 180 910 271 C 1006 361 1069 493 1075 609 C 1081 704 1014 759 979 839 C 946 924 912 983 846 1020 C 806 1042 745 1021 684 1002 C 640 989 582 982 536 1009 C 493 1034 454 1057 414 1038 C 347 1008 278 944 235 857 C 189 764 160 655 151 547 Z" fill="url(#crown-and-back-hair-fill)"/>
+      <path id="deep-rose-temple-fold" d="M 935 357 C 978 401 1001 468 1021 536 C 1034 577 1035 598 1034 632 C 1034 664 1028 704 1056 734 C 1069 713 1071 682 1060 648 C 1048 607 1056 569 1051 537 C 1046 487 987 389 935 357 Z" fill="url(#deep-rose-temple-fold-fill)"/>
+      <path id="far-ponytail-fold" d="M 1125 395 C 1144 431 1167 466 1183 506 C 1193 531 1199 553 1204 573 C 1193 545 1178 525 1161 506 C 1145 477 1135 442 1125 395 Z" fill="url(#far-ponytail-fold-fill)"/>
+      <path id="left-shoulder-hair" d="M 241 726 C 284 743 327 779 352 824 C 363 883 349 947 384 1001 C 398 1023 416 1032 436 1035 C 388 1048 331 1015 300 980 C 252 926 255 858 241 806 C 234 780 233 755 241 726 Z" fill="url(#left-shoulder-hair-fill)"/>
+      <path id="right-shoulder-hair" d="M 969 712 C 995 789 970 867 936 932 C 903 995 855 1029 812 1021 C 793 1018 778 1009 771 997 C 816 1011 855 949 870 909 C 888 861 893 802 915 755 Z" fill="url(#right-shoulder-hair-fill)"/>
+      <path id="left-under-cheek-hair" d="M 271 608 C 310 652 349 722 354 779 C 366 833 381 866 407 907 C 348 904 286 868 253 810 C 226 763 233 706 271 608 Z" fill="url(#left-under-cheek-hair-fill)"/>
+    </g>
+    <g id="collar-and-neck">
+      <path id="neck" d="M 570 946 L 683 946 L 682 976 C 683 1008 703 1019 732 1029 L 628 1106 L 520 1030 C 546 1020 569 1004 570 979 Z" fill="url(#neck-fill)"/>
+      <path id="ivory-bust" d="M 525 1021 L 627 1086 L 729 1020 C 795 1051 847 1084 877 1129 C 899 1159 907 1179 914 1198 C 866 1210 744 1219 628 1219 C 507 1219 393 1211 318 1194 C 353 1153 395 1114 421 1091 C 450 1063 489 1042 525 1021 Z" fill="url(#ivory-bust-fill)"/>
+      <path id="left-shoulder-blue" d="M 415 1085 C 460 1090 487 1112 482 1137 C 451 1160 397 1188 355 1177 C 372 1157 393 1122 415 1085 Z" fill="url(#left-shoulder-blue-fill)"/>
+      <path id="right-shoulder-blue" d="M 837 1084 C 794 1090 763 1114 770 1137 C 802 1162 856 1187 897 1178 C 880 1157 860 1121 837 1084 Z" fill="url(#right-shoulder-blue-fill)"/>
+      <path id="left-collar-underfold" d="M 385.5 1083 C 434 1097 461 1109 483 1139 C 458 1131 428 1117 405 1109 C 397 1101 390 1091 385.5 1083 Z" fill="url(#left-collar-underfold-fill)"/>
+      <path id="right-collar-underfold" d="M 868 1083 C 820 1097 793 1109 770 1140 C 796 1131 826 1117 850 1109 C 858 1101 863 1091 868 1083 Z" fill="url(#right-collar-underfold-fill)"/>
+      <path id="left-pleat" d="M 614 1090 C 581 1119 545 1132 502 1143 L 465 1207 L 539 1213 C 557 1168 581 1115 614 1090 Z" fill="url(#left-pleat-fill)"/>
+      <path id="right-pleat" d="M 640 1090 C 674 1119 713 1131 752 1144 L 789 1208 L 715 1213 C 697 1168 674 1115 640 1090 Z" fill="url(#right-pleat-fill)"/>
+      <path id="central-blue-pleat" d="M 626 1089 C 648 1128 670 1164 688 1214 L 566 1214 C 584 1168 603 1121 626 1089 Z" fill="url(#central-blue-pleat-fill)"/>
+      <path id="central-light-fold" d="M 626.5 1091 C 636 1132 640 1169 645 1212 L 608 1212 C 613 1163 620 1127 626.5 1091 Z" fill="url(#central-light-fold-fill)"/>
+      <path id="blue-choker" d="M 570 987 C 589 1004 663 1005 683 987 C 686 985 687 990 688 996 L 693 1012 C 669 1029 593 1032 560 1012 L 565 994 C 566 990 567 985 570 987 Z" fill="url(#blue-choker-fill)"/>
+      <path id="left-ivory-collar" d="M 525 1017.5 C 489 1038 435 1060 385.5 1083 C 437 1108 488 1148 523 1168 Q 527 1171 531 1166 C 560 1141 588 1110 615 1086 C 579 1070 553 1042 525 1017.5 Z" fill="url(#left-ivory-collar-fill)"/>
+      <path id="right-ivory-collar" d="M 729 1017.5 C 766 1038 819 1060 868 1083 C 818 1107 766 1148 731 1168 Q 727 1171 723 1166 C 694 1141 667 1110 639 1086 C 675 1070 701 1042 729 1017.5 Z" fill="url(#right-ivory-collar-fill)"/>
+      <path id="left-sky-collar-trim" d="M 424 1065 C 457 1083 500 1113 525 1116.5 C 555 1110 578 1093 599 1077 L 602.5 1079 C 582 1098 547 1128 526 1139.8 C 494 1131 453 1095 402.5 1075.5 Z" fill="url(#left-sky-collar-trim-fill)"/>
+      <path id="right-sky-collar-trim" d="M 830 1065 C 797 1083 754 1113 729 1116.5 C 699 1110 677 1093 655 1077 L 651.5 1079 C 672 1098 708 1128 728 1139.8 C 760 1131 801 1095 851.5 1075.5 Z" fill="url(#right-sky-collar-trim-fill)"/>
+      <path id="gold-star-pendant" d="M 623.4 1013.5 Q 627 1004.7 630.6 1013.5 L 638.6 1037.6 L 658 1046 Q 664.5 1049.7 658 1053 L 638.7 1060.8 L 630.7 1082 Q 627 1090 623.2 1082 L 615.2 1060.8 L 595.7 1053 Q 589.1 1049.7 595.7 1046 L 615.3 1037.6 Z" fill="url(#gold-star-pendant-fill)"/>
+    </g>
+    <g id="face">
+      <path id="peach-face" d="M 333 641 C 334 544 375 459 454 404 C 548 338 655 356 749 393 C 854 435 906 531 905 645 C 904 738 894 839 850 901 C 802 950 712 972 628 971.5 C 532 971.8 447 952 389 904 C 347 869 325 768 333 641 Z" fill="url(#peach-face-fill)"/>
+      <path id="left-eye" d="M 473.4 643.5 C 446.4 643.5 433.3 671.2 433 729.3 C 432.7 783 442.2 820.9 473.5 820.9 C 502.9 820.9 514.1 785.2 514 729.4 C 513.8 672.7 500.1 643.5 473.4 643.5 Z" fill="url(#left-eye-fill)"/>
+      <path id="right-eye" d="M 779.1 643.5 C 752.4 643.5 739.2 671.2 739.3 729.3 C 739.4 783 749.3 820.9 779.2 820.9 C 809.5 820.9 819.2 784.8 819.1 729.4 C 819 673 806 643.5 779.1 643.5 Z" fill="url(#right-eye-fill)"/>
+      <ellipse id="left-blush" cx="443.6" cy="850.2" rx="54" ry="33.8" fill="#feb0bf"/>
+      <ellipse id="right-blush" cx="807.6" cy="850.2" rx="54" ry="33.8" fill="#feb1bf"/>
+      <ellipse id="mouth" cx="626.9" cy="852.7" rx="7.4" ry="7.4" fill="url(#mouth-fill)"/>
+    </g>
+    <g id="hairstyle">
+      <path id="right-side-ribbon" d="M 1118 308 C 1179 412 1215 500 1204 598 C 1202 691 1149 751 1072 797 C 1002 839 960 887 970 934 C 990 975 1047 1003 1081 1038 C 1118 1075 1148 1132 1109 1150 C 1077 1165 1034 1162 1009 1182 C 989 1199 978 1216 1004 1230 C 976 1231 953 1220 945 1207 C 933 1174 962 1155 1010 1136 C 1067 1115 1089 1086 1069 1050 C 1040 1011 969 963 956 918 C 942 877 963 811 1014 753 C 1067 697 1125 660 1161 599 C 1203 526 1170 438 1131 377 Z" fill="url(#right-side-ribbon-fill)"/>
+      <path id="right-peach-end" d="M 969 902 C 970 944 998 971 1039 992 C 1088 1024 1119 1071 1128 1109 C 1135 1143 1106 1154 1075 1162 C 1033 1173 989 1182 998 1211 C 1000 1220 1011 1228 1019 1233 C 985 1230 951 1217 950 1194 C 949 1166 983 1149 1013 1135 C 1051 1118 1083 1093 1081 1066 C 1079 1034 1041 1005 1007 981 C 982 961 969 935 969 902 Z" fill="url(#right-peach-end-fill)"/>
+      <path id="right-peach-tip-light" d="M 978 960 C 1017 987 1093 1028 1071 1081 C 1058 1113 1017 1127 978 1146 C 940 1165 916 1198 941 1225 C 903 1209 892 1180 907 1143 C 924 1103 961 1085 989 1057 C 1028 1019 1017 989 978 960 Z" fill="url(#right-peach-tip-light-fill)"/>
+      <path id="left-top-sweep" d="M 526 208 C 425 226 332 297 272 365 C 225 423 202 480 157 522 C 134 541 104 547 83 540 C 106 577 170 591 221 546 C 256 510 267 472 307 422 C 372 343 450 259 526 208 Z" fill="url(#left-top-sweep-fill)"/>
+      <path id="left-swept-lock" d="M 553 232 C 473 218 383 280 317 351 C 243 433 223 510 208 595 C 194 670 160 734 113 746.7 C 157 773 207 751 241 699 C 267 665 274 621 281 576 C 296 487 334 432 401 357 C 454 296 497 251 553 232 Z" fill="url(#left-swept-lock-fill)"/>
+      <path id="left-temple-shadow" d="M 581 245 C 519 226 469 262 421 328 C 365 402 341 519 347 662 C 404 618 443 558 463 505 C 493 429 520 311 581 245 Z" fill="url(#left-temple-shadow-fill)"/>
+      <path id="left-face-framing-lock" d="M 550 237 C 478 207 359 304 295 431 C 252 518 239 621 274 699 C 303 764 360 801 418 801 C 368 770 346 712 346 641 C 346 558 370 469 409 392 C 451 309 498 258 550 237 Z" fill="url(#left-face-framing-lock-fill)"/>
+      <path id="right-side-swept-lock" d="M 606 247 C 640 210 671 197 704 204 C 783 215 866 289 923 361 C 988 453 1032 610 1018 709 C 1010 771 961 857 893 884 C 872 892 851 896 837 895 C 883 865 894 807 891 748 C 888 672 852 604 805 554 C 750 490 705 411 673 347 C 649 301 626 265 606 245 Z" fill="url(#right-side-swept-lock-fill)"/>
+      <path id="right-front-fold-shadow" d="M 967 655 C 973 699 984 725 989 753 C 996 798 952 849 911 875 C 937 846 946 812 955 774 C 967 728 966 689 967 655 Z" fill="url(#right-front-fold-shadow-fill)"/>
+      <path id="right-fringe-shadow" d="M 591 248 C 639 217 678 215 710 232 C 770 263 832 340 864 417 C 897 492 900 589 892 679 C 835 646 791 586 751 509 C 713 442 688 333 638 278 C 623 262 604 254 591 248 Z" fill="url(#right-fringe-shadow-fill)"/>
+      <path id="right-face-framing-lock" d="M 708 238 C 805 257 892 354 935 456 C 973 545 978 634 960 706 C 946 769 893 815 829 803 C 875 784 889 724 891 674 C 898 580 868 470 820 383 C 788 324 752 279 708 238 Z" fill="url(#right-face-framing-lock-fill)"/>
+      <path id="central-bangs-swept-tips" d="M 593 244 C 527 240 485 313 471 398 C 454 474 458 555 488 621 C 510 672 540 699 579 710 C 552 675 536 625 538 555 C 550 618 573 682 617 718 C 650 745 691 750 724 744 C 690 715 660 643 637 552 C 609 465 671 324 593 244 Z" fill="url(#central-bangs-swept-tips-fill)"/>
+      <path id="central-bangs-main-lock" d="M 587 244 C 654 234 709 292 742 379 C 769 455 764 546 749 608 C 740 646 721 679 704 697 C 664 655 649 603 627 541 C 605 482 567 424 553 372 C 537 310 554 267 587 244 Z" fill="url(#central-bangs-main-lock-fill)"/>
+      <path id="central-sweep-soft-occlusion" d="M 593 245 C 549 263 494 324 486 385 C 473 475 527 537 592 564 C 621 576 666 580 695 564 C 616 550 556 484 546 409 C 537 342 555 279 593 245 Z" fill="url(#central-sweep-soft-occlusion-fill)"/>
+      <path id="central-sweep-highlight" d="M 594 244 C 541 265 494 328 489 391 C 482 470 520 523 581 549 C 619 565 661 572 696 565 C 614 546 556 480 546 403 C 539 343 554 280 594 244 Z" fill="url(#central-sweep-highlight-fill)"/>
+      <path id="top-curl" d="M 605 249 C 541 245 479 215 466 169 C 446 108 524 36 609 32 C 667 28 719 55 716 93 C 713 117 692 134 671 140 C 701 104 661 61 617 63 C 596 63 575 72 563 81 C 521 131 530 204 605 249 Z" fill="url(#top-curl-fill)"/>
+      <path id="top-curl-turn" d="M 561 82 C 579 57 603 42 628 33 C 673 30 719 57 717 94 C 715 116 693 136 671 140 C 701 103 656 60 613 64 C 595 65 575 73 561 82 Z" fill="url(#top-curl-turn-fill)"/>
+    </g>
+    <g id="hair-ornaments">
+      <path id="feather-soft-occlusion" d="M 809 401 C 811 397 832 374 856 369 C 905 347 949 315 960 312 C 979 318 967 354 946 370 C 963 375 952 397 925 415 C 928 427 910 448 890 452 C 869 456 859 451 854 447 C 835 463 810 450 805 431 C 803 421 805 409 809 401 Z" fill="url(#feather-soft-occlusion-fill)"/>
+      <path id="ivory-wing-clip" d="M 954 293 C 967 283 972 309 970.5 322 C 969.2 343 956.5 357 937 368 C 949 365.7 955 368.4 951.4 381.4 C 947.3 396.7 925.3 409.2 903.2 411.2 C 918 414 920.6 421.3 913.8 429.2 C 900.5 446.6 872.2 447.4 855.5 432.1 C 851.1 444 835.1 450.6 822.3 443.5 C 805.3 434.9 802.3 419.4 808.2 402.8 C 816.5 376 838.3 358.2 871 345.6 C 914.7 328.5 935.8 307.1 954 293 Z" fill="url(#ivory-wing-clip-fill)"/>
+      <path id="crescent-soft-occlusion" d="M 992 376 C 1004 417 990 458 964 478 C 932 503 881 510 840 486.7 C 879 488 925 467 952 442 C 976 420 987 393 992 376 Z" fill="url(#crescent-soft-occlusion-fill)"/>
+      <path id="ice-blue-crescent" d="M 992.9 363.5 C 1002 401 994 437 971.4 461.2 C 943.6 490 888.1 503.1 838 485.8 C 889.1 484.3 938.4 457 966.8 420.5 C 981.4 401.6 989.2 382.6 992.9 363.5 Z" fill="url(#ice-blue-crescent-fill)"/>
+      <path id="crescent-light-fold" d="M 992.9 363.5 C 997.8 389.5 989.6 421.5 970.7 443.1 C 947.8 468.9 910.2 487.9 874.3 493.1 C 861.6 492.4 847.4 489.1 838 485.8 C 889.1 484.3 938.4 457 966.8 420.5 C 981.4 401.6 989.2 382.6 992.9 363.5 Z" fill="url(#crescent-light-fold-fill)"/>
+    </g>
+  </g>
+    </g>
+  </g>
+</svg>

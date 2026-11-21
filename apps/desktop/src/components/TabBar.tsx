@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from 'react';
 import {
   Copy,
   Disc3,
-  Download,
   Film,
   Minus,
   Moon,
@@ -13,6 +12,7 @@ import {
   Tv,
   X,
 } from 'lucide-react';
+import appIconUrl from '@/assets/app-icon.svg';
 import { isWindowMaximized, windowAction } from '@/api/client';
 import { type StageKey, useAppStore } from '@/store/useAppStore';
 
@@ -114,7 +114,7 @@ export function TabBar({ maximized, onMaximizedChange }: TabBarProps) {
         onMouseDown={handleDragMouseDown}
       >
         <div className="brand-mark" aria-hidden="true">
-          <Download />
+          <img src={appIconUrl} alt="" draggable={false} />
         </div>
         <span className="brand-title">EveryDownloader</span>
       </div>
