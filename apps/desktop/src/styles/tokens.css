@@ -549,16 +549,22 @@ button.badge:hover {
   pointer-events: none;
 }
 .brand-mark {
-  width: 24px;
-  height: 24px;
+  width: 26px;
+  height: 26px;
   border-radius: 7px;
-  background: var(--ed-accent-solid);
-  color: var(--ed-accent-fg);
+  background: transparent;
   display: grid;
   place-items: center;
-  box-shadow: var(--ed-shadow-pill);
+  overflow: hidden;
+  flex-shrink: 0;
+  box-shadow: 0 1px 3px rgb(15 15 23 / 0.14);
 }
-.brand-mark svg { width: 13px; height: 13px; }
+.brand-mark img {
+  width: 100%;
+  height: 100%;
+  display: block;
+  object-fit: cover;
+}
 .brand-title { font-weight: 700; font-size: 13.5px; letter-spacing: -0.02em; }
 
 /* 方案 A 物理便签页组（禁止设置 overflow 裁断外翻圆角和 -1px 接缝！） */
