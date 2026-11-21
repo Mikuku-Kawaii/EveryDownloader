@@ -17,6 +17,7 @@ from starlette.exceptions import HTTPException
 from app import __version__
 from app.api.anime_routes import anime_router
 from app.api.router import ApiError, ApiServices, RssSync, router
+from app.api.system_routes import system_router
 from app.config import Settings
 from app.core.events import EventBroadcaster
 from app.core.models import EngineType
@@ -139,6 +140,7 @@ def create_app(
 
     app.include_router(router)
     app.include_router(anime_router)
+    app.include_router(system_router)
     return app
 
 

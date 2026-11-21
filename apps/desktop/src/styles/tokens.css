@@ -1288,6 +1288,59 @@ button.badge:hover {
   padding-bottom: 10px;
 }
 
+/* 一键自动配置与系统快速打开栏 */
+.quick-setup-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 11px 13px;
+  border-radius: 10px;
+  background: var(--ed-bg-subtle);
+  border: 1px solid var(--ed-border-subtle);
+  min-width: 0;
+}
+.quick-setup-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.quick-setup-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.auto-config-report {
+  display: grid;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--ed-border-subtle);
+}
+.auto-config-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 12px;
+  line-height: 1.45;
+  min-width: 0;
+}
+.auto-config-row > strong {
+  flex-shrink: 0;
+  font-size: 12px;
+}
+.auto-config-row > span {
+  color: var(--ed-text-secondary);
+  overflow-wrap: anywhere;
+}
+.engine-quick-ops {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
 /* 核心引擎池：一键下载 + 原地展开一键配置 */
 .engine-summary-bar {
   display: flex;
