@@ -382,3 +382,41 @@
       "message": null
     }
     ```
+
+### 5.3 一键自动配置与系统软件/文件交互
+- `POST /api/settings/auto-configure`
+  - Body: `{ "detect_proxy": true, "start_local_services": true, "install_missing_engines": false }`
+  - 功能：一键自动探测本机代理（Windows 系统代理及常见本地端口如 `7897`/`7890`/`10809`/`10808`）、规范并确保下载目录存在、扫描本机已装引擎与外部软件（`aria2c`/`qBittorrent`/`slskd`/`yt-dlp`/`BBDown`/`ffmpeg`），若已装 `aria2c.exe` 且 RPC 未起则自动拉起本地 RPC 服务，智能设定最优默认 BT 引擎并保存。
+  - Response:
+    ```json
+    {
+      "ok": true,
+      "actions": [
+        { "key": "proxy", "label": "网络代理", "status": "applied", "detail": "已探测到本机代理 http://127.0.0.1:7897 并自动开启" },
+        { "key": "download_dir", "label": "下载目录", "status": "ok", "detail": "已确认目录可写：C:\\Users\\...\\Downloads\\EveryDownloader" },
+        { "key": "aria2c", "label": "aria2c 内核", "status": "applied", "detail": "已自动拉起本地 aria2c RPC 服务" }
+      ],
+      "settings": { ...AppSettings },
+      "engines": [ ...EngineStatus ],
+      "message": "一键自动配置完成：..."
+    }
+    ```
+  - `status` 取值：`"applied" | "ok" | "skipped" | "warn"`
+- `POST /api/system/open`
+  - Body:
+    ```json
+    {
+      "target_type": "download_dir | bin_dir | data_dir | config_file | engine_dir | engine_file | app | url | path",
+      "target": "aria2c | qbittorrent | slskd | bbdown_login | https://... | C:\\..."
+    }
+    ```
+  - 功能：安全请求系统打开对应软件、文件夹、配置文件或外部网页（绝不使用 `shell=True`；`url` 仅允许 `http://`/`https://`；`config_file` 同步导出最新 `settings.json` 至数据目录后打开；`engine_file` 在资源管理器定位高亮对应 `.exe`；`app` 支持拉起 `aria2c` RPC、`qbittorrent`、`slskd` 或独立终端运行 `BBDown login` 扫码登录）。
+  - Response: `{ "ok": true, "opened_path": "...", "message": "已打开..." }`
+- `POST /api/system/pick`
+  - Body: `{ "mode": "directory | executable | file", "title": "选择下载目录", "initial_dir": null }`
+  - 功能：呼起 Windows 原生文件夹/文件选择对话框并返回用户选中的路径。
+  - Response: `{ "ok": true, "cancelled": false, "path": "D:\\Downloads", "message": "已选择路径" }`
+- `POST /api/engines/{engine_name}/import`
+  - Body: `{ "executable_path": "C:\\Tools\\aria2c.exe", "launch_after_import": true }`
+  - 功能：将用户通过原生文件选择框挑选的本机可执行文件（校验 PE `MZ` 头与对应引擎标识）导入至核心引擎目录（对于 `qBittorrent` 则校验后直接启动并探测 WebUI 连通性），返回最新引擎状态与中文提示。
+  - Response: `{ "ok": true, "engine": EngineStatus, "message": "已导入并验证 aria2c" }`
