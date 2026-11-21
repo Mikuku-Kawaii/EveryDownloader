@@ -145,26 +145,34 @@ export function TabBar({ maximized, onMaximizedChange }: TabBarProps) {
               onClick={() => setActiveStage(key)}
               onKeyDown={(e) => handleTabKeyDown(e, idx)}
             >
-              {/* 左侧带 1px 连续外弧描边的外翻底角 */}
-              <svg className="tab-curve-l" viewBox="0 0 10 10" aria-hidden="true">
-                <path d="M10 0 L10 10 L0 10 A10 10 0 0 0 10 0 Z" fill="var(--ed-bg-canvas)" />
+              {/* 左侧单笔连续相切外翻底角（精确对齐 x=0.5 竖边与 y=44.5 底线） */}
+              <svg className="tab-curve-l" viewBox="0 0 11 10" aria-hidden="true">
                 <path
-                  d="M0 9.5 A9.5 9.5 0 0 0 9.5 0"
+                  d="M11 0 L10.5 0 A9.5 9.5 0 0 1 1 9.5 L0 9.5 L0 10 L11 10 Z"
+                  fill="var(--ed-bg-canvas)"
+                />
+                <path
+                  d="M0 9.5 L1 9.5 A9.5 9.5 0 0 0 10.5 0"
                   fill="none"
                   stroke="var(--ed-border-shell)"
                   strokeWidth="1"
+                  shapeRendering="geometricPrecision"
                 />
               </svg>
               <Icon />
               <span>{label}</span>
-              {/* 右侧带 1px 连续外弧描边的外翻底角 */}
-              <svg className="tab-curve-r" viewBox="0 0 10 10" aria-hidden="true">
-                <path d="M0 0 L0 10 L10 10 A10 10 0 0 1 0 0 Z" fill="var(--ed-bg-canvas)" />
+              {/* 右侧单笔连续相切外翻底角（精确对齐 x=W-0.5 竖边与 y=44.5 底线） */}
+              <svg className="tab-curve-r" viewBox="0 0 11 10" aria-hidden="true">
                 <path
-                  d="M0.5 0 A9.5 9.5 0 0 0 10 9.5"
+                  d="M0 0 L0.5 0 A9.5 9.5 0 0 0 10 9.5 L11 9.5 L11 10 L0 10 Z"
+                  fill="var(--ed-bg-canvas)"
+                />
+                <path
+                  d="M0.5 0 A9.5 9.5 0 0 0 10 9.5 L11 9.5"
                   fill="none"
                   stroke="var(--ed-border-shell)"
                   strokeWidth="1"
+                  shapeRendering="geometricPrecision"
                 />
               </svg>
             </button>
