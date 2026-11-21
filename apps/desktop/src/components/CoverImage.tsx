@@ -11,8 +11,8 @@ interface CoverImageProps {
 
 /**
  * 统一封面图片组件：
- * - 自动经由后端 /api/proxy/image 拉取（复用软件内代理 + 自动适配防盗链 + 服务端缓存）；
- * - 加载失败时静默切换回底层渐变与艺术字占位，彻底消除浏览器裂图图标。
+ * - 自动经由后端 /api/proxy/image 拉取（复用软件内代理 + 磁盘持久化缓存 + 防盗链适配）；
+ * - 加载期间展示柔和微光 Shimmer，加载完成 220ms 顺滑淡入，失败时无痕回退底层艺术字占位。
  */
 export function CoverImage({
   src,
@@ -42,6 +42,7 @@ export function CoverImage({
 
   return (
     <>
+      {!loaded && <div className="cover-shimmer" aria-hidden="true" />}
       <img
         className={className}
         src={proxiedUrl}
@@ -51,7 +52,7 @@ export function CoverImage({
         referrerPolicy="no-referrer"
         style={{
           opacity: loaded ? 1 : 0,
-          transition: 'opacity 180ms ease',
+          transition: 'opacity 220ms ease',
         }}
         onLoad={() => setLoaded(true)}
         onError={() => setFailed(true)}

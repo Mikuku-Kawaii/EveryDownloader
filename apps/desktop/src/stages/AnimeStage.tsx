@@ -1,10 +1,12 @@
-import { useEffect, useMemo, useState } from 'react';
-import { ArrowLeft, ChevronRight, Grid2x2, List, PanelRight, Plus, Rss } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { ArrowLeft, ChevronRight, Grid2x2, List, PanelRight, Plus, RefreshCw, Rss } from 'lucide-react';
 import { api } from '@/api/client';
 import { CoverImage } from '@/components/CoverImage';
 import { FilterPopoverButton } from '@/components/FilterPopover';
+import { BangumiGridSkeleton, CompactTableRowsSkeleton } from '@/components/Skeleton';
 import { useAppStore } from '@/store/useAppStore';
-import type { BangumiCard, BangumiDetailResponse, MediaItem } from '@/types/api';
+import type { BangumiCard, BangumiDetailResponse, BangumiListResponse, MediaItem } from '@/types/api';
+import { getViewCache, setViewCache } from '@/utils/viewCache';
 
 const DAY_PILLS = [
   { key: 'all', label: '全部' },
@@ -36,6 +38,19 @@ const SOURCE_PILLS = [
   { key: 'nyaa', label: 'Nyaa' },
   { key: 'mikan', label: 'Mikan' },
 ];
+
+/** 将后端返回的 ISO 发布时间格式化为紧凑本地时间 YYYY-MM-DD HH:mm */
+function formatTorrentDate(publishedAt?: string | null): string {
+  if (!publishedAt) return '--';
+  const dt = new Date(publishedAt);
+  if (Number.isNaN(dt.getTime())) return '--';
+  const y = dt.getFullYear();
+  const m = String(dt.getMonth() + 1).padStart(2, '0');
+  const d = String(dt.getDate()).padStart(2, '0');
+  const hh = String(dt.getHours()).padStart(2, '0');
+  const mm = String(dt.getMinutes()).padStart(2, '0');
+  return `${y}-${m}-${d} ${hh}:${mm}`;
+}
 
 export function AnimeStage() {
   const submittedQuery = useAppStore((s) => s.stageSubmittedQueries.anime);
@@ -75,25 +90,44 @@ export function AnimeStage() {
   const [torrentsLoading, setTorrentsLoading] = useState(false);
   const [selectedRowId, setSelectedRowId] = useState<string | null>(null);
   const [syncingRss, setSyncingRss] = useState(false);
+  const [refreshTick, setRefreshTick] = useState(0);
+  const lastWallRefresh = useRef(0);
+  const lastTorrentRefresh = useRef(0);
 
-  // 1. 拉取 Mikan 番剧封面墙
+  // 1. 拉取 Mikan 番剧封面墙（接入 SWR 会话缓存，切换视图 0 白屏闪烁）
   useEffect(() => {
     if (viewMode !== 'wall') return;
     let active = true;
-    setWallLoading(true);
     setSelectedBangumi(null);
     setDetail(null);
 
+    const cacheKey = `anime:wall:${day}:${submittedQuery}`;
+    const forceRefresh = refreshTick !== lastWallRefresh.current;
+    lastWallRefresh.current = refreshTick;
+    const cached = forceRefresh ? null : getViewCache<BangumiListResponse>(cacheKey, 10 * 60_000);
+    if (cached && !cached.stale) {
+      setBangumiItems(cached.data.items);
+      setWallFallback(cached.data.is_fallback);
+      setWallLoading(false);
+      return;
+    }
+    if (cached) {
+      setBangumiItems(cached.data.items);
+      setWallFallback(cached.data.is_fallback);
+    }
+    setWallLoading(true);
+
     api
-      .listBangumi({ day, q: submittedQuery })
+      .listBangumi({ day, q: submittedQuery, refresh: forceRefresh || undefined })
       .then((res) => {
         if (!active) return;
         setBangumiItems(res.items);
         setWallFallback(res.is_fallback);
+        setViewCache(cacheKey, res);
       })
       .catch(() => {
         if (!active) return;
-        setBangumiItems([]);
+        if (!cached) setBangumiItems([]);
       })
       .finally(() => {
         if (active) setWallLoading(false);
@@ -102,24 +136,36 @@ export function AnimeStage() {
     return () => {
       active = false;
     };
-  }, [viewMode, day, submittedQuery, searchNonce]);
+  }, [viewMode, day, submittedQuery, searchNonce, refreshTick]);
 
-  // 2. 点击番剧封面后加载该番剧的字幕组与种子详情
+  // 2. 点击番剧封面后加载该番剧的字幕组与种子详情（带 SWR 缓存）
   useEffect(() => {
     if (!selectedBangumi) return;
     let active = true;
-    setDetailLoading(true);
     setActiveSubgroupId('all');
+
+    const cacheKey = `anime:detail:${selectedBangumi.bangumi_id}`;
+    const cached = getViewCache<BangumiDetailResponse>(cacheKey, 5 * 60_000);
+    if (cached && !cached.stale) {
+      setDetail(cached.data);
+      setDetailLoading(false);
+      return;
+    }
+    if (cached) {
+      setDetail(cached.data);
+    }
+    setDetailLoading(true);
 
     api
       .bangumiDetail(selectedBangumi.bangumi_id)
       .then((res) => {
         if (!active) return;
         setDetail(res);
+        setViewCache(cacheKey, res);
       })
       .catch(() => {
         if (!active) return;
-        setDetail(null);
+        if (!cached) setDetail(null);
         showToast('加载番剧详情失败，请检查网络或代理设置', 'error');
       })
       .finally(() => {
@@ -131,12 +177,27 @@ export function AnimeStage() {
     };
   }, [selectedBangumi, showToast]);
 
-  // 3. 种子列表视图数据
+  // 3. 种子列表视图数据（带 SWR 缓存）
   useEffect(() => {
     if (viewMode !== 'torrents') return;
     let active = true;
-    setTorrentsLoading(true);
     const searchDay = day === 'sat' || day === 'sun' ? 'weekend' : day === 'movie' ? 'all' : day;
+    const qualityParam = filters.resolution !== '全部规格' ? filters.resolution : undefined;
+    const subParam = filters.subtitle !== '全部字幕' ? filters.subtitle : undefined;
+
+    const cacheKey = `anime:torrents:${provider}:${searchDay}:${submittedQuery}:${qualityParam ?? ''}:${subParam ?? ''}:${filters.sort}`;
+    const forceRefresh = refreshTick !== lastTorrentRefresh.current;
+    lastTorrentRefresh.current = refreshTick;
+    const cached = forceRefresh ? null : getViewCache<MediaItem[]>(cacheKey, 5 * 60_000);
+    if (cached && !cached.stale) {
+      setTorrentItems(cached.data);
+      setTorrentsLoading(false);
+      return;
+    }
+    if (cached) {
+      setTorrentItems(cached.data);
+    }
+    setTorrentsLoading(true);
 
     api
       .search({
@@ -144,18 +205,20 @@ export function AnimeStage() {
         provider,
         day: searchDay,
         q: submittedQuery,
-        quality: filters.resolution !== '全部规格' ? filters.resolution : undefined,
-        subtitle_lang: filters.subtitle !== '全部字幕' ? filters.subtitle : undefined,
+        quality: qualityParam,
+        subtitle_lang: subParam,
         sort: filters.sort,
+        refresh: forceRefresh || undefined,
       })
       .then((res) => {
         if (!active) return;
         setTorrentItems(res.items);
+        setViewCache(cacheKey, res.items);
         setSelectedRowId((prev) => (prev && res.items.some((i) => i.id === prev) ? prev : null));
       })
       .catch(() => {
         if (!active) return;
-        setTorrentItems([]);
+        if (!cached) setTorrentItems([]);
       })
       .finally(() => {
         if (active) setTorrentsLoading(false);
@@ -164,7 +227,7 @@ export function AnimeStage() {
     return () => {
       active = false;
     };
-  }, [viewMode, provider, day, submittedQuery, searchNonce, filters]);
+  }, [viewMode, provider, day, submittedQuery, searchNonce, filters, refreshTick]);
 
   /** 全部且无搜索词时，像 mikanani.me 首页一样按星期分组展示 */
   const groupedBangumi = useMemo(() => {
@@ -293,6 +356,160 @@ export function AnimeStage() {
     </div>
   );
 
+  // 独立全宽番剧详情界面（不显示视图切换栏与右侧 Mikan RSS 追番面板）
+  if (viewMode === 'wall' && selectedBangumi) {
+    return (
+      <section className="stage-view" aria-label="番剧详情">
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+          <button
+            type="button"
+            className="ml-button sm"
+            onClick={() => {
+              setSelectedBangumi(null);
+              setDetail(null);
+            }}
+          >
+            <ArrowLeft />
+            <span>返回番剧封面墙</span>
+          </button>
+          <span style={{ fontSize: 12, color: 'var(--ed-text-muted)' }}>
+            Mikan 番剧 ID #{selectedBangumi.bangumi_id}
+          </span>
+        </div>
+
+        <div className="ed-card bangumi-detail-hero">
+          <div className={`bangumi-detail-poster art-${selectedBangumi.cover_theme || 'slate'}`}>
+            <CoverImage
+              src={detail?.cover_url || selectedBangumi.cover_url}
+              alt={selectedBangumi.title}
+              withScrim={false}
+            />
+            <span style={{ fontSize: 20, fontWeight: 700, opacity: 0.25 }}>
+              {selectedBangumi.title.slice(0, 2)}
+            </span>
+          </div>
+
+          <div style={{ flex: 1, minWidth: 220, display: 'flex', flexDirection: 'column', gap: 8 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <h2 style={{ fontSize: 17 }}>{detail?.title || selectedBangumi.title}</h2>
+              <span className="badge">{detail?.day_label || selectedBangumi.day_label}</span>
+              {detail && (
+                <span className="badge dot success">
+                  {detail.subgroups.length} 个字幕组 · {detail.torrents.length} 条种子
+                </span>
+              )}
+            </div>
+            <p style={{ fontSize: 12.5, color: 'var(--ed-text-secondary)' }}>
+              选择下方字幕组可精准筛选种子，并一键将对应 Mikan RSS 地址加入自动追番列表。
+            </p>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="ml-button primary sm"
+                disabled={detailLoading || !detail || subscribing}
+                onClick={() => void handleSubscribeBangumiRss()}
+              >
+                <Rss />
+                <span>
+                  {subscribing
+                    ? '正在订阅…'
+                    : activeSubgroupId === 'all'
+                      ? '订阅该番剧 Mikan RSS'
+                      : '订阅所选字幕组 RSS'}
+                </span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {detail && detail.subgroups.length > 0 && (
+          <div className="segmented-group" role="group" aria-label="字幕组筛选">
+            <button
+              type="button"
+              className="pill-btn"
+              aria-pressed={activeSubgroupId === 'all'}
+              onClick={() => setActiveSubgroupId('all')}
+            >
+              全部字幕组 ({detail.torrents.length})
+            </button>
+            {detail.subgroups.map((sg) => (
+              <button
+                key={sg.id}
+                type="button"
+                className="pill-btn"
+                aria-pressed={activeSubgroupId === sg.id}
+                onClick={() => setActiveSubgroupId(sg.id)}
+              >
+                {sg.name} ({sg.count})
+              </button>
+            ))}
+          </div>
+        )}
+
+        <div className="ed-card" style={{ overflow: 'hidden' }}>
+          <table className="compact-table">
+            <thead>
+              <tr>
+                <th>发行标题（字幕组 / 清晰度）</th>
+                <th style={{ width: 148 }}>发布日期</th>
+                <th style={{ width: 96 }}>体积</th>
+                <th style={{ width: 92, textAlign: 'right' }}>操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              {detailLoading ? (
+                <tr>
+                  <td colSpan={4} style={{ textAlign: 'center', padding: 28, color: 'var(--ed-text-muted)' }}>
+                    正在加载该番剧的全部字幕组与种子…
+                  </td>
+                </tr>
+              ) : visibleDetailTorrents.length === 0 ? (
+                <tr>
+                  <td colSpan={4} style={{ textAlign: 'center', padding: 28, color: 'var(--ed-text-muted)' }}>
+                    该字幕组暂无可用种子，可切换「全部字幕组」或返回后切至「种子列表」直搜 Nyaa
+                  </td>
+                </tr>
+              ) : (
+                visibleDetailTorrents.map((item) => (
+                  <tr key={item.id}>
+                    <td>
+                      <div className="row-title">{item.title}</div>
+                      <div className="row-meta">
+                        {item.metadata.subgroup && <span className="badge info">{item.metadata.subgroup}</span>}
+                        {item.quality_tags.map((tag) => (
+                          <span key={tag} className="badge">
+                            {tag}
+                          </span>
+                        ))}
+                      </div>
+                    </td>
+                    <td
+                      className="mono"
+                      style={{ fontSize: 12, color: 'var(--ed-text-secondary)', whiteSpace: 'nowrap' }}
+                      title={item.published_at || undefined}
+                    >
+                      {formatTorrentDate(item.published_at)}
+                    </td>
+                    <td className="mono">{item.size_text || '--'}</td>
+                    <td style={{ textAlign: 'right' }}>
+                      <button
+                        type="button"
+                        className="ml-button soft sm"
+                        onClick={() => void handleDownload(item)}
+                      >
+                        下载
+                      </button>
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      </section>
+    );
+  }
+
   return (
     <section className="stage-view" aria-label="动画番剧封面墙与 RSS 追番">
       <div className="section-bar">
@@ -322,21 +539,19 @@ export function AnimeStage() {
           </div>
 
           {/* 星期筛选 */}
-          {!selectedBangumi && (
-            <div className="segmented-group" role="group" aria-label="星期筛选">
-              {DAY_PILLS.map((p) => (
-                <button
-                  key={p.key}
-                  type="button"
-                  className="pill-btn"
-                  aria-pressed={day === p.key}
-                  onClick={() => setDay(p.key)}
-                >
-                  {p.label}
-                </button>
-              ))}
-            </div>
-          )}
+          <div className="segmented-group" role="group" aria-label="星期筛选">
+            {DAY_PILLS.map((p) => (
+              <button
+                key={p.key}
+                type="button"
+                className="pill-btn"
+                aria-pressed={day === p.key}
+                onClick={() => setDay(p.key)}
+              >
+                {p.label}
+              </button>
+            ))}
+          </div>
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
@@ -362,6 +577,17 @@ export function AnimeStage() {
           <button
             type="button"
             className="ml-button sm"
+            disabled={wallLoading || torrentsLoading}
+            title="穿透缓存重新拉取最新数据"
+            onClick={() => setRefreshTick((n) => n + 1)}
+          >
+            <RefreshCw className={wallLoading || torrentsLoading ? 'spin' : ''} />
+            <span>{wallLoading || torrentsLoading ? '刷新中' : '刷新'}</span>
+          </button>
+
+          <button
+            type="button"
+            className="ml-button sm"
             onClick={toggleRssCollapsed}
             title="折叠或展开 Mikan RSS 追番面板"
           >
@@ -371,7 +597,7 @@ export function AnimeStage() {
         </div>
       </div>
 
-      {wallFallback && viewMode === 'wall' && !selectedBangumi && (
+      {wallFallback && viewMode === 'wall' && (
         <div style={{ fontSize: 12, color: 'var(--ed-text-muted)', padding: '0 2px' }}>
           直连 mikanani.me 超时，当前展示内置番剧目录；在右上角开启代理可获取实时本季放送封面墙。
         </div>
@@ -379,154 +605,10 @@ export function AnimeStage() {
 
       <div className="anime-layout">
         <div className="anime-table-col" style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
-          {/* 视图 A-1：番剧详情子视图（点击任意封面后展开） */}
-          {viewMode === 'wall' && selectedBangumi ? (
-            <>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
-                <button
-                  type="button"
-                  className="ml-button sm"
-                  onClick={() => {
-                    setSelectedBangumi(null);
-                    setDetail(null);
-                  }}
-                >
-                  <ArrowLeft />
-                  <span>返回番剧封面墙</span>
-                </button>
-                <span style={{ fontSize: 12, color: 'var(--ed-text-muted)' }}>
-                  Mikan 番剧 ID #{selectedBangumi.bangumi_id}
-                </span>
-              </div>
-
-              <div className="ed-card bangumi-detail-hero">
-                <div className={`bangumi-detail-poster art-${selectedBangumi.cover_theme || 'slate'}`}>
-                  <CoverImage
-                    src={detail?.cover_url || selectedBangumi.cover_url}
-                    alt={selectedBangumi.title}
-                    withScrim={false}
-                  />
-                  <span style={{ fontSize: 20, fontWeight: 700, opacity: 0.25 }}>
-                    {selectedBangumi.title.slice(0, 2)}
-                  </span>
-                </div>
-
-                <div style={{ flex: 1, minWidth: 220, display: 'flex', flexDirection: 'column', gap: 8 }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                    <h2 style={{ fontSize: 17 }}>{detail?.title || selectedBangumi.title}</h2>
-                    <span className="badge">{detail?.day_label || selectedBangumi.day_label}</span>
-                    {detail && (
-                      <span className="badge dot success">
-                        {detail.subgroups.length} 个字幕组 · {detail.torrents.length} 条种子
-                      </span>
-                    )}
-                  </div>
-                  <p style={{ fontSize: 12.5, color: 'var(--ed-text-secondary)' }}>
-                    选择下方字幕组可精准筛选种子，并一键将对应 Mikan RSS 地址加入右侧自动追番列表。
-                  </p>
-                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                    <button
-                      type="button"
-                      className="ml-button primary sm"
-                      disabled={detailLoading || !detail || subscribing}
-                      onClick={() => void handleSubscribeBangumiRss()}
-                    >
-                      <Rss />
-                      <span>
-                        {subscribing
-                          ? '正在订阅…'
-                          : activeSubgroupId === 'all'
-                            ? '订阅该番剧 Mikan RSS'
-                            : `订阅所选字幕组 RSS`}
-                      </span>
-                    </button>
-                  </div>
-                </div>
-              </div>
-
-              {detail && detail.subgroups.length > 0 && (
-                <div className="segmented-group" role="group" aria-label="字幕组筛选">
-                  <button
-                    type="button"
-                    className="pill-btn"
-                    aria-pressed={activeSubgroupId === 'all'}
-                    onClick={() => setActiveSubgroupId('all')}
-                  >
-                    全部字幕组 ({detail.torrents.length})
-                  </button>
-                  {detail.subgroups.map((sg) => (
-                    <button
-                      key={sg.id}
-                      type="button"
-                      className="pill-btn"
-                      aria-pressed={activeSubgroupId === sg.id}
-                      onClick={() => setActiveSubgroupId(sg.id)}
-                    >
-                      {sg.name} ({sg.count})
-                    </button>
-                  ))}
-                </div>
-              )}
-
-              <div className="ed-card" style={{ overflow: 'hidden' }}>
-                <table className="compact-table">
-                  <thead>
-                    <tr>
-                      <th>发行标题（字幕组 / 清晰度）</th>
-                      <th style={{ width: 90 }}>体积</th>
-                      <th style={{ width: 92, textAlign: 'right' }}>操作</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {detailLoading ? (
-                      <tr>
-                        <td colSpan={3} style={{ textAlign: 'center', padding: 28, color: 'var(--ed-text-muted)' }}>
-                          正在加载该番剧的全部字幕组与种子…
-                        </td>
-                      </tr>
-                    ) : visibleDetailTorrents.length === 0 ? (
-                      <tr>
-                        <td colSpan={3} style={{ textAlign: 'center', padding: 28, color: 'var(--ed-text-muted)' }}>
-                          该字幕组暂无可用种子，可切换「全部字幕组」或切至「种子列表」直搜 Nyaa
-                        </td>
-                      </tr>
-                    ) : (
-                      visibleDetailTorrents.map((item) => (
-                        <tr key={item.id}>
-                          <td>
-                            <div className="row-title">{item.title}</div>
-                            <div className="row-meta">
-                              {item.metadata.subgroup && <span className="badge info">{item.metadata.subgroup}</span>}
-                              {item.quality_tags.map((tag) => (
-                                <span key={tag} className="badge">
-                                  {tag}
-                                </span>
-                              ))}
-                            </div>
-                          </td>
-                          <td className="mono">{item.size_text || '--'}</td>
-                          <td style={{ textAlign: 'right' }}>
-                            <button
-                              type="button"
-                              className="ml-button soft sm"
-                              onClick={() => void handleDownload(item)}
-                            >
-                              下载
-                            </button>
-                          </td>
-                        </tr>
-                      ))
-                    )}
-                  </tbody>
-                </table>
-              </div>
-            </>
-          ) : viewMode === 'wall' ? (
-            /* 视图 A-2：Mikan 风格按星期番剧封面墙 */
-            wallLoading ? (
-              <div className="ed-card empty-state">
-                <span style={{ fontSize: 13 }}>正在从 Mikan 加载本季番剧封面墙…</span>
-              </div>
+          {viewMode === 'wall' ? (
+            /* 视图 A：Mikan 风格按星期番剧封面墙 */
+            wallLoading && bangumiItems.length === 0 ? (
+              <BangumiGridSkeleton count={12} />
             ) : bangumiItems.length === 0 ? (
               <div className="ed-card empty-state">
                 <span style={{ fontSize: 13 }}>未找到匹配的番剧，请更换搜索词或切换至「种子列表」直搜 Nyaa</span>
@@ -553,21 +635,18 @@ export function AnimeStage() {
                   <tr>
                     <th>动画发行标题（自动提取字幕组 / 清晰度）</th>
                     <th style={{ width: 82 }}>源站</th>
+                    <th style={{ width: 142 }}>发布日期</th>
                     <th style={{ width: 90 }}>体积</th>
                     <th style={{ width: 78 }}>做种</th>
                     <th style={{ width: 92, textAlign: 'right' }}>操作</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {torrentsLoading ? (
-                    <tr>
-                      <td colSpan={5} style={{ textAlign: 'center', padding: 28, color: 'var(--ed-text-muted)' }}>
-                        正在聚合查询 Nyaa 与 Mikan 种子源…
-                      </td>
-                    </tr>
+                  {torrentsLoading && torrentItems.length === 0 ? (
+                    <CompactTableRowsSkeleton cols={6} rows={6} />
                   ) : torrentItems.length === 0 ? (
                     <tr>
-                      <td colSpan={5} style={{ textAlign: 'center', padding: 28, color: 'var(--ed-text-muted)' }}>
+                      <td colSpan={6} style={{ textAlign: 'center', padding: 28, color: 'var(--ed-text-muted)' }}>
                         未找到匹配的动画资源，请尝试更换关键词或放宽筛选条件
                       </td>
                     </tr>
@@ -592,6 +671,13 @@ export function AnimeStage() {
                           </td>
                           <td>
                             <span className="badge">{item.provider === 'mikan' ? 'Mikan' : 'Nyaa'}</span>
+                          </td>
+                          <td
+                            className="mono"
+                            style={{ fontSize: 12, color: 'var(--ed-text-secondary)', whiteSpace: 'nowrap' }}
+                            title={item.published_at || undefined}
+                          >
+                            {formatTorrentDate(item.published_at)}
                           </td>
                           <td className="mono">{item.size_text}</td>
                           <td>

@@ -12,20 +12,24 @@ import {
   RefreshCw,
   SlidersHorizontal,
   Terminal,
+  Trash2,
   Upload,
   Wand2,
   X,
 } from 'lucide-react';
+import { api } from '@/api/client';
 import { useAppStore } from '@/store/useAppStore';
 import type {
   AccentName,
   AppSettings,
   AutoConfigAction,
+  CacheStatsResponse,
   EngineStatus,
   ThemePreference,
 } from '@/types/api';
 import { attachDialogLightDismissFallback } from '@/utils/dialogFallback';
 import { getSystemTheme } from '@/utils/theme';
+import { clearAllViewCache } from '@/utils/viewCache';
 
 const ACCENT_SWATCHES: Array<{ key: AccentName; title: string; color: string }> = [
   { key: 'mono', title: 'Mono 极简中性', color: '#18181b' },
@@ -65,6 +69,7 @@ export function SettingsDialog() {
   const systemOpen = useAppStore((s) => s.systemOpen);
   const systemPick = useAppStore((s) => s.systemPick);
   const importEngineBinary = useAppStore((s) => s.importEngineBinary);
+  const showToast = useAppStore((s) => s.showToast);
 
   const [tab, setTab] = useState<'general' | 'engines' | 'integrations'>('general');
   const [draft, setDraft] = useState<AppSettings>(settings);
@@ -72,6 +77,8 @@ export function SettingsDialog() {
   const [installingAll, setInstallingAll] = useState(false);
   const [autoConfiguring, setAutoConfiguring] = useState(false);
   const [autoReport, setAutoReport] = useState<AutoConfigAction[]>([]);
+  const [cacheStats, setCacheStats] = useState<CacheStatsResponse | null>(null);
+  const [clearingCache, setClearingCache] = useState(false);
   const [updatingName, setUpdatingName] = useState<string | null>(null);
   const [importingName, setImportingName] = useState<string | null>(null);
   const [expandedEngine, setExpandedEngine] = useState<string | null>(null);
@@ -93,7 +100,14 @@ export function SettingsDialog() {
       setEngineFeedback({});
       setAutoReport([]);
       void refreshEngines();
-      if (!dlg.open) dlg.showModal();
+      void api
+        .cacheStats()
+        .then(setCacheStats)
+        .catch(() => setCacheStats(null));
+      if (!dlg.open) {
+        dlg.showModal();
+        dlg.focus({ preventScroll: true });
+      }
     } else if (dlg.open) {
       dlg.close();
     }
@@ -120,6 +134,21 @@ export function SettingsDialog() {
   const handleSave = async () => {
     const ok = await saveSettings(draft);
     if (ok) setOpen(false);
+  };
+
+  const handleClearCache = async () => {
+    setClearingCache(true);
+    try {
+      clearAllViewCache();
+      const res = await api.clearCache();
+      showToast(res.message || '本地封面与列表缓存已清理', 'success');
+      const nextStats = await api.cacheStats().catch(() => null);
+      setCacheStats(nextStats);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '清理缓存失败', 'error');
+    } finally {
+      setClearingCache(false);
+    }
   };
 
   const handleAutoConfigure = async (opts?: {
@@ -245,6 +274,7 @@ export function SettingsDialog() {
   return (
     <dialog
       ref={dialogRef}
+      tabIndex={-1}
       className="ml-dialog"
       {...({ closedby: 'any' } as Record<string, unknown>)}
       aria-labelledby="settingsDialogTitle"
@@ -258,7 +288,7 @@ export function SettingsDialog() {
         </strong>
         <button
           type="button"
-          className="icon-btn"
+          className="icon-btn-30"
           aria-label="关闭设置弹窗"
           onClick={() => setOpen(false)}
         >
@@ -432,8 +462,8 @@ export function SettingsDialog() {
                 <strong>网络代理（HTTP / SOCKS5）</strong>
                 <small>抓取 Nyaa / Mikan / YouTube / Bandcamp 与海报封面时自动走代理</small>
               </div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
-                <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12.5, cursor: 'pointer' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                <label style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 12.5, cursor: 'pointer', whiteSpace: 'nowrap' }}>
                   <input
                     type="checkbox"
                     checked={draft.proxy_enabled}
@@ -445,7 +475,7 @@ export function SettingsDialog() {
                   type="text"
                   value={draft.proxy_url}
                   onChange={(e) => setDraft((p) => ({ ...p, proxy_url: e.target.value }))}
-                  style={{ width: 175 }}
+                  style={{ width: 158 }}
                   aria-label="代理地址"
                   placeholder="http://127.0.0.1:7897"
                 />
@@ -467,12 +497,12 @@ export function SettingsDialog() {
                 <strong>下载归档根目录</strong>
                 <small>自动按 Anime / Movies / Audio / Streaming 分类整理</small>
               </div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
                 <input
                   type="text"
                   value={draft.download_dir}
                   onChange={(e) => setDraft((p) => ({ ...p, download_dir: e.target.value }))}
-                  style={{ width: 185 }}
+                  style={{ width: 150 }}
                   aria-label="下载归档根目录"
                 />
                 <button
@@ -528,6 +558,26 @@ export function SettingsDialog() {
                 onChange={(e) => setDraft((p) => ({ ...p, clipboard_sniff_enabled: e.target.checked }))}
                 aria-label="启用剪贴板嗅探"
               />
+            </div>
+
+            <div className="flat-row">
+              <div className="flat-row-info">
+                <strong>本地封面与列表缓存</strong>
+                <small>
+                  {cacheStats
+                    ? `已缓存 ${cacheStats.image_count} 张高清封面（${cacheStats.total_text}）· ${cacheStats.api_entries} 条列表快照，重启软件秒开`
+                    : '自动持久化高清封面与搜索结果，减少重复拉取与闪烁'}
+                </small>
+              </div>
+              <button
+                type="button"
+                className="ml-button sm"
+                disabled={clearingCache}
+                onClick={() => void handleClearCache()}
+              >
+                <Trash2 />
+                <span>{clearingCache ? '清理中…' : '清理缓存'}</span>
+              </button>
             </div>
           </div>
         )}

@@ -687,25 +687,32 @@ button.badge:hover {
   flex-shrink: 0;
 }
 
+.icon-btn,
 .icon-btn-30 {
+  appearance: none;
   display: inline-grid;
   place-items: center;
   width: 30px;
   height: 30px;
+  padding: 0;
   border: 1px solid transparent;
   border-radius: 7px;
   background-color: transparent;
   color: var(--ed-text-secondary);
+  flex-shrink: 0;
   transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
 }
+.icon-btn:hover:not(:disabled),
 .icon-btn-30:hover:not(:disabled) {
   background-color: var(--ed-bg-hover);
   color: var(--ed-text-primary);
 }
+.icon-btn:active:not(:disabled),
 .icon-btn-30:active:not(:disabled) {
   background-color: var(--ed-bg-btn-active);
   color: var(--ed-text-primary);
 }
+.icon-btn svg,
 .icon-btn-30 svg { width: 15.5px; height: 15.5px; }
 
 .win-controls { display: flex; margin-left: 4px; height: 44px; }
@@ -1253,6 +1260,7 @@ button.badge:hover {
   box-shadow: var(--ed-shadow-overlay);
 }
 .ml-dialog[open] { display: flex; flex-direction: column; }
+.ml-dialog:focus { outline: none; }
 .ml-dialog:modal { overscroll-behavior: contain; }
 .ml-dialog::backdrop {
   background: var(--ed-overlay-backdrop);
@@ -1516,6 +1524,79 @@ button.badge:hover {
 }
 @keyframes ed-spin {
   to { transform: rotate(360deg); }
+}
+
+/* 全站统一 Shimmer 骨架屏与封面加载过渡 */
+.sk-box {
+  position: relative;
+  overflow: hidden;
+  border-radius: 6px;
+  background: var(--ed-bg-tray);
+}
+.sk-box::after,
+.cover-shimmer::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  transform: translateX(-100%);
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgb(255 255 255 / 0.36) 50%,
+    transparent 100%
+  );
+  animation: ed-shimmer 1.35s ease-in-out infinite;
+}
+:root[data-theme='dark'] .sk-box::after,
+:root[data-theme='dark'] .cover-shimmer::after {
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgb(255 255 255 / 0.08) 50%,
+    transparent 100%
+  );
+}
+.cover-shimmer {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--ed-bg-tray) 45%, transparent);
+}
+@keyframes ed-shimmer {
+  100% { transform: translateX(100%); }
+}
+
+/* 电影列表 2:3 电影海报缩略图单元格（与动画/专辑封面墙风格统一） */
+.movie-row-cell {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+.movie-row-poster {
+  position: relative;
+  width: 42px;
+  height: 60px;
+  border-radius: 6px;
+  overflow: hidden;
+  border: 1px solid var(--ed-border-card);
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+  background: var(--ed-bg-tray);
+}
+.movie-row-poster-word {
+  position: relative;
+  z-index: 0;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--ed-text-secondary);
+  text-align: center;
+  padding: 0 3px;
+  line-height: 1.15;
 }
 
 .empty-state {

@@ -28,7 +28,10 @@ export function RssAddDialog() {
     const dlg = dialogRef.current;
     if (!dlg) return;
     if (open) {
-      if (!dlg.open) dlg.showModal();
+      if (!dlg.open) {
+        dlg.showModal();
+        dlg.focus({ preventScroll: true });
+      }
     } else if (dlg.open) {
       dlg.close();
     }
@@ -64,6 +67,7 @@ export function RssAddDialog() {
   return (
     <dialog
       ref={dialogRef}
+      tabIndex={-1}
       className="ml-dialog"
       style={{ inlineSize: 'min(34rem, calc(100% - 2rem))' }}
       {...({ closedby: 'any' } as Record<string, unknown>)}
