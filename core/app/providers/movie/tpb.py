@@ -1,7 +1,12 @@
 """The Pirate Bay 的公开电影搜索接口。"""
 
+import asyncio
+import re
+from collections import OrderedDict
 from datetime import datetime, timezone
+from hashlib import sha256
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 
@@ -11,9 +16,16 @@ from app.core.models import (
 )
 from app.providers.anime.nyaa import _magnet, _matches_pattern, _nonnegative_int, _quality_matches
 from app.providers.base import BaseProvider, build_http_client
-from app.providers.movie.tmdb import _is_dune_part_two
+from app.providers.movie.tmdb import _API, _IMDB_SUGGESTION, _POSTER, _is_dune_part_two, _title_key
 
 _PAGE_SIZE = 25
+_COVER_TIMEOUT = 4.0
+_THEMES = ("slate", "stone", "sand", "plum", "sage")
+_MOVIE_COVER_CACHE: OrderedDict[tuple[str, str], tuple[str, str | None]] = OrderedDict()
+_RELEASE_TAG = re.compile(
+    r"\b(?:2160p|1080[pi]|720p|480p|4k|uhd|blu[ -]?ray|bdrip|web[ -]?(?:dl|rip)|"
+    r"[hx][ -]?26[45]|hevc|remux|hdr(?:10\+?)?|dolby vision|atmos)\b", re.I,
+)
 _TRACKERS = (
     "udp://tracker.opentrackr.org:1337/announce",
     "udp://open.demonii.com:1337/announce",
@@ -25,6 +37,117 @@ _SNAPSHOT = (
     ("spirited-away", "Spirited Away (2001) 1080p BluRay x265", 5.4, 690),
     ("dune-part-two", "沙丘 2 · Dune: Part Two (2024) 2160p WEB-DL Dolby Vision Atmos", 18.9, 890),
 )
+
+
+def _movie_title(title: str) -> tuple[str, str]:
+    """提取片名和发行年份，用年份区分同名翻拍片。"""
+    title = re.sub(r"[._]+", " ", title)
+    title = re.sub(r"[\[(]((?:19|20)\d{2})[\])]", r" \1 ", title)
+    title = re.sub(r"\[[^\]]*\]|\([^)]*\)", " ", title)
+    title = _RELEASE_TAG.split(title, maxsplit=1)[0]
+    year = ""
+    for match in reversed(list(re.finditer(r"\b(?:19|20)\d{2}\b", title))):
+        if title[:match.start()].strip(" -") and int(match[0]) <= datetime.now().year + 1:
+            year, title = match[0], title[:match.start()]
+            break
+    title = title.rsplit(" · ", 1)[-1]
+    return " ".join(title.split()).strip(" -–—"), year
+
+
+def _placeholder(item_id: str, title: str) -> dict[str, str]:
+    """按稳定主键配色，缺图时显示短片名。"""
+    theme = _THEMES[sha256(item_id.encode()).digest()[0] % len(_THEMES)]
+    return {"cover_theme": theme, "cover_word": (_movie_title(title)[0] or "电影")[:14]}
+
+
+async def _movie_poster(
+    client: httpx.AsyncClient, title: str, year: str, imdb_id: str | None, api_key: str,
+) -> tuple[str, str | None] | None:
+    """先按编号或片名查询 IMDb，未命中时用片名及年份查询 TMDB。"""
+    query = imdb_id or title
+    try:
+        response = await client.get(f"{_IMDB_SUGGESTION}/{quote(query, safe='')}.json")
+        suggestions = response.raise_for_status().json().get("d") or []
+        for row in suggestions:
+            if not isinstance(row, dict) or not re.fullmatch(r"tt\d+", str(row.get("id"))):
+                continue
+            if imdb_id and row["id"] != imdb_id:
+                continue
+            if not imdb_id and (
+                _title_key(str(row.get("l") or "")) != _title_key(title)
+                or (year and row.get("y") and str(row["y"]) != year)
+            ):
+                continue
+            image = row.get("i")
+            poster = image.get("imageUrl") if isinstance(image, dict) else None
+            if isinstance(poster, str) and poster.startswith(("https://", "http://")):
+                return poster.replace("_V1_.jpg", "_V1_UX500_.jpg"), row["id"]
+    except (httpx.HTTPError, ValueError, TypeError, AttributeError):
+        pass
+    if api_key and title:
+        params = {"api_key": api_key, "query": title}
+        if year:
+            params["year"] = year
+        response = await client.get(f"{_API}/search/movie", params=params)
+        for row in response.raise_for_status().json().get("results") or []:
+            path = row.get("poster_path") if isinstance(row, dict) else None
+            if isinstance(path, str) and path.startswith("/"):
+                return _POSTER + path, imdb_id
+    return None
+
+
+async def _fill_movie_covers(items: list[MediaItem], settings: AppSettings) -> None:
+    """当前页内合并同片发行版，限时查询前十六部影片并复用高清海报。"""
+    groups: dict[tuple[str, str], list[MediaItem]] = {}
+    for item in items:
+        if item.cover_url:
+            continue
+        title, year = _movie_title(item.title)
+        imdb_id = getattr(item.metadata, "imdb_id", None)
+        key = (imdb_id, "") if imdb_id else (_title_key(title), year)
+        if key[0]:
+            groups.setdefault(key, []).append(item)
+
+    def apply(group: list[MediaItem], poster: tuple[str, str | None]) -> None:
+        """将图片和已确认的编号写回同片的所有版本。"""
+        url, imdb_id = poster
+        for item in group:
+            item.cover_url = url
+            if imdb_id:
+                item.metadata.imdb_id = imdb_id
+
+    pending = {}
+    for index, (key, group) in enumerate(groups.items()):
+        if key in _MOVIE_COVER_CACHE:
+            _MOVIE_COVER_CACHE.move_to_end(key)
+            apply(group, _MOVIE_COVER_CACHE[key])
+        elif index < 16:
+            pending[key] = group
+    if not pending:
+        return
+
+    slots = asyncio.Semaphore(6)
+    try:
+        async with asyncio.timeout(_COVER_TIMEOUT), build_http_client(settings, timeout=_COVER_TIMEOUT) as client:
+            async def fetch(key: tuple[str, str], group: list[MediaItem]) -> None:
+                """每组只请求一次，成功后立即回填，保留其他组的剩余时间。"""
+                item = group[0]
+                title, year = _movie_title(item.title)
+                async with slots:
+                    poster = await _movie_poster(
+                        client, title, year, getattr(item.metadata, "imdb_id", None), settings.tmdb_api_key.strip(),
+                    )
+                if poster:
+                    apply(group, poster)
+                    _MOVIE_COVER_CACHE[key] = poster
+                    _MOVIE_COVER_CACHE.move_to_end(key)
+                    if len(_MOVIE_COVER_CACHE) > 512:
+                        _MOVIE_COVER_CACHE.popitem(last=False)
+
+            # 单个上游请求失败不应中断本页其余影片的查询。
+            await asyncio.gather(*(fetch(key, group) for key, group in pending.items()), return_exceptions=True)
+    except (TimeoutError, httpx.HTTPError, httpx.InvalidURL, ValueError):
+        pass
 
 
 def _quality_tags(title: str) -> list[str]:
@@ -89,6 +212,7 @@ class TpbProvider(BaseProvider):
         ]
         start = (page - 1) * _PAGE_SIZE
         items = items[start:start + _PAGE_SIZE]
+        await _fill_movie_covers(items, settings)
         return items, ProviderHealth(ok=message is None, count=len(items), message=message)
 
     def _parse_item(self, row: dict[str, Any]) -> MediaItem | None:
@@ -103,8 +227,11 @@ class TpbProvider(BaseProvider):
             published_at = datetime.fromtimestamp(added, timezone.utc) if added else None
         except (ValueError, OverflowError, OSError):
             published_at = None
+        item_id = f"{self.name}-{row.get('id') or row['info_hash']}"
+        imdb = str(row.get("imdb") or "").strip()
         return MediaItem(
-            id=f"{self.name}-{row.get('id') or row['info_hash']}", provider=self.name,
+            id=item_id, provider=self.name, **_placeholder(item_id, title),
+            metadata=MediaMetadata(imdb_id=imdb) if re.fullmatch(r"tt\d+", imdb) else MediaMetadata(),
             category=MediaCategory.MOVIE, title=title, seeders=_nonnegative_int(row.get("seeders")),
             size_bytes=size, size_text=format_bytes(size) if size is not None else "",
             quality_tags=_quality_tags(title), published_at=published_at, preferred_engine=self.preferred_engine,
@@ -118,6 +245,7 @@ class TpbProvider(BaseProvider):
             MediaItem(
                 id=f"{self.name}-offline-{key}", provider=self.name, category=MediaCategory.MOVIE,
                 title=title, seeders=seeders, size_bytes=round(size * 1024**3), size_text=f"{size:g} GiB",
+                **_placeholder(f"{self.name}-offline-{key}", title),
                 quality_tags=_quality_tags(title), preferred_engine=self.preferred_engine,
                 metadata=MediaMetadata(is_fallback=True),
             )
