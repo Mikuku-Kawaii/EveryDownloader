@@ -4,6 +4,8 @@ import type {
   AutoConfigureResponse,
   BangumiDetailResponse,
   BangumiListResponse,
+  CacheClearResponse,
+  CacheStatsResponse,
   CreateTaskRequest,
   DownloadTask,
   EngineConfigureResponse,
@@ -79,10 +81,24 @@ export async function initApiConnection(): Promise<void> {
  */
 export function buildCoverProxyUrl(rawUrl: string | null | undefined): string | null {
   if (!rawUrl) return null;
-  const trimmed = rawUrl.trim();
-  if (!trimmed) return null;
-  if (!/^https?:\/\//i.test(trimmed)) return trimmed;
-  const qs = new URLSearchParams({ url: trimmed });
+  let target = rawUrl.trim();
+  if (!target) return null;
+  if (!/^https?:\/\//i.test(target) && !target.startsWith('/api/proxy/image')) {
+    return target;
+  }
+  // 若后端已预包裹为 /api/proxy/image?url=...，先解包取出真实外链，彻底杜绝双层代理嵌套 403
+  try {
+    const parsed = new URL(target, window.location.origin);
+    if (parsed.pathname === '/api/proxy/image') {
+      const inner = parsed.searchParams.get('url');
+      if (inner && /^https?:\/\//i.test(inner)) {
+        target = inner;
+      }
+    }
+  } catch {
+    // 忽略非标准地址解析
+  }
+  const qs = new URLSearchParams({ url: target });
   if (cachedToken) {
     qs.set('token', cachedToken);
   }
@@ -140,8 +156,11 @@ export const api = {
     return request<SearchResponse>(`/api/search?${qs.toString()}`);
   },
 
-  movieMeta: (q: string) =>
-    request<MovieMeta>(`/api/movies/meta?q=${encodeURIComponent(q)}`),
+  movieMeta: (q: string, refresh = false) => {
+    const qs = new URLSearchParams({ q });
+    if (refresh) qs.set('refresh', 'true');
+    return request<MovieMeta>(`/api/movies/meta?${qs.toString()}`);
+  },
 
   subtitles: (params: { q: string; imdb_id?: string | null; source?: string; lang?: string }) => {
     const qs = new URLSearchParams();
@@ -233,15 +252,18 @@ export const api = {
       body: JSON.stringify(settings),
     }),
 
-  listBangumi: (params: { day?: string; q?: string }) => {
+  listBangumi: (params: { day?: string; q?: string; refresh?: boolean }) => {
     const qs = new URLSearchParams();
     if (params.day) qs.set('day', params.day);
     if (params.q) qs.set('q', params.q);
+    if (params.refresh) qs.set('refresh', 'true');
     return request<BangumiListResponse>(`/api/anime/bangumi?${qs.toString()}`);
   },
 
-  bangumiDetail: (bangumiId: string) =>
-    request<BangumiDetailResponse>(`/api/anime/bangumi/${encodeURIComponent(bangumiId)}`),
+  bangumiDetail: (bangumiId: string, refresh = false) => {
+    const qs = refresh ? '?refresh=true' : '';
+    return request<BangumiDetailResponse>(`/api/anime/bangumi/${encodeURIComponent(bangumiId)}${qs}`);
+  },
 
   listEngines: () => request<EngineListResponse>('/api/engines'),
 
@@ -311,6 +333,10 @@ export const api = {
         launch_after_import: body.launch_after_import ?? true,
       }),
     }),
+
+  cacheStats: () => request<CacheStatsResponse>('/api/cache/stats'),
+
+  clearCache: () => request<CacheClearResponse>('/api/cache/clear', { method: 'POST' }),
 };
 
 /**

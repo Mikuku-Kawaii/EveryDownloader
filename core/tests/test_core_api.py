@@ -267,9 +267,14 @@ async def test_concurrency_updates_without_preempting_running_tasks(config):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("registered", [False, True])
-async def test_missing_or_unavailable_engine_and_retry(config, registered):
+async def test_missing_or_unavailable_engine_and_retry(config, registered, monkeypatch):
+    if not registered:
+        # 隔离宿主机已安装或正在运行的 aria2c，确保用例在任何本机环境下可复现未就绪路径。
+        monkeypatch.setattr("app.engines.manager.shutil.which", lambda _name: None)
     app = app_with_engine(config, ControlledEngine(available=False)) if registered else create_app(config)
     async with open_api(app) as client:
+        if not registered:
+            await set_download_settings(client, config, aria2_rpc_url="http://127.0.0.1:1/jsonrpc")
         task_id = await submit(client)
         failed = await wait_for_task(client, task_id, "failed")
         assert "aria2c" in failed["error_message"] and "重试" in failed["error_message"]

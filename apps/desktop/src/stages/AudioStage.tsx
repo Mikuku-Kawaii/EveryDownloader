@@ -1,12 +1,16 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { RefreshCw } from 'lucide-react';
 import { api } from '@/api/client';
 import { CoverImage } from '@/components/CoverImage';
 import { FilterPopoverButton } from '@/components/FilterPopover';
+import { MediaCardGridSkeleton } from '@/components/Skeleton';
 import { useAppStore } from '@/store/useAppStore';
 import type { MediaItem } from '@/types/api';
+import { getViewCache, setViewCache } from '@/utils/viewCache';
 
 const ALBUM_SOURCES = [
   { key: 'all', label: '全部' },
+  { key: 'ost', label: 'OST 原声' },
   { key: 'nyaa_audio', label: 'Nyaa Audio' },
   { key: 'khinsider', label: 'KHInsider' },
   { key: 'bandcamp', label: 'Bandcamp' },
@@ -84,6 +88,8 @@ export function AudioStage({ active }: { active: boolean }) {
   const [sourceFilter, setSourceFilter] = useState('all');
   const [items, setItems] = useState<MediaItem[]>([]);
   const [loading, setLoading] = useState(false);
+  const [refreshTick, setRefreshTick] = useState(0);
+  const lastRefreshTick = useRef(0);
 
   useEffect(() => {
     if (active && !activatedOnce) setActivatedOnce(true);
@@ -96,30 +102,51 @@ export function AudioStage({ active }: { active: boolean }) {
   useEffect(() => {
     if (!activatedOnce) return;
     let alive = true;
-    setLoading(true);
     const isAsmr = audioBranch === 'asmr';
-    const effectiveProvider = sourceFilter === 'lrc_only' ? 'asmr_one' : sourceFilter;
+    const isOstTab = !isAsmr && sourceFilter === 'ost';
+    const effectiveProvider =
+      sourceFilter === 'lrc_only' ? 'asmr_one' : isOstTab ? 'all' : sourceFilter;
+    const effectiveSubtype = isAsmr ? 'asmr' : isOstTab ? 'ost' : 'album';
     const hasLrcOnly =
       isAsmr &&
       (sourceFilter === 'lrc_only' || asmrFilters.lrcOnly === '仅看带 LRC / VTT 字幕');
+    const qualityParam =
+      !isAsmr && audioFilters.audioQuality !== '全部音质' ? audioFilters.audioQuality : undefined;
+    const sortParam = isAsmr ? asmrFilters.sort : undefined;
+
+    const cacheKey = `audio:${effectiveSubtype}:${effectiveProvider}:${submittedQuery}:${qualityParam ?? ''}:${hasLrcOnly ? '1' : '0'}:${sortParam ?? ''}`;
+    const forceRefresh = refreshTick !== lastRefreshTick.current;
+    lastRefreshTick.current = refreshTick;
+    const cached = forceRefresh ? null : getViewCache<MediaItem[]>(cacheKey, 5 * 60_000);
+    if (cached && !cached.stale) {
+      setItems(cached.data);
+      setLoading(false);
+      return;
+    }
+    if (cached) {
+      setItems(cached.data);
+    }
+    setLoading(true);
 
     api
       .search({
         category: 'audio',
-        subtype: isAsmr ? 'asmr' : 'album',
+        subtype: effectiveSubtype,
         provider: effectiveProvider,
         q: submittedQuery,
-        quality: !isAsmr && audioFilters.audioQuality !== '全部音质' ? audioFilters.audioQuality : undefined,
+        quality: qualityParam,
         has_lrc_only: hasLrcOnly || undefined,
-        sort: isAsmr ? asmrFilters.sort : undefined,
+        sort: sortParam,
+        refresh: forceRefresh || undefined,
       })
       .then((res) => {
         if (!alive) return;
         setItems(res.items);
+        setViewCache(cacheKey, res.items);
       })
       .catch(() => {
         if (!alive) return;
-        setItems([]);
+        if (!cached) setItems([]);
       })
       .finally(() => {
         if (alive) setLoading(false);
@@ -128,7 +155,7 @@ export function AudioStage({ active }: { active: boolean }) {
     return () => {
       alive = false;
     };
-  }, [activatedOnce, audioBranch, sourceFilter, submittedQuery, searchNonce, audioFilters, asmrFilters]);
+  }, [activatedOnce, audioBranch, sourceFilter, submittedQuery, searchNonce, audioFilters, asmrFilters, refreshTick]);
 
   const handleDownloadAction = async (item: MediaItem) => {
     if (item.subtype === 'asmr' && item.provider === 'asmr_one') {
@@ -199,16 +226,22 @@ export function AudioStage({ active }: { active: boolean }) {
               </button>
             ))}
           </div>
+          <button
+            type="button"
+            className="ml-button sm"
+            disabled={loading}
+            title="穿透缓存重新拉取专辑与封面"
+            onClick={() => setRefreshTick((n) => n + 1)}
+          >
+            <RefreshCw className={loading ? 'spin' : ''} />
+            <span>{loading ? '刷新中' : '刷新'}</span>
+          </button>
           <FilterPopoverButton stage={isAsmr ? 'asmr' : 'audio'} />
         </div>
       </div>
 
-      {loading ? (
-        <div className="ed-card empty-state">
-          <span style={{ fontSize: 13 }}>
-            {isAsmr ? '正在从 asmr.one 与 YouTube 加载音声目录…' : '正在聚合检索无损专辑与游戏原声 OST…'}
-          </span>
-        </div>
+      {loading && items.length === 0 ? (
+        <MediaCardGridSkeleton wide={isAsmr} count={isAsmr ? 6 : 8} />
       ) : items.length === 0 ? (
         <div className="ed-card empty-state">
           <span style={{ fontSize: 13 }}>未找到匹配的音频作品，请尝试更换搜索词</span>

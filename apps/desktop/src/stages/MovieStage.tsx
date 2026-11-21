@@ -1,9 +1,12 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { RefreshCw } from 'lucide-react';
 import { api } from '@/api/client';
 import { CoverImage } from '@/components/CoverImage';
 import { FilterPopoverButton } from '@/components/FilterPopover';
+import { MovieTableRowsSkeleton } from '@/components/Skeleton';
 import { useAppStore } from '@/store/useAppStore';
 import type { MediaItem, MovieMeta, SubtitleItem } from '@/types/api';
+import { getViewCache, setViewCache } from '@/utils/viewCache';
 
 const QUALITY_PILLS = ['全部画质', '4K REMUX', '4K WEB-DL', '1080P BluRay'];
 const SUB_SOURCES = [
@@ -40,6 +43,8 @@ export function MovieStage({ active }: { active: boolean }) {
   const [seeds, setSeeds] = useState<MediaItem[]>([]);
   const [selectedSeedId, setSelectedSeedId] = useState<string | null>(null);
   const [loadingSeeds, setLoadingSeeds] = useState(false);
+  const [refreshTick, setRefreshTick] = useState(0);
+  const lastRefreshTick = useRef(0);
 
   const [meta, setMeta] = useState<MovieMeta | null>(null);
   const [subtitles, setSubtitles] = useState<SubtitleItem[]>([]);
@@ -51,11 +56,10 @@ export function MovieStage({ active }: { active: boolean }) {
     if (active && !activatedOnce) setActivatedOnce(true);
   }, [active, activatedOnce]);
 
-  // 1. 拉取电影种子列表（空搜索词直接拉取 TPB 热门高清电影榜，彻底告别硬编码沙丘）
+  // 1. 拉取电影种子列表（含 SWR 会话缓存与每片真实海报补全）
   useEffect(() => {
     if (!activatedOnce) return;
     let alive = true;
-    setLoadingSeeds(true);
 
     const effectiveQuality =
       qualityPill !== '全部画质'
@@ -70,6 +74,20 @@ export function MovieStage({ active }: { active: boolean }) {
           ? 50
           : undefined;
 
+    const cacheKey = `movie:seeds:${submittedQuery}:${effectiveQuality ?? ''}:${minSeeders ?? ''}`;
+    const forceRefresh = refreshTick !== lastRefreshTick.current;
+    lastRefreshTick.current = refreshTick;
+    const cached = forceRefresh ? null : getViewCache<MediaItem[]>(cacheKey, 5 * 60_000);
+    if (cached && !cached.stale) {
+      setSeeds(cached.data);
+      setLoadingSeeds(false);
+      return;
+    }
+    if (cached) {
+      setSeeds(cached.data);
+    }
+    setLoadingSeeds(true);
+
     api
       .search({
         category: 'movie',
@@ -77,17 +95,19 @@ export function MovieStage({ active }: { active: boolean }) {
         q: submittedQuery,
         quality: effectiveQuality,
         min_seeders: minSeeders,
+        refresh: forceRefresh || undefined,
       })
       .then((res) => {
         if (!alive) return;
         setSeeds(res.items);
+        setViewCache(cacheKey, res.items);
         setSelectedSeedId((prev) =>
           prev && res.items.some((s) => s.id === prev) ? prev : null,
         );
       })
       .catch(() => {
         if (!alive) return;
-        setSeeds([]);
+        if (!cached) setSeeds([]);
       })
       .finally(() => {
         if (alive) setLoadingSeeds(false);
@@ -96,7 +116,7 @@ export function MovieStage({ active }: { active: boolean }) {
     return () => {
       alive = false;
     };
-  }, [activatedOnce, submittedQuery, searchNonce, qualityPill, filters.quality, filters.minSeeders]);
+  }, [activatedOnce, submittedQuery, searchNonce, qualityPill, filters.quality, filters.minSeeders, refreshTick]);
 
   const selectedSeed = seeds.find((s) => s.id === selectedSeedId) ?? null;
 
@@ -217,6 +237,16 @@ export function MovieStage({ active }: { active: boolean }) {
               </button>
             ))}
           </div>
+          <button
+            type="button"
+            className="ml-button sm"
+            disabled={loadingSeeds}
+            title="穿透缓存重新拉取电影列表与海报"
+            onClick={() => setRefreshTick((n) => n + 1)}
+          >
+            <RefreshCw className={loadingSeeds ? 'spin' : ''} />
+            <span>{loadingSeeds ? '刷新中' : '刷新'}</span>
+          </button>
           <FilterPopoverButton stage="movie" />
         </div>
       </div>
@@ -241,7 +271,7 @@ export function MovieStage({ active }: { active: boolean }) {
             }}
           >
             <span>{meta.poster_code || 'MOVIE'}</span>
-            <CoverImage src={meta.poster_url} alt={meta.title} withScrim={false} />
+            <CoverImage src={meta.poster_url || selectedSeed?.cover_url} alt={meta.title} withScrim={false} />
           </div>
           <div style={{ flex: 1, minWidth: 240 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
@@ -277,12 +307,8 @@ export function MovieStage({ active }: { active: boolean }) {
               </tr>
             </thead>
             <tbody>
-              {loadingSeeds ? (
-                <tr>
-                  <td colSpan={3} style={{ textAlign: 'center', padding: 28, color: 'var(--ed-text-muted)' }}>
-                    正在拉取 The Pirate Bay 高清电影列表…
-                  </td>
-                </tr>
+              {loadingSeeds && seeds.length === 0 ? (
+                <MovieTableRowsSkeleton rows={7} />
               ) : seeds.length === 0 ? (
                 <tr>
                   <td colSpan={3} style={{ textAlign: 'center', padding: 28, color: 'var(--ed-text-muted)' }}>
@@ -292,6 +318,8 @@ export function MovieStage({ active }: { active: boolean }) {
               ) : (
                 seeds.map((seed) => {
                   const isSelected = selectedSeed?.id === seed.id;
+                  const themeClass = `art-${seed.cover_theme || 'slate'}`;
+                  const fallbackWord = (seed.cover_word || extractMovieQueryFromSeed(seed.title)).slice(0, 4).toUpperCase();
                   return (
                     <tr
                       key={seed.id}
@@ -299,13 +327,24 @@ export function MovieStage({ active }: { active: boolean }) {
                       onClick={() => setSelectedSeedId(seed.id)}
                     >
                       <td>
-                        <div className="row-title">{seed.title}</div>
-                        <div className="row-meta">
-                          {seed.quality_tags.map((tag) => (
-                            <span key={tag} className="badge">
-                              {tag}
-                            </span>
-                          ))}
+                        <div className="movie-row-cell">
+                          <div className={`movie-row-poster ${themeClass}`}>
+                            <span className="movie-row-poster-word">{fallbackWord}</span>
+                            <CoverImage src={seed.cover_url} alt={seed.title} withScrim={false} />
+                          </div>
+                          <div style={{ minWidth: 0, flex: 1 }}>
+                            <div className="row-title">{seed.title}</div>
+                            <div className="row-meta">
+                              {typeof seed.metadata?.imdb_id === 'string' && seed.metadata.imdb_id && (
+                                <span className="badge mono">{seed.metadata.imdb_id}</span>
+                              )}
+                              {seed.quality_tags.map((tag) => (
+                                <span key={tag} className="badge">
+                                  {tag}
+                                </span>
+                              ))}
+                            </div>
+                          </div>
                         </div>
                       </td>
                       <td className="mono">{seed.size_text}</td>

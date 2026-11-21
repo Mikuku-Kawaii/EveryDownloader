@@ -35,7 +35,10 @@ export function AsmrTreeDialog() {
     const dlg = dialogRef.current;
     if (!dlg) return;
     if (workId) {
-      if (!dlg.open) dlg.showModal();
+      if (!dlg.open) {
+        dlg.showModal();
+        dlg.focus({ preventScroll: true });
+      }
       setLoading(true);
       setDetail(null);
       api
@@ -130,6 +133,7 @@ export function AsmrTreeDialog() {
   return (
     <dialog
       ref={dialogRef}
+      tabIndex={-1}
       className="ml-dialog"
       {...({ closedby: 'any' } as Record<string, unknown>)}
       aria-labelledby="asmrDialogTitle"

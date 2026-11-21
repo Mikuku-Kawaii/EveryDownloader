@@ -349,6 +349,22 @@ export interface EngineImportResponse {
   message: string;
 }
 
+export interface CacheStatsResponse {
+  image_count: number;
+  image_bytes: number;
+  api_entries: number;
+  total_bytes: number;
+  total_text: string;
+  cache_dir: string;
+}
+
+export interface CacheClearResponse {
+  ok: boolean;
+  cleared_files: number;
+  freed_bytes: number;
+  message: string;
+}
+
 export interface BangumiCard {
   bangumi_id: string;
   title: string;

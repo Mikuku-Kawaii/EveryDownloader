@@ -149,8 +149,8 @@ class DiskImageCache:
             self._memory.popitem(last=False)
 
     def _check_directory(self) -> None:
-        """禁止缓存目录经符号链接或 Windows 联接转向其他位置。"""
-        if self.cache_dir.resolve() != self.cache_dir:
+        """禁止缓存目录经符号链接或 Windows 联接转向其他位置（忽略 Windows 盘符大小写差异）。"""
+        if os.path.normcase(str(self.cache_dir.resolve())) != os.path.normcase(str(self.cache_dir)):
             raise OSError("图片缓存目录指向配置路径之外")
 
     def _paths(self, url: str) -> tuple[Path, Path]:
