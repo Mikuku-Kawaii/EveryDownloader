@@ -2,6 +2,7 @@
 
 import asyncio
 import os
+import secrets
 import shutil
 import stat
 import subprocess
@@ -12,10 +13,10 @@ from ipaddress import ip_address
 from pathlib import Path, PureWindowsPath
 from typing import Literal
 from urllib.parse import urlsplit
-from urllib.request import getproxies
 
 from pydantic import AnyHttpUrl, BaseModel
 
+from app.core import proxy
 from app.core.models import AppSettings, EngineStatus, EngineType
 from app.db import Database
 from app.engines.base import EngineError, EngineRegistry
@@ -29,6 +30,8 @@ _MAX_EXE_BYTES = 256 * 1024**2
 _ARIA_MISSING = "未找到 aria2c.exe，请一键下载基础引擎或导入本地程序"
 _QBIT_MISSING = "未找到 qBittorrent，请选择 qbittorrent.exe 或前往官网下载"
 _QBIT_ONLINE = "qBittorrent WebUI 已连接"
+_SLSKD_MISSING = "未找到 slskd.exe，请先下载或选择本地程序"
+_SLSKD_ONLINE = "slskd API 已连接"
 _PICK_SCRIPT = """
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
@@ -169,28 +172,33 @@ def _proxy_address(value: str) -> tuple[str, int] | None:
 async def _configure_proxy(settings: AppSettings) -> AutoConfigAction:
     """保留可连通的手动配置，优先探测系统代理。"""
     action = AutoConfigAction(key="proxy", label="网络代理", status="skipped", detail="")
+    if settings.proxy_enabled and settings.proxy_follow_system:
+        address = proxy.display_address(settings.active_proxy_url)
+        action.status = "ok"
+        action.detail = f"正在跟随系统代理 {address}" if address else "正在跟随系统，当前使用直连"
+        return action
     if settings.proxy_enabled and (current := _proxy_address(settings.proxy_url)) and await _tcp_open(*current):
         action.status = "ok"
         action.detail = "当前代理可以连接，已保留现有设置"
         return action
 
-    proxies = await asyncio.to_thread(getproxies)
-    detected = None
-    for scheme in ("https", "http", "all"):
-        if (address := _proxy_address(proxies.get(scheme, ""))) and await _tcp_open(*address):
-            detected = address
-            break
-    if detected is None:
-        listening = await asyncio.gather(*(_tcp_open("127.0.0.1", port) for port in _PROXY_PORTS))
-        detected = next((("127.0.0.1", port) for port, online in zip(_PROXY_PORTS, listening) if online), None)
-    if detected is None:
+    system = proxy.system_proxy_url()
+    if (address := _proxy_address(system)) and await _tcp_open(*address):
+        settings.proxy_enabled = True
+        settings.proxy_follow_system = True
+        action.status = "applied"
+        action.detail = f"已切换为跟随系统代理 {proxy.display_address(system)}"
+        return action
+
+    listening = await asyncio.gather(*(_tcp_open("127.0.0.1", port) for port in _PROXY_PORTS))
+    port = next((port for port, online in zip(_PROXY_PORTS, listening) if online), None)
+    if port is None:
         action.detail = "未探测到可用代理，已保留现有设置" if settings.proxy_enabled else "未探测到可用代理，继续使用直连模式"
         return action
 
-    host, port = detected
-    host = f"[{host}]" if ":" in host else host
-    settings.proxy_url = f"http://{host}:{port}"
+    settings.proxy_url = f"http://127.0.0.1:{port}"
     settings.proxy_enabled = True
+    settings.proxy_follow_system = False
     action.status = "applied"
     action.detail = f"已自动开启代理 {settings.proxy_url}"
     return action
@@ -214,8 +222,12 @@ def _download_directory(settings: AppSettings, *, check_write: bool = False) -> 
     return directory
 
 
-def _find_executable(manager: EngineManager, name: str) -> Path | None:
-    """查找引擎目录、PATH 和 qBittorrent 的常见安装位置。"""
+def _find_executable(manager: EngineManager, name: str, settings: AppSettings | None = None) -> Path | None:
+    """查找引擎目录、已保存路径、PATH 和 qBittorrent 的常见安装位置。"""
+    if name == "qBittorrent" and settings and settings.qbit_path:
+        saved = Path(settings.qbit_path)
+        if saved.suffix.casefold() == ".exe" and saved.is_file():
+            return saved.absolute()
     binary = manager.find_binary(name)
     if binary is not None and binary.suffix.casefold() == ".exe" and binary.is_file():
         return binary
@@ -291,6 +303,90 @@ async def _start_aria2(manager: EngineManager, settings: AppSettings) -> AutoCon
     return action
 
 
+async def _start_slskd(manager: EngineManager, settings: AppSettings) -> AutoConfigAction:
+    """确保配置的本机 slskd 服务正在监听，缺少 API 密钥时自动生成并传入。"""
+    action = AutoConfigAction(key="slskd", label="slskd", status="warn", detail="")
+    try:
+        url = urlsplit(settings.slskd_url or "http://127.0.0.1:5030")
+        host = url.hostname
+        port = url.port if url.port is not None else 5030
+        if url.scheme not in {"http", "https"} or not host or not port:
+            raise ValueError
+        local = host.casefold() == "localhost" or ip_address(host).is_loopback
+    except ValueError:
+        local = False
+    if not local:
+        status, _, _ = await manager._test_connection("slskd", settings)
+        if status.status_text == _SLSKD_ONLINE:
+            action.status = "ok"
+            action.detail = status.status_text
+        else:
+            action.detail = "请检查 slskd 服务地址，自动启动仅支持本机回环地址"
+        return action
+
+    status, connected, _ = await manager._test_connection("slskd", settings)
+    if connected and status.status_text == _SLSKD_ONLINE:
+        action.status = "ok"
+        action.detail = _SLSKD_ONLINE
+        return action
+
+    async with manager._update_lock:
+        if await _tcp_open(host, port):
+            status, connected, _ = await manager._test_connection("slskd", settings)
+            if connected and status.status_text == _SLSKD_ONLINE:
+                action.status = "ok"
+                action.detail = _SLSKD_ONLINE
+            else:
+                action.detail = "slskd 端口已在监听，但 API 认证未通过，请在设置中检查 API 密钥"
+            return action
+        binary = _find_executable(manager, "slskd")
+        if binary is None:
+            action.detail = _SLSKD_MISSING
+            return action
+        generated_key = False
+        if not settings.slskd_api_key.strip():
+            settings.slskd_api_key = secrets.token_urlsafe(24)
+            generated_key = True
+        try:
+            directory = await asyncio.to_thread(_download_directory, settings)
+            slskd_downloads = directory / "slskd"
+            await asyncio.to_thread(slskd_downloads.mkdir, parents=True, exist_ok=True)
+            bind_ip = "127.0.0.1" if host.casefold() == "localhost" else host
+            args = [
+                str(binary),
+                "--http-ip-address", bind_ip,
+                "--http-port", str(port),
+                "--no-https",
+                "--api-key", settings.slskd_api_key,
+                "--downloads", str(slskd_downloads),
+                "--no-version-check",
+            ]
+            if not (binary.parent / "wwwroot").is_dir():
+                args.extend(["--headless", "--content-path", "."])
+            process = subprocess.Popen(
+                args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                creationflags=_NO_WINDOW,
+            )
+        except (OSError, ValueError, RuntimeError):
+            action.detail = "无法启动 slskd，请检查程序和下载目录权限"
+            return action
+        try:
+            async with asyncio.timeout(6.0):
+                while process.poll() is None:
+                    if await _tcp_open(host, port):
+                        action.status = "applied"
+                        action.detail = (
+                            "已自动生成 API 密钥并启动本地 slskd 服务"
+                            if generated_key else "已自动启动本地 slskd 服务"
+                        )
+                        return action
+                    await asyncio.sleep(0.1)
+        except TimeoutError:
+            pass
+    action.detail = "slskd 服务端口未开始监听，请检查程序和端口配置后重试"
+    return action
+
+
 async def auto_configure(
     body: AutoConfigureRequest, db: Database, manager: EngineManager | None, registry: EngineRegistry,
 ) -> AutoConfigureResponse:
@@ -324,14 +420,18 @@ async def auto_configure(
                 install_status = "warn" if not ok else "applied" if installed else "ok"
             actions.append(AutoConfigAction(key="install_engines", label="基础引擎安装", status=install_status, detail=message))
 
+        slskd_action: AutoConfigAction | None = None
         if body.start_local_services and manager is not None:
             actions.append(await _start_aria2(manager, settings))
-            (aria, aria_ready, _), (qbit, qbit_ready, _) = await asyncio.gather(
+            (_, aria_ready, _), (qbit, qbit_ready, _) = await asyncio.gather(
                 manager._test_connection("aria2c", settings), manager._test_connection("qBittorrent", settings),
             )
+            qbit_binary = _find_executable(manager, "qBittorrent", settings)
+            if qbit_binary and not settings.qbit_path:
+                settings.qbit_path = str(qbit_binary)
             if qbit_ready:
                 qbit_detail = _QBIT_ONLINE
-            elif qbit_binary := _find_executable(manager, "qBittorrent"):
+            elif qbit_binary:
                 qbit_detail = "已找到 qBittorrent，可以点击「启动 qBittorrent」并启用 WebUI"
             else:
                 qbit_detail = _QBIT_MISSING
@@ -339,12 +439,10 @@ async def auto_configure(
                 key=qbit.name, label=qbit.display_name, status="ok" if qbit_ready or qbit_binary else "warn",
                 detail=qbit_detail,
             ))
-            if settings.bt_engine == EngineType.QBIT and not qbit_ready and aria_ready:
-                settings.bt_engine = EngineType.ARIA2
-                actions.append(AutoConfigAction(key="bt_engine", label="默认 BT 引擎", status="applied", detail=f"已切换到 {aria.display_name}"))
-            elif settings.bt_engine == EngineType.ARIA2 and not aria_ready and qbit_ready:
+            if settings.bt_engine == EngineType.ARIA2 and not aria_ready and qbit_ready:
                 settings.bt_engine = EngineType.QBIT
                 actions.append(AutoConfigAction(key="bt_engine", label="默认 BT 引擎", status="applied", detail=f"已切换到 {qbit.display_name}"))
+            slskd_action = await _start_slskd(manager, settings)
         elif body.start_local_services:
             actions.append(AutoConfigAction(key="local_services", label="本地引擎与服务", status="warn", detail="核心引擎池尚未接入"))
 
@@ -355,12 +453,13 @@ async def auto_configure(
         if engine.name == "qBittorrent" and qbit_binary and not engine.path:
             engine.path = str(qbit_binary)
             engine.installed = True
-        if body.start_local_services and engine.name in {"yt-dlp", "BBDown", "ffmpeg", "slskd"}:
-            ready = engine.status_text == "slskd API 已连接" if engine.name == "slskd" else engine.installed
+        if body.start_local_services and engine.name in {"yt-dlp", "BBDown", "ffmpeg"}:
             actions.append(AutoConfigAction(
-                key=engine.name, label=engine.display_name, status="ok" if ready else "warn",
+                key=engine.name, label=engine.display_name, status="ok" if engine.installed else "warn",
                 detail=engine.status_text,
             ))
+    if slskd_action is not None:
+        actions.append(slskd_action)
     warnings = sum(action.status == "warn" for action in actions)
     message = f"一键自动配置完成，{warnings} 项需要检查" if warnings else "一键自动配置完成"
     return AutoConfigureResponse(ok=True, actions=actions, settings=settings, engines=engines, message=message)
@@ -415,14 +514,22 @@ async def _open_app(target: str, db: Database, manager: EngineManager | None) ->
         return SystemOpenResponse(ok=False, message="核心引擎池尚未接入")
     if name == "aria2c":
         action = await _start_aria2(manager, await db.get_settings())
-        binary = _find_executable(manager, name)
+        binary = _find_executable(manager, name, await db.get_settings())
+        return SystemOpenResponse(ok=action.status != "warn", opened_path=str(binary) if binary else None, message=action.detail)
+    if name == "slskd":
+        async with manager.settings_write_lock:
+            settings = await db.get_settings()
+            previous_key = settings.slskd_api_key
+            action = await _start_slskd(manager, settings)
+            if settings.slskd_api_key != previous_key:
+                await db.save_settings(settings)
+        binary = _find_executable(manager, name, await db.get_settings())
         return SystemOpenResponse(ok=action.status != "warn", opened_path=str(binary) if binary else None, message=action.detail)
 
-    binary = _find_executable(manager, name)
+    binary = _find_executable(manager, name, await db.get_settings())
     if binary is None:
         message = {
             "qBittorrent": _QBIT_MISSING,
-            "slskd": "未找到 slskd.exe，请先下载或选择本地程序",
             "BBDown": "未找到 BBDown.exe，请先一键下载基础引擎",
         }[name]
         return SystemOpenResponse(ok=False, message=message)
@@ -434,12 +541,6 @@ async def _open_app(target: str, db: Database, manager: EngineManager | None) ->
             creationflags=_NEW_CONSOLE, env=env,
         )
         message = "已打开 BBDown 登录窗口，请扫码登录 B 站"
-    elif name == "slskd":
-        subprocess.Popen(
-            [str(binary)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            creationflags=_NO_WINDOW,
-        )
-        message = "已请求启动 slskd"
     else:
         subprocess.Popen([str(binary)])
         message = "已请求启动 qBittorrent"
@@ -583,6 +684,10 @@ async def import_engine(
     if name == "qBittorrent":
         if source.name.casefold() != "qbittorrent.exe":
             raise ValueError("请选择 qBittorrent 的 qbittorrent.exe 程序")
+        async with manager.settings_write_lock:
+            settings = await db.get_settings()
+            settings.qbit_path = str(source)
+            await db.save_settings(settings)
         launch_failed = False
         if body.launch_after_import:
             try:

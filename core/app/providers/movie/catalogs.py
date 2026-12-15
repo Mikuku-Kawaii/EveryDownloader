@@ -1,0 +1,216 @@
+"""YTS、Knaben 和 Blender 开放电影目录。"""
+
+import re
+from urllib.parse import urlsplit
+
+import httpx
+
+from app.config import sanitize_filename
+from app.core.models import EngineType, MediaCategory, MediaItem, format_bytes
+from app.providers.anime.nyaa import NyaaProvider, _magnet, _nonnegative_int, _published_at, _quality_matches, _rss_items
+from app.providers.audio import http_url, item_id
+from app.providers.movie.tpb import _TRACKERS, _quality_tags
+from app.providers.public_catalog import CatalogProvider, page_items
+from app.providers.torrent_feeds import bt_hash
+
+
+def _release(source, title, info, size, seeders, **fields):
+    """为可识别的电影版本生成种子载荷。"""
+    magnet = _magnet(info, title, _TRACKERS)
+    if not title or not magnet:
+        return None
+    size = _nonnegative_int(size)
+    return MediaItem(id=item_id(source, info.lower()), provider=source, category=MediaCategory.MOVIE,
+                     title=title, cover_word=title[:12], size_bytes=size, size_text=format_bytes(size) if size else "",
+                     seeders=_nonnegative_int(seeders), quality_tags=_quality_tags(title),
+                     preferred_engine=EngineType.ARIA2,
+                     download_payload={"magnet": fields.pop("magnet", None) or magnet,
+                                       "torrent_url": fields.pop("torrent_url", None)}, **fields)
+
+
+def _matches(item, filters):
+    """保留满足画质和最低做种人数的版本。"""
+    return item and (item.seeders or 0) >= (filters.get("min_seeders") or 0) and _quality_matches(item, filters.get("quality") or "")
+
+
+class NyaaLiveProvider(CatalogProvider):
+    name = "nyaa_live"
+    display_name = "Nyaa 真人影视"
+    supported_categories = [MediaCategory.MOVIE]
+    preferred_engine = EngineType.ARIA2
+
+    async def fetch(self, reader, query, filters, page):
+        """读取真人影视分类的实际种子、画质及做种信息。"""
+        response = await reader.get("https://nyaa.si/", {"page": "rss", "c": "4_0", "q": query})
+        items = []
+        for row in _rss_items(response.content):
+            item = NyaaProvider.parse_release(row, self.name)
+            if _matches(item, filters):
+                item.category = MediaCategory.MOVIE
+                item.subtitle = self.display_name
+                items.append(item)
+        return page_items(items, page)
+
+
+class NasaProvider(CatalogProvider):
+    name = "nasa"
+    display_name = "NASA 影像库"
+    supported_categories = [MediaCategory.MOVIE]
+    preferred_engine = EngineType.HTTP_TREE
+
+    async def fetch(self, reader, query, filters, page):
+        """检索航天纪录影像，从资源清单读取完整影片。"""
+        if filters.get("min_seeders"):
+            return []
+        params = {"media_type": "video", "page_size": 8, "page": page}
+        if query:
+            params["q"] = query
+        response = await reader.get("https://images-api.nasa.gov/search", params)
+        rows = response.json().get("collection", {}).get("items")
+        if not isinstance(rows, list):
+            raise ValueError("NASA 影像目录响应无效")
+        return [item for item in await reader.gather(self._video(reader, row) for row in rows) if _matches(item, filters)]
+
+    async def _video(self, reader, row):
+        """仅从官方清单选取原片或完整转码版本。"""
+        data = next(iter(row.get("data") or []), {})
+        identity, title = data.get("nasa_id"), data.get("title")
+        manifest = row.get("href") or ""
+        if not identity or not title or urlsplit(manifest).hostname != "images-assets.nasa.gov":
+            return None
+        links = (await reader.get(manifest)).json()
+        if not isinstance(links, list):
+            raise ValueError("NASA 视频文件清单无效")
+        videos = [link for link in links if isinstance(link, str) and urlsplit(link).hostname == "images-assets.nasa.gov"]
+        video = next((link for suffix in ("~orig.mp4", "~large.mp4", "~medium.mp4", "~small.mp4")
+                      for link in videos if urlsplit(link).path.lower().endswith(suffix)), None)
+        if not video:
+            return None
+        cover = next((x.get("href") for x in row.get("links") or [] if x.get("render") == "image"), None)
+        return MediaItem(
+            id=item_id(self.name, identity), provider=self.name, category=MediaCategory.MOVIE,
+            title=title, subtitle=self.display_name, cover_url=cover, quality_tags=_quality_tags(title),
+            published_at=_published_at(data.get("date_created") or ""), preferred_engine=self.preferred_engine,
+            download_payload={"url": video, "filename": sanitize_filename(title) + ".mp4"},
+        )
+
+
+class YtsProvider(CatalogProvider):
+    name = "yts"
+    display_name = "YTS"
+    supported_categories = [MediaCategory.MOVIE]
+    preferred_engine = EngineType.ARIA2
+
+    async def fetch(self, reader, query, filters, page):
+        """每种画质保留独立种子，按站点返回的地址和哈希下载。"""
+        params = {"limit": 8, "page": page, "sort_by": "seeds" if filters.get("sort") in ("做种数优先", "seeders") else "date_added"}
+        if query:
+            params["query_term"] = query
+        try:
+            r = await reader.get("https://yts.pw/api/v2/list_movies.json", params)
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code < 500:
+                raise
+            r = await reader.get("https://yts.bz/api/v2/list_movies.json", params)
+        except httpx.RequestError:
+            r = await reader.get("https://yts.bz/api/v2/list_movies.json", params)
+        data = r.json()
+        if data.get("status") != "ok" or not isinstance(data.get("data"), dict):
+            raise ValueError("YTS 电影目录响应无效")
+        items = []
+        for movie in data["data"].get("movies") or []:
+            name = movie.get("title_long") or movie.get("title")
+            if not name:
+                continue
+            for row in movie.get("torrents") or []:
+                title = " ".join(filter(None, (name, row.get("quality"), row.get("type"), row.get("video_codec"))))
+                it = _release(self.name, title, str(row.get("hash") or ""), row.get("size_bytes"), row.get("seeds"),
+                              torrent_url=http_url(str(r.url), row.get("url")), subtitle=self.display_name,
+                              metadata={"imdb_id": movie.get("imdb_code")}, published_at=_published_at(row.get("date_uploaded") or ""),
+                              cover_url=http_url(str(r.url), movie.get("medium_cover_image")))
+                if _matches(it, filters):
+                    items.append(it)
+        return items
+
+
+class KnabenProvider(CatalogProvider):
+    name = "knaben"
+    display_name = "Knaben"
+    supported_categories = [MediaCategory.MOVIE]
+    preferred_engine = EngineType.ARIA2
+
+    async def fetch(self, reader, query, filters, page):
+        """按片名补搜电影类种子，并保留聚合站给出的原始发布来源。"""
+        body = {"categories": [2000000],
+                "order_by": "seeders", "order_direction": "desc", "from": (page - 1) * 24, "size": 24,
+                "hide_unsafe": True, "hide_xxx": True}
+        if query:
+            body.update(search_type="100%", search_field="title", query=query)
+        r = await reader.client.post("https://api.knaben.org/v1", json=body)
+        hits = r.raise_for_status().json().get("hits")
+        if not isinstance(hits, list):
+            raise ValueError("Knaben 电影目录响应无效")
+        items = []
+        for row in hits:
+            if not str(row.get("category")).lower().startswith("movies"):
+                continue
+            magnet = row.get("magnetUrl") or ""
+            magnet_hash = bt_hash(magnet)
+            info = magnet_hash or str(row.get("hash") or "")
+            it = _release(self.name, row.get("title") or "", info, row.get("bytes"), row.get("seeders"),
+                          magnet=magnet if magnet_hash else None, subtitle=row.get("cachedOrigin") or self.display_name,
+                          published_at=_published_at(row.get("date") or ""))
+            if _matches(it, filters):
+                items.append(it)
+        return items
+
+
+class BlenderProvider(CatalogProvider):
+    name = "blender"
+    display_name = "Blender Open Movies"
+    supported_categories = [MediaCategory.MOVIE]
+    preferred_engine = EngineType.HTTP_TREE
+    base = "https://video.blender.org"
+    channel = "blender_open_movies"
+
+    async def fetch(self, reader, query, filters, page):
+        """从官方频道取片，只使用作者开放下载的渐进式视频文件。"""
+        if filters.get("min_seeders"):
+            return []
+        params = {"start": (page - 1) * 8, "count": 8}
+        if query:
+            route = "/api/v1/search/videos"
+            params.update(search=query, isLocal="true")
+        else:
+            route = f"/api/v1/video-channels/{self.channel}/videos"
+        rows = (await reader.get(self.base + route, params)).json()["data"]
+
+        async def film(row):
+            """读取电影可直接下载的版本，按请求画质选择分辨率。"""
+            video = (await reader.get(f"{self.base}/api/v1/videos/{row['uuid']}")).json()
+            if video.get("downloadEnabled") is not True:
+                return None
+            title = video["name"]
+            files = list(video.get("files") or [])
+            for playlist in video.get("streamingPlaylists") or []:
+                files.extend(playlist.get("files") or [])
+            for f in sorted(files, key=lambda f: (f.get("resolution") or {}).get("id") or 0, reverse=True):
+                url = http_url(self.base, f.get("fileDownloadUrl") or f.get("fileUrl"))
+                suffix_match = re.search(r"\.(mp4|webm)(?:[?#]|$)", url or "", re.I)
+                if not suffix_match:
+                    continue
+                suffix = suffix_match[1]
+                resolution = (f.get("resolution") or {}).get("label") or ""
+                size = _nonnegative_int(f.get("size"))
+                it = MediaItem(id=item_id(self.name, row["uuid"]), provider=self.name, category=MediaCategory.MOVIE,
+                               title=title, subtitle=self.display_name, cover_url=http_url(self.base, video.get("thumbnailPath")),
+                               published_at=_published_at(video.get("publishedAt") or ""), size_bytes=size,
+                               size_text=format_bytes(size) if size else "", quality_tags=_quality_tags(resolution) or [resolution],
+                               preferred_engine=self.preferred_engine, download_payload={
+                                   "url": url, "filename": sanitize_filename(title) + "." + suffix, "size_bytes": size})
+                if _matches(it, filters):
+                    return it
+            return None
+
+        return [item for item in await reader.gather(film(row) for row in rows if
+                (row.get("channel") or {}).get("name") == self.channel and row.get("uuid")) if item]

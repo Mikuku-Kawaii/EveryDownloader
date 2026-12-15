@@ -1,6 +1,6 @@
 [project]
 name = "everydownloader-core"
-version = "0.1.0"
+version = "0.1.6"
 requires-python = ">=3.11"
 dependencies = [
     "fastapi>=0.115",
@@ -14,6 +14,7 @@ dependencies = [
     "beautifulsoup4>=4.12",
     "lxml>=5.3",
     "defusedxml>=0.7",
+    "qrcode>=8,<9",
 ]
 
 [dependency-groups]

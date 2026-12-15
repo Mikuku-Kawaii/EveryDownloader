@@ -8,10 +8,12 @@ from app.providers.movie.opensubtitles import OpenSubtitlesProvider
 from app.providers.movie.subhd import SubHdProvider, _filter_subtitles, _imdb_number
 from app.providers.movie.tmdb import TmdbProvider, _DUNE_IMDB, _is_dune_part_two
 from app.providers.movie.tpb import TpbProvider
+from app.providers.movie.yifysubtitles import YifySubtitlesProvider
 from app.providers.movie.zimuku import ZimukuProvider
 
 __all__ = [
-    "OpenSubtitlesProvider", "SubHdProvider", "TmdbProvider", "TpbProvider", "ZimukuProvider", "search_all_subtitles",
+    "OpenSubtitlesProvider", "SubHdProvider", "TmdbProvider", "TpbProvider",
+    "YifySubtitlesProvider", "ZimukuProvider", "search_all_subtitles",
 ]
 
 _SUBTITLE_SNAPSHOT = (
@@ -52,17 +54,24 @@ async def search_all_subtitles(
     order = [primary, *(name for name in providers if name != primary)]
     statuses: dict[str, ProviderHealth] = {}
     manual_items: list[SubtitleItem] = []
+    listing: SubtitleSearchResponse | None = None
     for name in order:
         provider = providers[name]
         items, health = await provider.search(query, imdb_id, lang, settings)
         statuses[name] = health
         if items and health.ok:
-            return SubtitleSearchResponse(
+            result = SubtitleSearchResponse(
                 items=items, total=len(items), primary_source=provider.display_name,
                 is_fallback=name != primary, provider_status=statuses,
             )
+            if source != "all" or any(item.download_url and not item.requires_manual_verify for item in items):
+                return result
+            if listing is None:
+                listing = result
         manual_items.extend(item for item in items if item.requires_manual_verify)
 
+    if listing is not None:
+        return listing.model_copy(update={"provider_status": statuses})
     snapshot = _subtitle_snapshot(query, imdb_id, lang) if all(not health.ok for health in statuses.values()) else []
     items = snapshot + manual_items
     return SubtitleSearchResponse(

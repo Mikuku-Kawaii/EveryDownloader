@@ -1,4 +1,4 @@
-# EveryDownloader 桌面客户端 —— 细化技术架构设计
+# Every Downloader 桌面客户端 —— 细化技术架构设计
 
 > 本文档基于已确认的路线：**桌面客户端 + 自研薄壳编排**，细化桌面端进程模型、技术栈选型、目录结构、核心交互界面规范（供 Paper MCP 设计使用）及工程落地方案。
 
@@ -37,7 +37,7 @@ flowchart TB
     SidecarProcess -->|"RPC / CLI 管道 / 异步协程"| BinaryEngines
 ```
 
-### 为什么这套架构最适合 EveryDownloader？
+### 为什么这套架构最适合 Every Downloader？
 1. **常驻后台极省资源**：下载器经常最小化到系统托盘挂机下载。Tauri v2 复用 Windows 原生 WebView2，空载内存约 40~80MB，安装包仅十余 MB，远优于 Electron。
 2. **与 Paper MCP 设计工作流 100% 契合**：Paper 画布底层直接基于 HTML & CSS，前端选用 **React + Tailwind CSS** 后，通过 Paper MCP 设计的界面可以直接按结构与 Token 精准落地为组件代码。
 3. **爬虫与媒体生态无短板**：`yt-dlp`、网站抓取、字幕编码转换（GBK/Big5 → UTF-8）、音频元数据写入（`mutagen`）在 Python 中开发与维护成本最低；将业务核心放在 Python Sidecar，避免用 Rust 硬啃繁琐的站点反爬。

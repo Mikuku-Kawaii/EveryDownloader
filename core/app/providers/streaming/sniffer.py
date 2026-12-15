@@ -2,9 +2,11 @@
 
 import asyncio
 import json
+import os
 import re
 import shutil
 from datetime import datetime, timezone
+from pathlib import Path
 from urllib.parse import parse_qs, unquote, urljoin, urlsplit
 
 import httpx
@@ -14,19 +16,27 @@ from app.core.models import (
     StreamParseResult, StreamQualityOption, format_bytes,
 )
 from app.engines.manager import process_scope
-from app.providers.audio import duration_text
+from app.providers.audio import SourceUnavailable, duration_text
 from app.providers.base import StreamSniffer as StreamSnifferProtocol, build_http_client
+from app.providers.cloud.link_parser import extract_links
 
 BV = re.compile(r"(?<![a-z0-9])BV([a-z0-9]{10})(?![a-z0-9])", re.I)
 RJ = re.compile(r"(?<![a-z0-9])RJ[0-9]+(?![a-z0-9])", re.I)
 URL = re.compile(r"""(?:https?://|magnet:\?)[^\s<>"'，。！？【】]+""", re.I)
+YOUTUBE_VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{11}")
+_ASMR_TERMS = re.compile(
+    r"asmr|3dio|binaural|whisper(?:ing|ed|s)?\b|ear[ -]?(?:cleaning|massage)|"
+    r"助眠|耳[语語]|低[语語]|音[声聲]|掏耳|采耳|採耳|耳かき|耳掻き|囁き|ささやき|バイノーラル", re.I,
+)
 DOMAINS = {
     "bilibili.com": "bilibili", "b23.tv": "bilibili", "asmr.one": "asmr_one",
-    "asmr-200.com": "asmr_one", "youtube.com": "youtube", "youtu.be": "youtube",
+    "asmr-200.com": "asmr_one", "music.youtube.com": "youtube_music", "youtube.com": "youtube", "youtu.be": "youtube",
+    "vimeo.com": "vimeo", "dailymotion.com": "dailymotion", "dai.ly": "dailymotion",
     "bandcamp.com": "bandcamp", "twitch.tv": "twitch", "x.com": "x", "twitter.com": "x",
 }
 PLATFORMS = {"bilibili": "Bilibili", "youtube": "YouTube", "bandcamp": "Bandcamp",
-             "twitch": "Twitch", "x": "X", "stream": "流媒体"}
+             "twitch": "Twitch", "x": "X", "stream": "流媒体", "youtube_music": "YouTube Music",
+             "vimeo": "Vimeo", "dailymotion": "Dailymotion"}
 
 
 def platform(url: str) -> str | None:
@@ -41,25 +51,49 @@ def platform(url: str) -> str | None:
     return next((p for d, p in DOMAINS.items() if host == d or host.endswith("." + d)), None)
 
 
+def _is_torrent_link(url: str) -> bool:
+    """判断 HTTP(S) 链接是否指向 .torrent 种子文件。"""
+    try:
+        parts = urlsplit(url)
+        if parts.scheme not in ("http", "https"):
+            return False
+        return parts.path.lower().endswith(".torrent")
+    except ValueError:
+        return False
+
+
 def recognized(url: str, provider: str, settings: AppSettings) -> SniffResponse:
     """生成与桌面端操作入口一致的识别回执。"""
     code = None
+    title_override: str | None = None
     if provider == "asmr_one":
         match = RJ.search(url)
         code = match[0].upper() if match else None
         kind, action, engine, badge = "asmr", "asmr", EngineType.HTTP_TREE, "asmr.one · 文件树"
-    elif provider == "magnet":
-        kind, action, engine = "magnet", "download", settings.bt_engine
-        badge = "qBittorrent · Magnet" if engine == EngineType.QBIT else "aria2c · Magnet"
+    elif provider in ("magnet", "torrent"):
+        kind, action, engine = ("torrent" if provider == "torrent" else "magnet"), "download", settings.bt_engine
+        label_kind = "Torrent" if provider == "torrent" else "Magnet"
+        badge = f"qBittorrent · {label_kind}" if engine == EngineType.QBIT else f"aria2c · {label_kind}"
+        if provider == "magnet":
+            dn = parse_qs(url.partition("?")[2]).get("dn", [""])[0].strip()
+            if dn:
+                title_override = unquote(dn)[:120]
+        else:
+            fname = unquote(urlsplit(url).path.rsplit("/", 1)[-1]).strip()
+            if fname:
+                title_override = fname[:120]
     elif provider == "bilibili":
         match = BV.search(urlsplit(url).path)
         code = "BV" + match[1] if match else None
         kind, action, engine, badge = "stream", "bili", EngineType.BBDOWN, "BBDown · B站专精"
     else:
         kind, action, engine, badge = "stream", "ytb", EngineType.YTDLP, f"yt-dlp · {PLATFORMS[provider]}"
+        if provider == "youtube" and (code := _extract_youtube_id(url)) and urlsplit(url).path.startswith("/live/"):
+            title_override = "已识别 YouTube 直播分享链接"
+            url = f"https://www.youtube.com/watch?v={code}"
     return SniffResponse(
         matched=True, kind=kind, provider=provider, engine=engine, engine_badge=badge,
-        action=action, title=f"已识别 {code or badge}", normalized_url=url, code=code,
+        action=action, title=title_override or f"已识别 {code or badge}", normalized_url=url, code=code,
     )
 
 
@@ -97,50 +131,236 @@ async def bilibili_info(url: str, settings: AppSettings) -> dict:
     }
 
 
-async def ytdlp_info(url: str, settings: AppSettings) -> dict:
-    """通过参数列表读取 yt-dlp JSON，超时或取消时回收进程树和管道。"""
-    executable = shutil.which("yt-dlp")
+def _resolve_ytdlp(bin_dir: Path | None = None) -> str | None:
+    """优先查找应用核心引擎目录中的 yt-dlp，再回退系统 PATH。"""
+    if bin_dir is not None:
+        names = ("yt-dlp.exe", "yt-dlp") if os.name == "nt" else ("yt-dlp",)
+        for name in names:
+            candidate = bin_dir / name
+            if candidate.is_file():
+                return str(candidate)
+    return shutil.which("yt-dlp")
+
+
+def _extract_youtube_id(url: str) -> str | None:
+    """提取 watch、短链、Shorts、直播分享或嵌入链接的 YouTube 视频 ID。"""
+    parts = urlsplit(url)
+    host = (parts.hostname or "").lower().rstrip(".")
+    video_id = ""
+    if host == "youtu.be" or host.endswith(".youtu.be"):
+        video_id = parts.path.strip("/").split("/", 1)[0]
+    elif host == "youtube.com" or host.endswith(".youtube.com"):
+        if parts.path.startswith(("/shorts/", "/embed/", "/live/")):
+            video_id = parts.path.split("/")[2]
+        elif parts.path.rstrip("/") == "/watch":
+            video_id = parse_qs(parts.query).get("v", [""])[0]
+    return video_id if YOUTUBE_VIDEO_ID.fullmatch(video_id) else None
+
+
+def has_asmr_hint(data: dict, *extra_titles: str) -> bool:
+    """从作品标题、频道、标签和简介话题判断是否提示 ASMR 归档。"""
+    fields = [data.get(key) for key in ("title", "channel", "uploader")]
+    if isinstance(data.get("tags"), list):
+        fields.extend(data["tags"])
+    if isinstance(data.get("description"), str):
+        fields.extend(re.findall(r"#[\w-]+", data["description"]))
+    return any(isinstance(value, str) and _ASMR_TERMS.search(value) for value in (*fields, *extra_titles))
+
+
+async def video_oembed_info(url: str, settings: AppSettings) -> dict:
+    """通过视频平台公开的 oEmbed 接口补全标题、作者与封面。"""
+    provider = platform(url)
+    endpoint = {"vimeo": "https://vimeo.com/api/oembed.json",
+                "dailymotion": "https://www.dailymotion.com/services/oembed"}.get(provider, "https://www.youtube.com/oembed")
+    video_id = _extract_youtube_id(url)
+    page_url = "https://www.youtube.com/watch?v=" + video_id if provider == "youtube_music" and video_id else url
+    async with build_http_client(settings, timeout=5) as client:
+        resp = await client.get(
+            endpoint, params={"url": page_url, "format": "json"},
+        )
+        if resp.status_code == 404:
+            raise ValueError(f"该 {PLATFORMS.get(provider, 'YouTube')} 视频不可用、已被删除或设为私密")
+        resp.raise_for_status()
+        payload = resp.json()
+    if not isinstance(payload, dict) or not payload.get("title"):
+        raise ValueError("视频平台 oEmbed 返回了无效数据")
+    thumb = payload.get("thumbnail_url")
+    if not thumb and video_id:
+        thumb = f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg"
+    return {
+        "title": str(payload["title"]),
+        "uploader": payload.get("author_name"),
+        "thumbnail": thumb,
+    }
+
+
+async def ytdlp_info(
+    url: str, settings: AppSettings, bin_dir: Path | None = None, *, flat_playlist: bool = False,
+) -> dict:
+    """通过 yt-dlp 读取元数据；搜索仅取列表，避免逐条解析音轨。"""
+    executable = _resolve_ytdlp(bin_dir)
     if not executable:
         raise FileNotFoundError("未安装 yt-dlp")
-    proxy = settings.proxy_url if settings.proxy_enabled else ""
+    proxy = settings.active_proxy_url
     args = [
-        executable, "--ignore-config", "--dump-single-json", "--no-warnings", "--skip-download",
-        "--encoding", "utf-8", "--proxy", proxy, "--", url,
+        executable, "--ignore-config", "--dump-single-json", "--skip-download",
+        "--encoding", "utf-8", "--proxy", proxy,
     ]
-    async with asyncio.timeout(8), process_scope(args) as process:
-        output, _ = await process.communicate()
+    if flat_playlist:
+        args += ["--flat-playlist", "--socket-timeout", "5", "--extractor-retries", "0"]
+    else:
+        args.append("--no-warnings")
+    args += ["--", url]
+    async with asyncio.timeout(12 if flat_playlist else 15), process_scope(args) as process:
+        output, stderr = await process.communicate()
+    err_text = (stderr or b"").decode("utf-8", errors="replace")
+    if re.search(r"captcha|not a bot|unusual traffic|HTTP Error 429", err_text, re.I):
+        raise SourceUnavailable("站点要求访问验证或限制了请求，请在浏览器检查后重试")
+    network_failure = re.search(r"unable to download|timed? out|connection refused|proxy error|unable to connect", err_text, re.I)
+    if flat_playlist and process.returncode and network_failure and proxy:
+        raise SourceUnavailable("当前代理无法访问 YouTube，请检查代理或切换到直连后刷新")
     if process.returncode:
+        if flat_playlist:
+            raise SourceUnavailable("无法取得 YouTube 搜索结果，请检查网络、代理和 yt-dlp 版本")
+        if re.search(r"video is unavailable|private video|has been removed|not available", err_text, re.I):
+            raise ValueError("该视频不可用、已被删除或设为私密")
         raise ValueError("yt-dlp 未能读取此链接")
     data = json.loads(output)
-    if not isinstance(data, dict) or not data.get("title"):
+    if flat_playlist:
+        if not isinstance(data, dict) or not isinstance(data.get("entries"), list):
+            raise ValueError("yt-dlp 搜索结果格式无效")
+        if not data["entries"] and network_failure:
+            raise SourceUnavailable("无法连接 YouTube，请检查网络或代理")
+    elif not isinstance(data, dict) or not data.get("title"):
         raise ValueError("yt-dlp 返回了无效元数据")
     return data
 
 
+def _short_codec(codec: str | None) -> str:
+    """将 avc1.640028 / vp09 / av01 / mp4a 等原始编解码器名简化为易读缩写。"""
+    raw = (codec or "").lower()
+    if not raw or raw == "none":
+        return ""
+    if raw.startswith(("av01", "av1")):
+        return "AV1"
+    if raw.startswith(("hev", "hvc", "hevc", "h265")):
+        return "HEVC"
+    if raw.startswith(("vp9", "vp09")):
+        return "VP9"
+    if raw.startswith(("avc", "h264")):
+        return "H.264"
+    if raw.startswith("opus"):
+        return "Opus"
+    if raw.startswith(("mp4a", "aac")):
+        return "AAC"
+    if raw.startswith("flac"):
+        return "FLAC"
+    return raw.split(".", 1)[0].upper()
+
+
+def _resolution_label(height: int) -> str:
+    """将像素高度映射为直观的清晰度名称。"""
+    if height >= 2160:
+        return f"4K {height}p"
+    if height >= 1440:
+        return f"2K {height}p"
+    return f"{height}p"
+
+
 def quality_options(formats: list) -> list[StreamQualityOption]:
-    """展示探测到的音视频轨道；未取得轨道清单时提供四档解析预设。"""
-    options = []
+    """智能聚合去重音视频轨道：按分辨率精选最优轨并自动配对最佳音频，杜绝纯视频静音与重复杂项。"""
+    audio_formats: list[dict] = []
+    video_by_height: dict[int, dict] = {}
+
     for fmt in formats:
-        if not fmt.get("format_id") or fmt.get("has_drm"):
+        if not isinstance(fmt, dict) or not fmt.get("format_id") or fmt.get("has_drm"):
             continue
+        vcodec = fmt.get("vcodec")
+        acodec = fmt.get("acodec")
         height = fmt.get("height")
-        audio = fmt.get("vcodec") == "none" and fmt.get("acodec") not in ("none", None)
-        if not audio and (not height or fmt.get("vcodec") == "none"):
+        is_audio_only = vcodec == "none" and acodec not in ("none", None)
+        if is_audio_only:
+            audio_formats.append(fmt)
             continue
-        size = fmt.get("filesize") or fmt.get("filesize_approx")
-        codecs = [c for c in (fmt.get("vcodec"), fmt.get("acodec")) if c and c != "none"]
+        if not isinstance(height, int) or height < 144 or vcodec in (None, "none"):
+            continue
+        # 同一分辨率优先保留：帧率高、码率/体积完整、MP4/H.264/VP9/AV1 质量优的轨道
+        prev = video_by_height.get(height)
+        score = (
+            1 if acodec not in (None, "none") and height <= 720 else 0,
+            1 if (fmt.get("ext") or "").lower() == "mp4" else 0,
+            float(fmt.get("fps") or 0),
+            float(fmt.get("tbr") or fmt.get("vbr") or 0),
+            int(fmt.get("filesize") or fmt.get("filesize_approx") or 0),
+        )
+        if prev is None or score > prev["_score"]:
+            video_by_height[height] = {**fmt, "_score": score}
+
+    best_audio = max(
+        audio_formats,
+        key=lambda f: (
+            1 if "opus" in str(f.get("acodec") or "").lower() or "mp4a" in str(f.get("acodec") or "").lower() else 0,
+            float(f.get("abr") or f.get("tbr") or 0),
+            int(f.get("filesize") or f.get("filesize_approx") or 0),
+        ),
+        default=None,
+    )
+    best_audio_size = int(best_audio.get("filesize") or best_audio.get("filesize_approx") or 0) if best_audio else 0
+
+    options: list[StreamQualityOption] = []
+    for height in sorted(video_by_height.keys(), reverse=True):
+        fmt = video_by_height[height]
+        fmt_id = str(fmt["format_id"])
+        has_audio = fmt.get("acodec") not in (None, "none")
+        v_size = int(fmt.get("filesize") or fmt.get("filesize_approx") or 0)
+        total_size = (v_size + (0 if has_audio else best_audio_size)) or None
+        fps = fmt.get("fps")
+        fps_tag = f"{int(round(fps))}fps" if isinstance(fps, (int, float)) and fps >= 48 else ""
+        v_codec = _short_codec(fmt.get("vcodec"))
+        ext_tag = (fmt.get("ext") or "mp4").upper()
+        tag_parts = [p for p in ("MP4" if not has_audio else ext_tag, fps_tag) if p]
+        desc_parts = [
+            "音画合一" if has_audio else "含音频自动混流",
+            v_codec,
+            format_bytes(total_size) if total_size else "",
+        ]
         options.append(StreamQualityOption(
-            id=str(fmt["format_id"]), label="仅音频" if audio else f"{height}p",
-            tag=fmt.get("ext") or "", desc=" · ".join(codecs),
-            est_size_bytes=size, est_size_text=format_bytes(size) if size else "", audio_only=audio,
+            id=fmt_id if has_audio else f"{fmt_id}+bestaudio/{fmt_id}",
+            label=_resolution_label(height),
+            tag=" · ".join(tag_parts),
+            desc=" · ".join(p for p in desc_parts if p),
+            est_size_bytes=total_size,
+            est_size_text=format_bytes(total_size) if total_size else "",
+            audio_only=False,
         ))
+
+    if best_audio is not None:
+        a_size = best_audio_size or None
+        a_codec = _short_codec(best_audio.get("acodec"))
+        abr = best_audio.get("abr") or best_audio.get("tbr")
+        abr_text = f"{int(round(abr))} kbps" if isinstance(abr, (int, float)) and abr > 0 else ""
+        desc_parts = ["最高音质纯音频", a_codec, abr_text, format_bytes(a_size) if a_size else ""]
+        options.append(StreamQualityOption(
+            id=str(best_audio["format_id"]),
+            label="仅音频",
+            tag=(best_audio.get("ext") or "audio").upper(),
+            desc=" · ".join(p for p in desc_parts if p),
+            est_size_bytes=a_size,
+            est_size_text=format_bytes(a_size) if a_size else "",
+            audio_only=True,
+        ))
+
     if options:
-        return list(reversed(options))
-    return [StreamQualityOption(id=key, label=label, desc="可用性以下载时返回的轨道为准", audio_only=key == "audio")
+        return options
+    return [StreamQualityOption(id=key, label=label, desc="视频 + 最佳音频自动混流" if key != "audio" else "仅提取最高音质音频", audio_only=key == "audio")
             for key, label in (("4k_hdr", "4K HDR"), ("1080p", "1080p"), ("720p", "720p"), ("audio", "仅音频"))]
 
 
 class StreamSniffer(StreamSnifferProtocol):
+    def __init__(self, bin_dir: Path | None = None) -> None:
+        """可注入应用核心引擎目录，优先定位本地安装的 yt-dlp。"""
+        self._bin_dir = bin_dir
+
     async def sniff(self, text: str, settings: AppSettings) -> SniffResponse:
         """提取分享文本中的媒体链接、磁力链接或独立编号。"""
         value = text.strip()
@@ -149,8 +369,17 @@ class StreamSniffer(StreamSnifferProtocol):
             if url.lower().startswith("magnet:?"):
                 if parse_qs(url.partition("?")[2]).get("xt"):
                     return recognized(url, "magnet", settings)
+            elif _is_torrent_link(url):
+                return recognized(url, "torrent", settings)
             elif provider := platform(url):
                 return recognized(url, provider, settings)
+        if settings.cloud_auto_sniff and (links := extract_links(value)):
+            link = links[0]
+            return SniffResponse(
+                matched=True, kind="cloud", action="cloud", provider=link.platform,
+                engine=EngineType.HTTP_TREE, engine_badge=link.platform_label,
+                title=f"已识别 {link.platform_label}分享", normalized_url=link.url, code=link.passcode,
+            )
         if "://" not in value and not value.lower().startswith("magnet:"):
             if platform("https://" + value) and not re.search(r"\s", value):
                 url = "https://" + value
@@ -174,7 +403,10 @@ class StreamSniffer(StreamSnifferProtocol):
         result = await self.sniff(url, settings)
         url = result.normalized_url or url.strip()
         provider = result.provider if result.kind == "stream" else "stream"
+        if provider == "youtube" and (video_id := _extract_youtube_id(url)):
+            url = f"https://www.youtube.com/watch?v={video_id}"
         label = PLATFORMS[provider]
+        has_embed = provider in ("youtube", "youtube_music", "vimeo", "dailymotion")
         bili = provider == "bilibili"
         if proxy_policy in ("direct", "off", "强制直连"):
             settings = settings.model_copy(update={"proxy_enabled": False})
@@ -186,23 +418,37 @@ class StreamSniffer(StreamSnifferProtocol):
             if bili:
                 data = await bilibili_info(url, settings)
             elif result.kind == "stream":
-                data = await ytdlp_info(url, settings)
+                data = await ytdlp_info(url, settings, bin_dir=self._bin_dir)
             else:
                 raise ValueError("链接缺少可识别的平台")
         except httpx.HTTPStatusError as exc:
             hint = f"平台返回 HTTP {exc.response.status_code}，当前显示解析预设。请检查 Cookie、代理或稍后重试。"
+        except SourceUnavailable as exc:
+            hint = str(exc)
         except FileNotFoundError:
             hint = "未找到本机 yt-dlp，当前显示解析预设。请安装 yt-dlp 后重新解析。"
-            if provider == "youtube":
-                parts = urlsplit(url)
-                if (parts.hostname or "").rstrip(".").endswith("youtu.be"):
-                    video_id = parts.path.strip("/")
-                else:
-                    video_id = parse_qs(parts.query).get("v", [""])[0]
-                if re.fullmatch(r"[A-Za-z0-9_-]{11}", video_id):
-                    data["thumbnail"] = f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg"
-        except (OSError, TimeoutError, httpx.HTTPError, ValueError, KeyError, TypeError):
-            hint = "未取得在线元数据，当前显示解析预设。请检查网络、代理或本机引擎。"
+            if has_embed:
+                try:
+                    data = await video_oembed_info(url, settings)
+                    hint = "未找到本机 yt-dlp，已通过公开接口获取视频信息；请安装 yt-dlp 后获取完整轨道。"
+                except (httpx.HTTPError, ValueError, TimeoutError):
+                    if video_id := _extract_youtube_id(url):
+                        data["thumbnail"] = f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg"
+        except (OSError, TimeoutError, httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+            err_msg = str(exc) if isinstance(exc, ValueError) and "不可用" in str(exc) else ""
+            if err_msg:
+                hint = err_msg
+            else:
+                hint = "未取得完整轨道信息，当前显示解析预设。请检查网络、代理或本机引擎。"
+                if has_embed:
+                    try:
+                        data = await video_oembed_info(url, settings)
+                        hint = "已通过公开接口获取视频标题与封面；画质轨道将在下载时由 yt-dlp 自动匹配。"
+                    except ValueError as oe:
+                        hint = str(oe)
+                    except (httpx.HTTPError, TimeoutError):
+                        if video_id := _extract_youtube_id(url):
+                            data["thumbnail"] = f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg"
         title = data.get("title") or f"{label} · {result.code or '待解析媒体'}"
         entries = [(i, entry) for i, entry in enumerate(data.get("entries") or [], 1) if isinstance(entry, dict)]
         # 保留分享链接指定的分 P；离线时只展示链接中已知的那一集。
@@ -240,12 +486,19 @@ class StreamSniffer(StreamSnifferProtocol):
             date = f"{date[:4]}-{date[4:6]}-{date[6:]}"
         elif data.get("timestamp"):
             date = datetime.fromtimestamp(data["timestamp"], timezone.utc).date().isoformat()
-        asmr = bool(re.search(r"asmr|3dio|binaural|助眠|耳语|音声|掏耳|耳かき",
-                              " ".join([unquote(url), title, *(e.title for e in episodes)]), re.I))
+        # YouTube 的视频编号和分享追踪参数不描述内容，只采信平台元数据。
+        asmr = has_asmr_hint(data, *(e.title for e in episodes), unquote(url) if provider != "youtube" else "")
         formats = data.get("formats") or (entries[0][1].get("formats") if entries else []) or []
+        platform_tag = label
+        if provider == "youtube":
+            live = data.get("live_status") or ("is_live" if data.get("is_live") else "was_live" if data.get("was_live") else None)
+            live_label = {"is_live": "正在直播", "is_upcoming": "预约直播", "post_live": "直播已结束",
+                          "was_live": "直播回放"}.get(live)
+            if live_label:
+                platform_tag = f"{label} · {live_label}"
         return StreamParseResult(
             url=url, provider=provider, engine=EngineType.BBDOWN if bili else EngineType.YTDLP,
-            engine_label="BBDown · B站" if bili else f"yt-dlp · {label}", platform_tag=label,
+            engine_label="BBDown · B站" if bili else f"yt-dlp · {label}", platform_tag=platform_tag,
             title=title, author=data.get("uploader") or data.get("artist") or data.get("channel"),
             publish_date=date, duration_text=duration_text(data.get("duration")), cover_url=data.get("thumbnail"),
             archive_dir=f"Streaming/{label}/", cover_theme="slate", codec_badge=prefer_codec or "",

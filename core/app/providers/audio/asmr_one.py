@@ -1,8 +1,8 @@
-"""Kikoeru 作品搜索、文件树与 YouTube ASMR 快捷入口。"""
+"""Kikoeru 作品搜索、文件树与 YouTube ASMR 视频搜索。"""
 
 import re
 from collections import defaultdict
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from typing import Any
 from urllib.parse import quote
 
@@ -14,7 +14,8 @@ from app.core.models import (
     AudioSubtype, EngineType, MediaCategory, MediaItem, MediaMetadata, ProviderHealth, format_bytes,
 )
 from app.providers.base import AsmrProvider, BaseProvider, build_http_client
-from . import duration_text, failure_message, http_url, item_id
+from app.providers.streaming.sniffer import YOUTUBE_VIDEO_ID, has_asmr_hint, ytdlp_info
+from . import SourceUnavailable, duration_text, failure_message, http_url, item_id
 
 MIRRORS = ("https://api.asmr-200.com/api", "https://api.asmr.one/api")
 _COVER_THEMES = ("plum", "slate", "sage", "stone", "sand")
@@ -146,18 +147,51 @@ class YoutubeAsmrProvider(BaseProvider):
     supported_categories = [MediaCategory.AUDIO]
     preferred_engine = EngineType.YTDLP
 
-    async def search(self, query, filters, page, settings) -> tuple[list[MediaItem], ProviderHealth]:
-        """提供 yt-dlp 可直接解析的关键词入口，字幕筛选时省略。"""
+    def __init__(self, bin_dir: Path | None = None) -> None:
+        """使用应用配置的 yt-dlp 引擎目录。"""
+        self._bin_dir = bin_dir
+
+    async def search(self, query: str, filters: dict[str, Any], page: int,
+                     settings: AppSettings) -> tuple[list[MediaItem], ProviderHealth]:
+        """搜索一页 ASMR 候选视频，将每张卡片绑定到固定的视频链接。"""
         if filters.get("subtype") != AudioSubtype.ASMR or filters.get("has_lrc_only") or page != 1:
             return [], ProviderHealth(ok=True)
-        words = f"ASMR {query}".strip()
-        item = MediaItem(
-            id=item_id(self.name, words), provider=self.name, category=MediaCategory.AUDIO,
-            subtype=AudioSubtype.ASMR, title=f"YouTube ASMR · {query or '助眠音声'}",
-            subtitle="提取首个搜索结果的音频", preferred_engine=self.preferred_engine,
-            download_payload={"url": f"ytsearch1:{words}"},
-        )
-        return [item], ProviderHealth(ok=True, count=1)
+        words = " ".join(query.split())
+        if "asmr" not in words.casefold():
+            words = f"ASMR {words}".strip()
+        try:
+            result = await ytdlp_info(f"ytsearch12:{words}", settings, self._bin_dir, flat_playlist=True)
+        except FileNotFoundError:
+            return [], ProviderHealth(ok=False, message="搜索 YouTube 视频需要 yt-dlp，请在设置的核心引擎池中安装")
+        except SourceUnavailable as exc:
+            return [], ProviderHealth(ok=False, message=str(exc))
+        except (OSError, TimeoutError, ValueError):
+            return [], ProviderHealth(ok=False, message="无法读取 YouTube 搜索结果，请检查网络、代理和 yt-dlp 版本")
+
+        items = []
+        seen = set()
+        for entry in result["entries"]:
+            if not isinstance(entry, dict) or entry.get("_type") == "playlist" or entry.get("ie_key") not in (None, "Youtube"):
+                continue
+            video_id, title = entry.get("id"), entry.get("title")
+            if not isinstance(video_id, str) or not YOUTUBE_VIDEO_ID.fullmatch(video_id) or video_id in seen:
+                continue
+            if not isinstance(title, str) or not title.strip() or not has_asmr_hint(entry):
+                continue
+            if entry.get("availability") == "private" or title.casefold() in {"[private video]", "[deleted video]"}:
+                continue
+            seen.add(video_id)
+            channel = entry.get("channel") or entry.get("uploader")
+            duration = duration_text(entry.get("duration"))
+            items.append(MediaItem(
+                id=item_id(self.name, video_id), provider=self.name, category=MediaCategory.AUDIO,
+                subtype=AudioSubtype.ASMR, title=title.strip(),
+                subtitle=" · ".join(part for part in (channel, duration) if part) or "YouTube",
+                cover_url=f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg",
+                preferred_engine=self.preferred_engine, metadata=MediaMetadata(artist=channel, duration_text=duration),
+                download_payload={"url": f"https://www.youtube.com/watch?v={video_id}"},
+            ))
+        return items, ProviderHealth(ok=True, count=len(items))
 
 
 class AsmrOneProvider(BaseProvider, AsmrProvider):
@@ -166,6 +200,10 @@ class AsmrOneProvider(BaseProvider, AsmrProvider):
     supported_categories = [MediaCategory.AUDIO]
     preferred_engine = EngineType.HTTP_TREE
 
+    def __init__(self, bin_dir: Path | None = None) -> None:
+        """让直接聚合调用与注册表使用同一个 YouTube 来源。"""
+        self.youtube = YoutubeAsmrProvider(bin_dir)
+
     async def search(
         self, query: str, filters: dict[str, Any], page: int, settings: AppSettings
     ) -> tuple[list[MediaItem], ProviderHealth]:
@@ -173,11 +211,12 @@ class AsmrOneProvider(BaseProvider, AsmrProvider):
         if filters.get("subtype") != AudioSubtype.ASMR:
             return [], ProviderHealth(ok=True)
         provider = filters.get("provider", self.name)
-        shortcuts = []
+        videos = []
+        youtube_status = ProviderHealth(ok=True)
         if provider in {"all", "youtube"}:
-            shortcuts, status = await YoutubeAsmrProvider().search(query, filters, page, settings)
+            videos, youtube_status = await self.youtube.search(query, filters, page, settings)
             if provider == "youtube":
-                return shortcuts, status
+                return videos, youtube_status
         sort = str(filters.get("sort") or "")
         order = "dl_count"
         if "最新" in sort or sort in ("latest", "new", "create_date"):
@@ -195,9 +234,12 @@ class AsmrOneProvider(BaseProvider, AsmrProvider):
                 items = [item for item in items if item.metadata.has_lrc]
             message = None
         except (KeyError, TypeError, ValueError, httpx.HTTPError) as exc:
-            items = [work_item(SAMPLE_WORK)] if page == 1 else []
+            sample = work_item(SAMPLE_WORK)
+            labels = " ".join((sample.title, sample.metadata.rj_code or "", sample.metadata.circle or "", *sample.metadata.cv_list))
+            items = [sample] if page == 1 and keyword.casefold() in labels.casefold() else []
             message = failure_message(exc)
-        items.extend(shortcuts)
+        items.extend(videos)
+        message = message or youtube_status.message
         return items, ProviderHealth(ok=message is None, count=len(items), message=message)
 
     async def get_tracks(self, work_id: str, settings: AppSettings) -> AsmrWorkDetail:

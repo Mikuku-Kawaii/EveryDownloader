@@ -4,9 +4,11 @@ import asyncio
 import json
 import os
 import shutil
+import sys
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
+from urllib.parse import parse_qs
 
 import httpx
 import pytest
@@ -15,6 +17,7 @@ import respx
 from app.config import Settings, safe_join, sanitize_filename
 from app.core import orchestrator as orchestrator_module
 from app.core.models import (
+    AppSettings,
     AsmrWorkDetail,
     DownloadTask,
     EngineStatus,
@@ -173,6 +176,63 @@ async def wait_for_task(client, task_id, status):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("keep_file", [True, False])
+async def test_retry_movie_after_subtitle_failure(config, keep_file):
+    """旧版无字幕直链的任务重试时归档已有正片，文件已删除时重新下载。"""
+    engine = ControlledEngine(available=not keep_file)
+    app = app_with_engine(config, engine)
+    async with open_api(app) as client:
+        settings = await set_download_settings(client, config)
+        source = Path(settings["download_dir"]) / "tsk-film"
+        source.mkdir(parents=True, exist_ok=True)
+        video = source / "电影.mkv"
+        if keep_file:
+            video.write_bytes(b"finished")
+        now = datetime.now(UTC)
+        movie = DownloadTask(id="tsk-film", title="电影", category="movie", provider="knaben",
+                             engine="aria2", status="failed", progress=100.0, save_path=str(source),
+                             created_at=now, updated_at=now)
+        await app.state.services.db.insert_task(movie, {"subtitle": {"provider": "subhd", "download_url": None}},
+                                                {"auto_bind_subtitle": True})
+        (await client.post("/api/tasks/tsk-film/retry")).raise_for_status()
+        if keep_file:
+            done = await wait_for_task(client, movie.id, "completed")
+            assert engine.started == {} and done["total_bytes"] == done["downloaded_bytes"] == video.stat().st_size
+            assert (Path(done["save_path"]) / video.name).samefile(video)
+            assert "字幕没有下载地址" in done["detail_text"]
+        else:
+            downloading = await wait_for_task(client, movie.id, "downloading")
+            assert movie.id in engine.started and downloading["save_path"] is None
+
+
+@pytest.mark.asyncio
+async def test_desktop_pipe_closure_shuts_down_sidecar(config):
+    """桌面进程释放输入管道后，已就绪的独立服务正常退出。"""
+    db = Database(config.db_path)
+    await db.open()
+    try:
+        await db.save_settings(AppSettings(download_dir=str(config.data_dir / "downloads"), proxy_enabled=True,
+                                           proxy_follow_system=False, proxy_url="http://127.0.0.1:1"))
+    finally:
+        await db.close()
+    child = await asyncio.create_subprocess_exec(
+        sys.executable, "-m", "app.main", "--port", "0", "--exit-with-parent",
+        cwd=Path(__file__).resolve().parents[1],
+        env={**os.environ, "ED_DATA_DIR": str(config.data_dir), "ED_DB_PATH": str(config.db_path)},
+        stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+    )
+    try:
+        ready = await asyncio.wait_for(child.stdout.readline(), timeout=20)
+        assert ready.startswith(b"READY:") and child.returncode is None
+        child.stdin.close()
+        assert await asyncio.wait_for(child.wait(), timeout=10) == 0
+    finally:
+        if child.returncode is None:
+            child.kill()
+            await child.wait()
+
+
+@pytest.mark.asyncio
 async def test_health_and_cors(config):
     app = create_app(config)
     async with open_api(app) as client:
@@ -181,7 +241,8 @@ async def test_health_and_cors(config):
         assert response.status_code == 200
         report = response.json()
         assert report["status"] == "ok"
-        assert report["version"] == "0.1.0"
+        from app import __version__
+        assert report["version"] == __version__
         assert report["uptime_sec"] >= 0
         assert report["free_disk_bytes"] == pytest.approx(shutil.disk_usage(config.data_dir).free, abs=2**26)
         assert report["free_disk_bytes"] > 0
@@ -201,7 +262,7 @@ async def test_health_and_cors(config):
 async def test_settings_persist_and_validate(config):
     async with open_api(create_app(config)) as client:
         defaults = (await client.get("/api/settings")).json()
-        assert defaults["theme"] == "light"
+        assert defaults["theme"] == "dark"
         assert defaults["max_concurrent_tasks"] == 3
         expected = await set_download_settings(
             client, config, theme="dark", bt_engine="qbit", rss_interval_minutes=15
@@ -212,6 +273,31 @@ async def test_settings_persist_and_validate(config):
     async with open_api(create_app(config)) as client:
         assert (await client.get("/api/settings")).json() == expected
         assert (await client.get("/api/rss/subscriptions")).json() == {"items": [], "interval_minutes": 15}
+
+
+@pytest.mark.asyncio
+async def test_qbit_settings_survive_preference_saves_and_restart(config):
+    """模拟启动时保存旧偏好、局部更新、重启以及主动清除 WebUI 密码。"""
+    connection = {
+        "qbit_url": "http://localhost:18080", "qbit_username": "测试用户",
+        "qbit_password": "测试密码", "qbit_path": str(config.data_dir / "qbittorrent.exe"),
+    }
+    route = "/api/engines/qBittorrent/configure"
+    async with open_api(create_app(config)) as client:
+        initial = (await client.get("/api/settings")).json()
+        (await client.post(route, json={
+            "settings_patch": connection, "set_as_default_bt": True, "test_connection": False,
+        })).raise_for_status()
+        for patch in ({"rss_interval_minutes": 11}, {**initial, "theme": "light"}):
+            saved = (await client.put("/api/settings", json=patch)).raise_for_status().json()
+            assert {field: saved[field] for field in connection} == connection
+            assert saved["bt_engine"] == "qbit"
+    async with open_api(create_app(config)) as client:
+        assert (await client.get("/api/settings")).json() == saved
+        cleared = (await client.post(route, json={
+            "settings_patch": {"qbit_password": ""}, "test_connection": False,
+        })).raise_for_status().json()["settings"]
+        assert cleared["qbit_password"] == "" and cleared["qbit_username"] == connection["qbit_username"]
 
 
 @pytest.mark.asyncio
@@ -372,6 +458,105 @@ async def test_clear_completed_tasks_broadcasts_snapshot(config):
 
             response = await client.post("/api/tasks/clear-completed")
             assert response.status_code == 200 and response.json() == {"removed": 0}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stopped_state", ["pausedDL", "stoppedDL"])
+async def test_qbit_external_pause_releases_slot_and_can_resume(config, monkeypatch, stopped_state):
+    """验证 WebUI 主动暂停、队列释放与复用原种子恢复，涵盖两种状态名称。"""
+    monkeypatch.setattr("app.engines.qbit_engine._POLL_SECONDS", 0.01)
+    first_poll, resumed = asyncio.Event(), asyncio.Event()
+    old_state_after_resume, running_again = asyncio.Event(), asyncio.Event()
+    tag = None
+    state = "downloading"
+
+    def info(request):
+        """始终返回相同种子，并按测试阶段改变它的真实状态。"""
+        if tag != request.url.params["tag"]:
+            return httpx.Response(200, json=[])
+        first_poll.set()
+        if resumed.is_set():
+            if state == stopped_state:
+                old_state_after_resume.set()
+            elif state == "downloading":
+                running_again.set()
+        return httpx.Response(200, json=[{
+            "tags": tag, "state": state, "hash": "a" * 40, "progress": 0.25, "size": 100,
+            "dlspeed": 12 if state == "downloading" else 0,
+        }])
+
+    def add(request):
+        """记住引擎首次提交使用的任务标签。"""
+        nonlocal tag
+        tag = parse_qs(request.content.decode())["tags"][0]
+        return httpx.Response(200, text="Ok.")
+
+    def resume(request):
+        """回执先于状态更新到达，用来覆盖刚恢复时读到旧状态的情况。"""
+        resumed.set()
+        return httpx.Response(200)
+
+    async with open_api(create_app(config)) as client:
+        await set_download_settings(client, config, max_concurrent_tasks=1)
+        base = "http://127.0.0.1:8080/api/v2"
+        with respx.mock as mock:
+            mock.get(base + "/app/version").respond(200, text="v5.0.0")
+            added = mock.post(base + "/torrents/add").mock(side_effect=add)
+            mock.get(base + "/torrents/info").mock(side_effect=info)
+            mock.post(base + "/torrents/pause").respond(200)
+            if stopped_state == "stoppedDL":
+                mock.post(base + "/torrents/resume").respond(404)
+                mock.post(base + "/torrents/start").mock(side_effect=resume)
+            else:
+                mock.post(base + "/torrents/resume").mock(side_effect=resume)
+            task_id = await submit(client, engine="qbit")
+            await asyncio.wait_for(first_poll.wait(), 3)
+            state = stopped_state
+            paused = await wait_for_task(client, task_id, "paused")
+            assert paused["progress"] == 25 and paused["speed_bps"] == 0
+            assert (await client.get("/api/tasks")).json()["summary"]["active_count"] == 0
+            (await client.post(f"/api/tasks/{task_id}/resume")).raise_for_status()
+            await asyncio.wait_for(old_state_after_resume.wait(), 3)
+            state = "downloading"
+            await asyncio.wait_for(running_again.wait(), 3)
+            await wait_for_task(client, task_id, "downloading")
+            assert (await client.post(f"/api/tasks/{task_id}/pause")).raise_for_status().json()["status"] == "paused"
+            assert added.call_count == 1
+
+
+@pytest.mark.asyncio
+async def test_clear_inactive_does_not_dispatch_removed_waiters(config, monkeypatch):
+    """清理外部暂停任务期间释放并发槽位，待清理任务仍不会开始下载。"""
+    engine = ControlledEngine()
+    app = app_with_engine(config, engine)
+    cleaning, release = asyncio.Event(), asyncio.Event()
+
+    async def cancel(task_id):
+        """暂时阻塞外部引擎清理，允许正在执行的任务先完成。"""
+        cleaning.set()
+        await release.wait()
+
+    async with open_api(app) as client:
+        await set_download_settings(client, config, max_concurrent_tasks=1)
+        paused = await submit(client, "稍后清理")
+        await wait_for_task(client, paused, "downloading")
+        (await client.post(f"/api/tasks/{paused}/pause")).raise_for_status()
+        active = await submit(client, "正在执行")
+        await wait_for_task(client, active, "downloading")
+        waiting = await submit(client, "等待槽位")
+        monkeypatch.setattr(engine, "cancel", cancel)
+        clear = asyncio.create_task(client.post("/api/tasks/clear-inactive"))
+        try:
+            await asyncio.wait_for(cleaning.wait(), 3)
+            engine.started[active].set()
+            await wait_for_task(client, active, "completed")
+        finally:
+            release.set()
+            result = (await clear).raise_for_status().json()
+        assert result == {"removed": 2, "deleted_files": 0, "skipped_active": 1}
+        assert waiting not in engine.started
+        remaining = (await client.get("/api/tasks")).raise_for_status().json()["tasks"]
+        assert [(t["id"], t["status"]) for t in remaining] == [(active, "completed")]
 
 
 @pytest.mark.asyncio

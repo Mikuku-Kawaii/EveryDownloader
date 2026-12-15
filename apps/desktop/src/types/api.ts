@@ -3,7 +3,7 @@
  * 严格与 docs/api-contract.md 保持 1:1 契约一致
  */
 
-export type MediaCategory = 'anime' | 'movie' | 'audio' | 'streaming';
+export type MediaCategory = 'anime' | 'movie' | 'audio' | 'streaming' | 'cloud';
 export type AudioSubtype = 'album' | 'ost' | 'single' | 'asmr';
 export type EngineType = 'aria2' | 'qbit' | 'http_tree' | 'ytdlp' | 'bbdown' | 'slskd';
 export type TaskStatus =
@@ -20,6 +20,8 @@ export type ThemePreference = 'system' | 'light' | 'dark';
 export type AccentName = 'mono' | 'cobalt' | 'emerald' | 'amber' | 'violet' | 'crimson' | 'slate';
 
 export interface MediaItemMetadata {
+  source_url?: string;
+  access_mode?: 'download' | 'account_download' | 'preview' | 'platform';
   subgroup?: string | null;
   rj_code?: string | null;
   circle?: string | null;
@@ -171,12 +173,12 @@ export interface StreamParseResult {
 
 export interface SniffResponse {
   matched: boolean;
-  kind: 'stream' | 'asmr' | 'magnet' | 'search';
+  kind: 'stream' | 'asmr' | 'magnet' | 'torrent' | 'cloud' | 'search';
   provider: string | null;
   engine: EngineType | null;
   engine_badge: string;
   title: string;
-  action: 'bili' | 'ytb' | 'asmr' | 'download' | 'search';
+  action: 'bili' | 'ytb' | 'asmr' | 'download' | 'cloud' | 'search';
   normalized_url: string;
   code: string | null;
 }
@@ -253,6 +255,7 @@ export interface AppSettings {
   accent: AccentName;
   proxy_enabled: boolean;
   proxy_url: string;
+  proxy_follow_system: boolean;
   download_dir: string;
   max_concurrent_tasks: number;
   clipboard_sniff_enabled: boolean;
@@ -262,12 +265,16 @@ export interface AppSettings {
   qbit_url: string;
   qbit_username: string;
   qbit_password: string;
+  qbit_path?: string;
   slskd_url: string;
   slskd_api_key: string;
   tmdb_api_key: string;
   bilibili_cookie: string;
   subhd_cookie: string;
   rss_interval_minutes: number;
+  cloud_search_endpoint?: string;
+  cloud_github_mirror?: string;
+  cloud_auto_sniff?: boolean;
 }
 
 export interface EngineStatus {
@@ -378,9 +385,12 @@ export interface BangumiCard {
 }
 
 export interface BangumiListResponse {
+  season?: string | null;
+  seasons?: string[];
   items: BangumiCard[];
   total: number;
   is_fallback: boolean;
+  refresh_pending?: boolean;
   message: string | null;
 }
 
@@ -417,3 +427,139 @@ export type WsMessage =
   | { type: 'task_update'; task: DownloadTask; summary: TaskSummary }
   | { type: 'task_deleted'; task_id: string; summary: TaskSummary }
   | { type: 'toast'; level: 'info' | 'success' | 'warn' | 'error'; message: string };
+
+/* =========================================================================
+   文析助手（Wenxi / Cloud）网盘解析、公开资源搜索与多账号管理契约
+   ========================================================================= */
+
+export interface CloudPlatformInfo {
+  key: string;
+  label: string;
+  short_name: string;
+  supports_share_parse: boolean;
+  requires_account: boolean;
+  supports_accounts?: boolean;
+  auth_hint: string;
+  account_count: number;
+}
+
+export interface ExtractedCloudLink {
+  platform: string;
+  platform_label: string;
+  url: string;
+  passcode: string | null;
+  share_id: string | null;
+  supports_parse: boolean;
+}
+
+export interface CloudBreadcrumb {
+  id: string;
+  name: string;
+}
+
+export interface CloudFileEntry {
+  id: string;
+  name: string;
+  is_dir: boolean;
+  size_bytes: number | null;
+  size_text: string;
+  updated_at: string | null;
+  file_type: 'folder' | 'video' | 'audio' | 'image' | 'archive' | 'document' | 'other' | string;
+  download_url: string | null;
+  headers: Record<string, string>;
+  extra: Record<string, unknown>;
+}
+
+export interface CloudParseResponse {
+  ok: boolean;
+  platform: string;
+  platform_label: string;
+  share_url: string;
+  passcode: string;
+  share_title: string;
+  folder_id: string;
+  breadcrumbs: CloudBreadcrumb[];
+  items: CloudFileEntry[];
+  requires_account: boolean;
+  message: string | null;
+}
+
+export interface CloudResolveDownloadResponse {
+  ok: boolean;
+  download_url: string | null;
+  filename: string;
+  headers: Record<string, string>;
+  size_bytes: number | null;
+  message: string | null;
+}
+
+export interface CloudResourceHit {
+  id: string;
+  title: string;
+  platform: string;
+  platform_label: string;
+  url: string;
+  passcode: string;
+  category: string;
+  cover_url: string | null;
+  updated_at: string | null;
+  validity: 'valid' | 'unknown' | 'invalid' | string;
+}
+
+export interface CloudResourceCategory {
+  id: string;
+  name: string;
+  items: CloudResourceHit[];
+}
+
+export interface CloudCatalogResponse {
+  categories: CloudResourceCategory[];
+  popular: CloudResourceHit[];
+  is_fallback: boolean;
+  message: string | null;
+}
+
+export interface CloudResourceSearchResponse {
+  items: CloudResourceHit[];
+  total: number;
+  is_fallback: boolean;
+  message: string | null;
+}
+
+export interface CloudAccountView {
+  id: string;
+  platform: string;
+  platform_label?: string;
+  name: string;
+  credential_preview: string;
+  is_default: boolean;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface CloudAccountTestResponse {
+  ok: boolean;
+  connected: boolean;
+  account_info: string | null;
+  message: string;
+}
+
+export interface CloudFavorite {
+  id: string;
+  title: string;
+  platform: string;
+  platform_label?: string;
+  url: string;
+  passcode: string;
+  created_at?: string;
+}
+
+export interface CloudHistoryEntry {
+  id: string;
+  title: string;
+  platform: string;
+  platform_label?: string;
+  url: string;
+  passcode: string;
+  parsed_at?: string;
+}

@@ -5,6 +5,7 @@ import asyncio
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel
 
+from app.api.anime_routes import BANGUMI_HOME_PREFIX
 from app.api.router import Services, require_token
 from app.core.models import format_bytes
 
@@ -55,7 +56,10 @@ async def cache_stats(services: Services) -> CacheStatsResponse:
 async def clear_cache(services: Services) -> CacheClearResponse:
     """清理图片和接口缓存，并返回实际释放的磁盘空间。"""
     cleared_files, freed_bytes = await asyncio.to_thread(services.image_disk_cache.clear)
+    await services.api_cache.stop_refreshes()
     services.api_cache.clear()
+    services.startup_bangumi_key = None
+    await services.db.clear_cache_prefix(BANGUMI_HOME_PREFIX)
     return CacheClearResponse(
         cleared_files=cleared_files, freed_bytes=freed_bytes,
         message=f"已清理 {cleared_files} 项缓存，释放 {_space_text(freed_bytes)} 空间",

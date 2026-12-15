@@ -4,11 +4,23 @@ import { api } from '@/api/client';
 import { useAppStore } from '@/store/useAppStore';
 import type { SniffResponse } from '@/types/api';
 
+const STREAM_HOSTS: [string, string, string][] = [
+  ['music.youtube.com', 'youtube_music', 'YouTube Music'], ['youtube.com', 'youtube', 'YouTube'],
+  ['youtu.be', 'youtube', 'YouTube'], ['bandcamp.com', 'bandcamp', 'Bandcamp'], ['vimeo.com', 'vimeo', 'Vimeo'],
+  ['dailymotion.com', 'dailymotion', 'Dailymotion'], ['dai.ly', 'dailymotion', 'Dailymotion'],
+];
+
 function quickLocalSniff(raw: string): SniffResponse | null {
   const s = raw.trim();
   if (!s) return null;
 
-  if (s.includes('bilibili.com') || s.includes('b23.tv')) {
+  let host = '';
+  try {
+    const url = new URL(s.includes('://') ? s : 'https://' + s);
+    if (['https:', 'http:'].includes(url.protocol) && !url.username && !url.password) host = url.hostname;
+  } catch { /* 普通检索词及混合分享文案继续交给后端判断。 */ }
+  const onHost = (domain: string) => host === domain || host.endsWith('.' + domain);
+  if (onHost('bilibili.com') || onHost('b23.tv')) {
     const bv = s.match(/BV[0-9A-Za-z]+/i)?.[0] ?? 'B站视频';
     return {
       matched: true,
@@ -50,20 +62,39 @@ function quickLocalSniff(raw: string): SniffResponse | null {
       code: null,
     };
   }
-  if (s.includes('youtube.com') || s.includes('youtu.be') || s.includes('bandcamp.com')) {
-    const isBandcamp = s.includes('bandcamp.com');
+  const stream = STREAM_HOSTS.find(([domain]) => onHost(domain));
+  if (stream) {
+    const [, provider, label] = stream;
     return {
       matched: true,
       kind: 'stream',
-      provider: isBandcamp ? 'bandcamp' : 'youtube',
+      provider,
       engine: 'ytdlp',
-      engine_badge: isBandcamp ? 'yt-dlp · Bandcamp' : 'yt-dlp · 流媒体',
-      title: isBandcamp
-        ? '已嗅探 Bandcamp 专辑链接，支持高码率音频提取'
-        : '已嗅探 YouTube 链接，支持原画混流或仅音频提取',
+      engine_badge: 'yt-dlp · ' + label,
+      title: '已识别 ' + label + ' 链接',
       action: 'ytb',
       normalized_url: s,
       code: null,
+    };
+  }
+  if (
+    (onHost('archive.org') && /\/details\/[\w.-]+/.test(s)) ||
+    (onHost('huggingface.co') && /\/datasets\/[\w-]+\/[\w.-]+/.test(s)) ||
+    /pan\.quark\.cn|drive\.uc\.cn|pan\.baidu\.com|alipan\.com|aliyundrive\.com|123pan\.(?:com|cn)|123\d+\.(?:com|cn)|cloud\.189\.cn|lanzou[a-z0-9-]*\.(?:com|cn|net)|pan\.xunlei\.com|115\.com|mypikpak\.com|feijipan\.com|ctfile\.(?:com|cn)|yun\.139\.com|pan\.wo\.cn/i.test(
+      s,
+    )
+  ) {
+    const codeMatch = s.match(/(?:提取码|访问码|密码|pwd)\s*[:：=]?\s*([A-Za-z0-9]{4,8})/i);
+    return {
+      matched: true,
+      kind: 'cloud',
+      provider: 'cloud',
+      engine: 'http_tree',
+      engine_badge: '文析 · 网盘解析',
+      title: '已识别网盘分享链接，点击前往「网盘解析」浏览目录并下载',
+      action: 'cloud',
+      normalized_url: s,
+      code: codeMatch?.[1] ?? null,
     };
   }
   return null;
@@ -71,20 +102,25 @@ function quickLocalSniff(raw: string): SniffResponse | null {
 
 const PLACEHOLDERS = {
   anime: '搜索番剧名称 / 字幕组，或直接粘贴 B站 · YouTube · RJ号 · Magnet 即粘即下…',
-  movie: '搜索中英文电影名 / IMDb ID（如 Oppenheimer、Interstellar、tt15398776），或粘贴磁力链…',
-  audio: '搜索无损专辑 / 游戏 OST / 歌手 / RJ 号，或直接粘贴 Bandcamp · asmr.one 链接…',
+  movie: '输入中英文片名或 IMDb 编号，也可用括号指定年份，如 泰坦尼克号（1997）',
+  audio: '搜索曲名、歌手、专辑或 RJ 号，或粘贴 YouTube Music、Bandcamp 链接…',
+  asmr: '搜索耳语、耳かき、频道名，或粘贴 YouTube 视频链接…',
 } as const;
 
 const QUICK_EXAMPLES = [
   { label: 'B站 4K 链接', value: 'https://www.bilibili.com/video/BV1xx411c7mD' },
   { label: 'asmr.one RJ号', value: 'RJ01184290' },
   { label: 'Magnet 磁力链', value: 'magnet:?xt=urn:btih:8A92F4C1E0B791204A5B3C2D1E0F9A8B7C6D5E4F' },
-  { label: 'YouTube 链接', value: 'https://www.youtube.com/watch?v=asmr_3dio_rain' },
+  { label: 'YouTube ASMR', value: 'https://www.youtube.com/watch?v=RVpfHgC3ye0' },
 ];
+const MOVIE_EXAMPLES = ['星际穿越', 'Inception', 'tt0245429'].map((value) => ({ label: value, value }));
 
 export function OmniBar() {
   const inputRef = useRef<HTMLInputElement>(null);
+  const composing = useRef(false);
   const activeStage = useAppStore((s) => s.activeStage);
+  const audioBranch = useAppStore((s) => s.audioBranch);
+  const asmrSearch = activeStage === 'audio' && audioBranch === 'asmr';
   const stageInputs = useAppStore((s) => s.stageInputs);
   const setStageInput = useAppStore((s) => s.setStageInput);
   const submitStageSearch = useAppStore((s) => s.submitStageSearch);
@@ -92,18 +128,20 @@ export function OmniBar() {
   const setSniffResult = useAppStore((s) => s.setSniffResult);
   const setActiveStage = useAppStore((s) => s.setActiveStage);
   const setPendingStreamUrl = useAppStore((s) => s.setPendingStreamUrl);
+  const setPendingCloudShare = useAppStore((s) => s.setPendingCloudShare);
   const openAsmrDialog = useAppStore((s) => s.openAsmrDialog);
   const enqueueTask = useAppStore((s) => s.enqueueTask);
   const settings = useAppStore((s) => s.settings);
   const showToast = useAppStore((s) => s.showToast);
 
-  const searchableStage = activeStage === 'streaming' ? null : activeStage;
+  const searchableStage =
+    activeStage === 'streaming' || activeStage === 'cloud' ? null : asmrSearch ? 'asmr' : activeStage;
   const currentQuery = searchableStage ? stageInputs[searchableStage] : '';
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === 'k' || e.key.toLowerCase() === 'f')) {
-        if (activeStage !== 'streaming') {
+        if (activeStage !== 'streaming' && activeStage !== 'cloud') {
           e.preventDefault();
           inputRef.current?.focus();
           inputRef.current?.select();
@@ -119,12 +157,13 @@ export function OmniBar() {
     setSniffResult(local);
 
     const trimmed = currentQuery.trim();
-    if (!trimmed) return;
+    if (!trimmed || (!local && !/(?:https?:\/\/|magnet:|[\w-]+\.[a-z]{2,}\/|\bBV[\w]{10}\b|\bRJ\d{5,10}\b)/i.test(trimmed))) return;
 
+    let current = true;
     const timer = window.setTimeout(async () => {
       try {
         const res = await api.sniff(trimmed);
-        if (res.matched) {
+        if (current && res.matched) {
           setSniffResult(res);
         }
       } catch {
@@ -132,7 +171,10 @@ export function OmniBar() {
       }
     }, 260);
 
-    return () => window.clearTimeout(timer);
+    return () => {
+      current = false;
+      window.clearTimeout(timer);
+    };
   }, [currentQuery, setSniffResult]);
 
   if (!searchableStage) {
@@ -146,6 +188,9 @@ export function OmniBar() {
     } else if (sniffResult.action === 'bili' || sniffResult.action === 'ytb') {
       setPendingStreamUrl(sniffResult.normalized_url);
       setActiveStage('streaming');
+    } else if (sniffResult.action === 'cloud') {
+      setPendingCloudShare({ url: sniffResult.normalized_url, passcode: sniffResult.code || '' });
+      setActiveStage('cloud');
     } else {
       void handleQuickDownload();
     }
@@ -156,6 +201,13 @@ export function OmniBar() {
     if (!sniffResult) return;
     if (sniffResult.action === 'asmr') {
       openAsmrDialog(sniffResult.code || 'RJ01184290');
+      setSniffResult(null);
+      return;
+    }
+    if (sniffResult.action === 'cloud') {
+      setPendingCloudShare({ url: sniffResult.normalized_url, passcode: sniffResult.code || '' });
+      setActiveStage('cloud');
+      setStageInput(searchableStage, '');
       setSniffResult(null);
       return;
     }
@@ -177,8 +229,11 @@ export function OmniBar() {
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (composing.current) return;
     if (sniffResult?.matched) {
-      void handleQuickDownload();
+      const liveShare = /(?:^|[./])youtube\.com\/live\/[\w-]{11}(?:[/?#\s]|$)/i.test(currentQuery);
+      if (sniffResult.provider === 'youtube' && (asmrSearch || liveShare)) handleOpenDetail();
+      else void handleQuickDownload();
       return;
     }
     submitStageSearch(searchableStage, currentQuery);
@@ -193,7 +248,8 @@ export function OmniBar() {
   };
 
   const handleExampleClick = (val: string) => {
-    setStageInput(searchableStage, val);
+    if (searchableStage === 'movie') submitStageSearch('movie', val);
+    else setStageInput(searchableStage, val);
     inputRef.current?.focus();
   };
 
@@ -204,6 +260,10 @@ export function OmniBar() {
         <input
           ref={inputRef}
           type="text"
+          enterKeyHint="search"
+          spellCheck={false}
+          onCompositionStart={() => { composing.current = true; }}
+          onCompositionEnd={() => { composing.current = false; }}
           value={currentQuery}
           onChange={(e) => setStageInput(searchableStage, e.target.value)}
           placeholder={PLACEHOLDERS[searchableStage]}
@@ -223,7 +283,7 @@ export function OmniBar() {
         )}
         <span className="omni-kbd">Ctrl K</span>
         <button type="submit" className="ml-button primary sm">
-          检索 / 嗅探
+          {sniffResult?.matched ? '处理已识别链接' : '搜索'}
         </button>
       </form>
 
@@ -250,8 +310,8 @@ export function OmniBar() {
 
       <div className="omni-hints">
         <div className="hint-chips">
-          <span>即粘即下示例：</span>
-          {QUICK_EXAMPLES.map((ex) => (
+          <span>{searchableStage === 'movie' ? '试搜影片' : '即粘即下示例'}</span>
+          {(searchableStage === 'movie' ? MOVIE_EXAMPLES : QUICK_EXAMPLES).map((ex) => (
             <button
               key={ex.label}
               type="button"

@@ -42,7 +42,7 @@ _ALIASES = {"aria2": "aria2c", "ytdlp": "yt-dlp", "qbit": "qBittorrent"}
 _BT_ENGINES = {"aria2c": EngineType.ARIA2, "qBittorrent": EngineType.QBIT}
 _ENGINE_URL_FIELDS = {"aria2_rpc_url", "qbit_url", "slskd_url"}
 _ENGINE_SETTINGS_FIELDS = _ENGINE_URL_FIELDS | {
-    "aria2_rpc_secret", "qbit_username", "qbit_password", "slskd_api_key", "bilibili_cookie", "bt_engine",
+    "aria2_rpc_secret", "qbit_username", "qbit_password", "qbit_path", "slskd_api_key", "bilibili_cookie", "bt_engine",
 }
 _VERSION = re.compile(r"\d+(?:\.\d+){1,3}")
 _FFMPEG_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
@@ -54,7 +54,7 @@ _CREATE_FLAGS = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt
 _T = TypeVar("_T")
 
 
-def task_directory(task: DownloadTask, settings: AppSettings) -> Path:
+def task_directory(task: DownloadTask, settings: AppSettings, *, legacy: bool = False) -> Path:
     """生成和校验按任务隔离的下载目录。"""
     if not re.fullmatch(r"[A-Za-z0-9_-]+", task.id):
         raise EngineError("下载任务编号无效")
@@ -64,6 +64,15 @@ def task_directory(task: DownloadTask, settings: AppSettings) -> Path:
         path = safe_join(root, name)
         if path != root / name:
             raise ValueError("任务目录被重定向")
+        if os.name == "nt" and task.engine == EngineType.ARIA2 and not legacy:
+            compact = safe_join(root, task.id)
+            if compact != root / task.id:
+                raise ValueError("任务目录被重定向")
+            # 旧目录已有数据或续传文件时继续使用它。仅有种子元数据的任务可以在短目录重试。
+            if not path.exists() or (
+                path.is_dir() and all(p.is_file() and p.suffix.lower() == ".torrent" for p in path.iterdir())
+            ):
+                return compact
         return path
     except ValueError as exc:
         raise EngineError("任务目录超出下载目录，请检查下载位置") from exc
@@ -265,6 +274,8 @@ async def run_cli(
             code = await process.wait()
     except OSError as exc:
         raise EngineError(f"运行 {name} 失败，请检查核心引擎池和下载目录") from exc
+    if name == "aria2c" and code == 16:
+        raise EngineError("aria2c 无法写入文件（退出码 16），请选用较短且可写的下载目录后重试")
     if code != 0:
         raise EngineError(f"{name} 下载失败（退出码 {code}），请检查链接、网络或登录设置")
 
@@ -314,7 +325,8 @@ class EngineManager:
     @staticmethod
     async def _version(name: str, binary: Path, *, timeout: float = 3) -> str | None:
         """短时执行版本命令并从首行提取版本。"""
-        args = [str(binary), "-version" if name == "ffmpeg" else "--version"]
+        flag = "-version" if name == "ffmpeg" else "--help" if name == "BBDown" else "--version"
+        args = [str(binary), flag]
         try:
             async with asyncio.timeout(timeout), process_scope(args) as process:
                 output, _ = await process.communicate()

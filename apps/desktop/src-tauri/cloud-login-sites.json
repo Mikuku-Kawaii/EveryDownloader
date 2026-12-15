@@ -1,0 +1,44 @@
+{
+  "quark": {
+    "url": "https://pan.quark.cn/",
+    "session": { "url": "https://drive-pc.quark.cn/1/clouddrive/member", "domains": ["quark.cn", "uc.cn"], "cookies": ["__pus", "__puus", "__kp", "__kps", "__uid", "__puser"] }
+  },
+  "uc": {
+    "url": "https://drive.uc.cn/",
+    "session": { "url": "https://pc-api.uc.cn/1/clouddrive/member", "domains": ["uc.cn"], "cookies": ["__pus", "__puus", "__kp", "__kps", "__uid", "__puser"] }
+  },
+  "baidu": {
+    "url": "https://pan.baidu.com/disk/main",
+    "session": { "url": "https://pan.baidu.com/rest/2.0/xpan/nas", "domains": ["baidu.com"], "cookies": ["BDUSS", "BDUSS_BFESS", "STOKEN", "STOKEN_BFESS", "PTOKEN", "PANPSC"] }
+  },
+  "aliyun": { "url": "https://www.alipan.com/drive/file/all" },
+  "pan123": { "url": "https://www.123pan.com/" },
+  "tianyi": {
+    "url": "https://cloud.189.cn/web/main",
+    "session": { "url": "https://cloud.189.cn/api/open/user/getUserInfoForPortal.action", "domains": ["189.cn"], "cookies": ["COOKIE_LOGIN_USER", "JSESSIONID", "SESSIONKEY", "LT", "USER_INFO", "SSON", "LoginCookie"] }
+  },
+  "lanzou": {
+    "url": "https://pc.woozooo.com/account.php?action=login",
+    "session": { "url": "https://pc.woozooo.com/doupload.php", "domains": ["woozooo.com", "lanzou.com"], "cookies": ["ylogin", "phpdisk_info"] }
+  },
+  "xunlei": { "url": "https://pan.xunlei.com/" },
+  "pan115": {
+    "url": "https://f.115.com/",
+    "session": { "url": "https://my.115.com/", "domains": ["115.com"], "cookies": ["UID", "CID", "SEID", "KID"] }
+  },
+  "c139": {
+    "url": "https://yun.139.com/",
+    "session": { "url": "https://yun.139.com/", "domains": ["139.com", "10086.cn"], "cookies": ["authorization", "ud_id", "skey"] }
+  },
+  "wopan": { "url": "https://panservice.mail.wo.cn/h5/wocloud_ai/login" },
+  "ctfile": { "url": "https://www.ctfile.com/" },
+  "feijipan": { "url": "https://www.feijipan.com/" },
+  "pikpak": { "url": "https://mypikpak.com/drive/all" },
+  "guangya": { "url": "https://www.guangyapan.com/" },
+  "ilanzou": { "url": "https://www.ilanzou.com/" },
+  "weiyun": {
+    "url": "https://www.weiyun.com/disk",
+    "session": { "url": "https://www.weiyun.com/webapp/json/weiyunQdiskClient/DiskUserInfoGet", "domains": ["weiyun.com", "qq.com"], "cookies": ["wyctoken", "p_skey", "p_uin", "skey", "uin", "weiyun_qq_openid", "weiyun_wx_openid", "openid", "access_token", "wy_appid"] }
+  },
+  "github": { "url": "https://github.com/settings/personal-access-tokens" }
+}

@@ -1,63 +1,60 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { buildCoverProxyUrl } from '@/api/client';
+
+const RETRY_DELAYS = [650, 2400, 8000, 20000];
 
 interface CoverImageProps {
   src: string | null | undefined;
   alt: string;
   className?: string;
   withScrim?: boolean;
+  priority?: 'high' | 'eager';
   onFallbackChange?: (showingFallback: boolean) => void;
 }
 
-/**
- * 统一封面图片组件：
- * - 自动经由后端 /api/proxy/image 拉取（复用软件内代理 + 磁盘持久化缓存 + 防盗链适配）；
- * - 加载期间展示柔和微光 Shimmer，加载完成 220ms 顺滑淡入，失败时无痕回退底层艺术字占位。
- */
-export function CoverImage({
-  src,
-  alt,
-  className = 'art-cover-img',
-  withScrim = true,
-  onFallbackChange,
-}: CoverImageProps) {
-  const proxiedUrl = buildCoverProxyUrl(src);
-  const [failed, setFailed] = useState(false);
-  const [loaded, setLoaded] = useState(false);
+/** 更换封面时重建图片状态，上一张图的错误或迟到事件不能影响新图。 */
+export function CoverImage(props: CoverImageProps) {
+  const url = buildCoverProxyUrl(props.src);
+  return <Poster key={url} {...props} url={url} />;
+}
+
+function Poster({ url, src, alt, className = 'art-cover-img', withScrim = true, priority, onFallbackChange }:
+  CoverImageProps & { url: string | null }) {
+  const image = useRef<HTMLImageElement>(null);
+  const [attempt, setAttempt] = useState(0);
+  const [state, setState] = useState<'loading' | 'loaded' | 'failed'>('loading');
+  const source = attempt ? buildCoverProxyUrl(src, attempt) : url;
+
+  useLayoutEffect(() => {
+    const element = image.current;
+    if (element?.complete && element.currentSrc) setState(element.naturalWidth > 0 ? 'loaded' : 'failed');
+  }, [source]);
 
   useEffect(() => {
-    setFailed(false);
-    setLoaded(false);
-  }, [proxiedUrl]);
+    if (!url || state !== 'failed') return;
+    const retry = () => { setState('loading'); setAttempt(attempt + 1); };
+    const retryVisible = () => { if (document.visibilityState === 'visible') retry(); };
+    const delay = RETRY_DELAYS[attempt];
+    const timer = delay === undefined ? undefined : window.setTimeout(retry, delay);
+    window.addEventListener('online', retry);
+    window.addEventListener('focus', retryVisible);
+    document.addEventListener('visibilitychange', retryVisible);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('online', retry);
+      window.removeEventListener('focus', retryVisible);
+      document.removeEventListener('visibilitychange', retryVisible);
+    };
+  }, [url, attempt, state]);
 
-  const showImage = Boolean(proxiedUrl) && !failed;
-
-  useEffect(() => {
-    onFallbackChange?.(!showImage);
-  }, [showImage, onFallbackChange]);
-
-  if (!showImage || !proxiedUrl) {
-    return null;
-  }
-
-  return (
-    <>
-      {!loaded && <div className="cover-shimmer" aria-hidden="true" />}
-      <img
-        className={className}
-        src={proxiedUrl}
-        alt={alt}
-        loading="lazy"
-        decoding="async"
-        referrerPolicy="no-referrer"
-        style={{
-          opacity: loaded ? 1 : 0,
-          transition: 'opacity 220ms ease',
-        }}
-        onLoad={() => setLoaded(true)}
-        onError={() => setFailed(true)}
-      />
-      {withScrim && loaded && <div className="art-cover-scrim" aria-hidden="true" />}
-    </>
-  );
+  useEffect(() => { onFallbackChange?.(!source || state === 'failed'); }, [source, state, onFallbackChange]);
+  if (!source) return null;
+  return <>
+    {state === 'loading' && <div className="cover-shimmer" aria-hidden="true" />}
+    {state !== 'failed' && <img key={attempt} ref={image} className={className + (state === 'loaded' ? ' is-loaded' : '')}
+      src={source} alt={alt} loading={priority ? 'eager' : 'lazy'} fetchPriority={priority === 'high' ? 'high' : 'auto'}
+      decoding="async" crossOrigin={source.includes('/api/proxy/image?') ? 'anonymous' : undefined}
+      referrerPolicy="no-referrer" onLoad={() => setState('loaded')} onError={() => setState('failed')} />}
+    {withScrim && state === 'loaded' && <div className="art-cover-scrim" aria-hidden="true" />}
+  </>;
 }

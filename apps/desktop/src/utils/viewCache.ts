@@ -1,41 +1,113 @@
-/**
- * 前端轻量 SWR 会话缓存：
- * - 切换舞台、返回封面墙或重复点开番剧/电影时瞬间回显上次成功数据，消除白屏闪烁；
- * - 清理缓存或点击「刷新」时自动穿透并覆写。
- */
-
-interface CacheEntry<T> {
-  data: T;
-  updatedAt: number;
+interface ViewEntry<T> {
+  data?: T;
+  updatedAt?: number;
+  request?: Promise<T>;
+  error?: Error;
 }
 
-const store = new Map<string, CacheEntry<unknown>>();
+export type ViewLoader<T> = (refresh: boolean, showSnapshot: (data: T) => void) => Promise<T>;
+
+const entries = new Map<string, ViewEntry<unknown>>();
+const listeners = new Map<string, Set<() => void>>();
+const empty: ViewEntry<never> = {};
 const MAX_ENTRIES = 120;
+export const VIEW_TTL = 5 * 60_000;
+let generation = 0;
 
-export function getViewCache<T>(key: string, maxAgeMs = 5 * 60_000): { data: T; stale: boolean } | null {
-  const hit = store.get(key);
-  if (!hit) return null;
-  // 命中时移到队尾维持 LRU 顺序
-  store.delete(key);
-  store.set(key, hit);
-  const age = Date.now() - hit.updatedAt;
-  return { data: hit.data as T, stale: age > maxAgeMs };
+/** 缓存键按参数分段编码，搜索词中的标点不会与其他筛选条件冲突。 */
+export function viewKey(...parts: (string | number | boolean | null | undefined)[]): string {
+  return JSON.stringify(parts);
 }
 
-export function setViewCache<T>(key: string, data: T): void {
-  store.delete(key);
-  store.set(key, { data, updatedAt: Date.now() });
-  while (store.size > MAX_ENTRIES) {
-    const oldest = store.keys().next().value;
-    if (oldest !== undefined) store.delete(oldest);
-    else break;
+export function viewSnapshot<T>(key: string | null): ViewEntry<T> {
+  return (key === null ? undefined : entries.get(key) as ViewEntry<T> | undefined) ?? empty;
+}
+
+export function viewGeneration(): number {
+  return generation;
+}
+
+export function subscribeView(key: string | null, notify: () => void): () => void {
+  if (key === null) return () => {};
+  const group = listeners.get(key) ?? new Set();
+  listeners.set(key, group);
+  group.add(notify);
+  return () => {
+    group.delete(notify);
+    if (!group.size) listeners.delete(key);
+  };
+}
+
+function publish<T>(key: string, entry: ViewEntry<T>): void {
+  entries.delete(key);
+  entries.set(key, entry);
+  if (entries.size > MAX_ENTRIES) {
+    for (const [oldKey, old] of entries) {
+      if (!old.request && !listeners.has(oldKey)) entries.delete(oldKey);
+      if (entries.size <= MAX_ENTRIES) break;
+    }
   }
+  listeners.get(key)?.forEach((notify) => notify());
+}
+
+export function getViewCache<T>(key: string, maxAgeMs = VIEW_TTL): { data: T; stale: boolean } | null {
+  const entry = entries.get(key);
+  if (entry?.updatedAt === undefined) return null;
+  const data = entry.data as T;
+  const fallback = data && typeof data === 'object' && 'is_fallback' in data && data.is_fallback;
+  const ttl = fallback ? Math.min(maxAgeMs, 30_000) : maxAgeMs;
+  return { data, stale: Date.now() - entry.updatedAt >= ttl };
+}
+
+export function setViewCache<T>(key: string, data: T, updatedAt = Date.now()): void {
+  publish(key, { data, updatedAt });
+}
+
+/** 同一查询共用在途请求。切走后仍可填充缓存，清理前的旧请求不能写回。 */
+export function loadView<T>(
+  key: string, load: ViewLoader<T>, refresh = false, maxAgeMs = VIEW_TTL,
+): Promise<T> {
+  const current = viewSnapshot<T>(key);
+  if (current.request) return current.request;
+  const cached = getViewCache<T>(key, maxAgeMs);
+  if (!refresh && cached && !cached.stale) {
+    entries.delete(key);
+    entries.set(key, current);
+    return Promise.resolve(cached.data);
+  }
+  const request: Promise<T> = Promise.resolve().then(() => load(refresh, (data) => {
+    // 先展示磁盘快照，在同一请求取得最终数据前仍保持刷新状态。
+    if (entries.get(key)?.request === request) publish(key, { data, request });
+  }));
+  publish(key, { ...current, error: undefined, request });
+  request.then((data) => {
+    if (entries.get(key)?.request === request) setViewCache(key, data);
+  }, (cause: unknown) => {
+    const latest = viewSnapshot<T>(key);
+    if (latest.request === request) {
+      publish(key, { data: latest.data, updatedAt: latest.updatedAt, error: cause instanceof Error ? cause : new Error('加载失败') });
+    }
+  });
+  return request;
 }
 
 export function deleteViewCache(key: string): void {
-  store.delete(key);
+  entries.delete(key);
+  listeners.get(key)?.forEach((notify) => notify());
 }
 
 export function clearAllViewCache(): void {
-  store.clear();
+  entries.clear();
+  generation++;
+  listeners.forEach((group) => group.forEach((notify) => notify()));
+}
+
+/** 登录变化只重取包含该音乐平台的结果，其余平台与封面继续复用。 */
+export function invalidateMusicSource(source: string): void {
+  generation++;
+  for (const key of Array.from(entries.keys())) {
+    if (!key.startsWith('["media-search",')) continue;
+    const sources = JSON.parse(key)[3] as string;
+    if (sources.split(',').includes(source)) deleteViewCache(key);
+  }
 }

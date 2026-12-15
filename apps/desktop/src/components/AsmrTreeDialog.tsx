@@ -3,6 +3,7 @@ import { X } from 'lucide-react';
 import { api } from '@/api/client';
 import { useAppStore } from '@/store/useAppStore';
 import type { AsmrWorkDetail } from '@/types/api';
+import { getViewCache, loadView, viewKey } from '@/utils/viewCache';
 import { attachDialogLightDismissFallback } from '@/utils/dialogFallback';
 
 function formatBytesText(bytes: number): string {
@@ -14,8 +15,10 @@ function formatBytesText(bytes: number): string {
 
 export function AsmrTreeDialog() {
   const dialogRef = useRef<HTMLDialogElement>(null);
+  const pendingCloseEvents = useRef(0);
   const workId = useAppStore((s) => s.asmrDialogWorkId);
   const fallbackTitle = useAppStore((s) => s.asmrDialogFallbackTitle);
+  const treePresetPref = useAppStore((s) => s.stageFilters.asmr.treePreset);
   const closeAsmrDialog = useAppStore((s) => s.closeAsmrDialog);
   const enqueueTask = useAppStore((s) => s.enqueueTask);
   const showToast = useAppStore((s) => s.showToast);
@@ -39,24 +42,37 @@ export function AsmrTreeDialog() {
         dlg.showModal();
         dlg.focus({ preventScroll: true });
       }
-      setLoading(true);
-      setDetail(null);
-      api
-        .asmrTracks(workId)
-        .then((res) => {
-          setDetail(res);
-          const defaults = new Set(res.groups.filter((g) => g.default_selected).map((g) => g.id));
-          setSelectedIds(defaults.size > 0 ? defaults : new Set(res.groups.map((g) => g.id)));
-          setPreset('flac');
-        })
-        .catch((err) => {
-          showToast(err instanceof Error ? err.message : `拉取 ${workId} 文件树失败`, 'error');
-        })
-        .finally(() => setLoading(false));
+      const key = viewKey('asmr-tracks', workId);
+      const cached = getViewCache<AsmrWorkDetail>(key);
+      let current = true;
+      const display = (res: AsmrWorkDetail) => {
+        setDetail(res);
+        const kind = treePresetPref.includes('MP3') ? 'mp3' : treePresetPref.includes('全部') ? 'all' : 'flac';
+        const preferred = res.groups.filter((g) => kind === 'all' || g.kind === kind || g.kind === 'lrc' || g.kind === 'img');
+        const defaults = preferred.length ? preferred : res.groups.filter((g) => g.default_selected);
+        setSelectedIds(new Set((defaults.length ? defaults : res.groups).map((g) => g.id)));
+        setPreset(kind);
+      };
+      if (cached) display(cached.data);
+      else setDetail(null);
+      setLoading(!cached);
+      void loadView(key, () => api.asmrTracks(workId)).then((res) => {
+        if (!current || res === cached?.data) return;
+        if (!cached) {
+          display(res);
+          return;
+        }
+        setDetail(res);
+        setSelectedIds((ids) => new Set(res.groups.filter((group) => ids.has(group.id)).map((group) => group.id)));
+      }, (err) => {
+        if (current) showToast(err instanceof Error ? err.message : `拉取 ${workId} 文件树失败`, 'error');
+      }).finally(() => { if (current) setLoading(false); });
+      return () => { current = false; };
     } else if (dlg.open) {
+      pendingCloseEvents.current++;
       dlg.close();
     }
-  }, [workId, showToast]);
+  }, [workId, treePresetPref, showToast]);
 
   const applyPreset = (kind: 'flac' | 'mp3' | 'all') => {
     setPreset(kind);
@@ -137,7 +153,11 @@ export function AsmrTreeDialog() {
       className="ml-dialog"
       {...({ closedby: 'any' } as Record<string, unknown>)}
       aria-labelledby="asmrDialogTitle"
-      onClose={() => closeAsmrDialog()}
+      onClose={(event) => {
+        // close 事件异步派发，快速重开时仅消费上一次主动关闭的回执。
+        if (pendingCloseEvents.current > 0) pendingCloseEvents.current--;
+        else if (!event.currentTarget.open) closeAsmrDialog();
+      }}
     >
       <div className="ml-dialog-head">
         <h2 id="asmrDialogTitle" style={{ fontSize: 15 }}>

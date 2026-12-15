@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { Link2, Play, Wrench } from 'lucide-react';
+import { ChevronDown, Link2, Play, Wrench } from 'lucide-react';
+import { getViewCache, loadView, viewKey } from '@/utils/viewCache';
 import { api } from '@/api/client';
 import { CoverImage } from '@/components/CoverImage';
 import { FilterPopoverButton } from '@/components/FilterPopover';
@@ -9,7 +10,8 @@ import type { StreamParseResult } from '@/types/api';
 const STREAM_EXAMPLES = [
   { label: '试用 B站链接', url: 'https://www.bilibili.com/video/BV1GJ411x7h7' },
   { label: '试用 YouTube 4K', url: 'https://www.youtube.com/watch?v=aqz-KE-bpKQ' },
-  { label: '试用 YouTube ASMR', url: 'https://www.youtube.com/watch?v=asmr_3dio_rain' },
+  { label: '试用 Vimeo', url: 'https://vimeo.com/76979871' },
+  { label: '试用 Dailymotion', url: 'https://www.dailymotion.com/video/x84sh87' },
 ];
 
 export function StreamingStage({ active }: { active: boolean }) {
@@ -27,11 +29,15 @@ export function StreamingStage({ active }: { active: boolean }) {
   const [parsed, setParsed] = useState<StreamParseResult | null>(null);
   const [selectedEpisodes, setSelectedEpisodes] = useState<Set<string>>(new Set());
   const [selectedQualityId, setSelectedQualityId] = useState<string>('');
+  const [qualityExpanded, setQualityExpanded] = useState(false);
+  const [episodeQuery, setEpisodeQuery] = useState('');
 
   const [optCover, setOptCover] = useState(true);
   const [optSubtitles, setOptSubtitles] = useState(true);
   const [optDanmaku, setOptDanmaku] = useState(true);
   const [optRouteAsmr, setOptRouteAsmr] = useState(false);
+
+  const parseSequence = useRef(0);
 
   const runParse = async (targetUrl: string, silent = false) => {
     const trimmed = targetUrl.trim();
@@ -39,30 +45,37 @@ export function StreamingStage({ active }: { active: boolean }) {
       showToast('请先粘贴 B站、YouTube 或 Bandcamp 链接', 'warn');
       return;
     }
-    setParsing(true);
+    const seq = ++parseSequence.current;
+    const payload = {
+      url: trimmed, prefer_codec: streamFilters.codec, prefer_audio: streamFilters.audio,
+      proxy_policy: streamFilters.proxyPolicy,
+    };
+    const key = viewKey('stream', trimmed, payload.prefer_codec, payload.prefer_audio, payload.proxy_policy);
+    const cached = getViewCache<StreamParseResult>(key);
+    setParsed(cached?.data ?? null);
+    setParsing(!cached || cached.stale);
     try {
-      const res = await api.parseStreaming({
-        url: trimmed,
-        prefer_codec: streamFilters.codec,
-        prefer_audio: streamFilters.audio,
-        proxy_policy: streamFilters.proxyPolicy,
-      });
+      const res = await loadView(key, () => api.parseStreaming(payload));
+      if (seq !== parseSequence.current) return;
       setParsed(res);
+      setEpisodeQuery('');
+      setQualityExpanded(false);
       setSelectedEpisodes(new Set(res.episodes.filter((e) => e.default_selected).map((e) => e.id)));
       setOptRouteAsmr(res.is_asmr_hint);
-      if (res.is_asmr_hint) {
+      if (res.is_asmr_hint || res.provider === 'youtube_music') {
         const audioOpt = res.quality_options.find((q) => q.audio_only) ?? res.quality_options[0];
         setSelectedQualityId(audioOpt?.id ?? '');
       } else {
         setSelectedQualityId(res.quality_options[0]?.id ?? '');
       }
       if (!silent) {
-        showToast('已解析音视频轨道与剧集列表', 'success');
+        if (res.cookie_hint) showToast(res.cookie_hint, 'warn');
+        else showToast('已解析音视频轨道与剧集列表', 'success');
       }
     } catch (err) {
-      showToast(err instanceof Error ? err.message : '流媒体轨道解析失败', 'error');
+      if (seq === parseSequence.current) showToast(err instanceof Error ? err.message : '流媒体轨道解析失败', 'error');
     } finally {
-      setParsing(false);
+      if (seq === parseSequence.current) setParsing(false);
     }
   };
 
@@ -98,17 +111,22 @@ export function StreamingStage({ active }: { active: boolean }) {
     });
   };
 
-  const toggleAllEpisodes = () => {
-    if (!parsed) return;
-    if (selectedEpisodes.size === parsed.episodes.length) {
-      setSelectedEpisodes(new Set());
-    } else {
-      setSelectedEpisodes(new Set(parsed.episodes.map((e) => e.id)));
+  const episodeTerm = episodeQuery.trim().normalize('NFKC').toLocaleLowerCase();
+  const visibleEpisodes = (parsed?.episodes ?? []).filter((ep) =>
+    `${ep.index_label} ${ep.title}`.normalize('NFKC').toLocaleLowerCase().includes(episodeTerm));
+  const visibleSelected = visibleEpisodes.length > 0 && visibleEpisodes.every((ep) => selectedEpisodes.has(ep.id));
+  const toggleAllEpisodes = () => setSelectedEpisodes((previous) => {
+    const next = new Set(previous);
+    for (const ep of visibleEpisodes) {
+      if (visibleSelected) next.delete(ep.id);
+      else next.add(ep.id);
     }
-  };
+    return next;
+  });
 
-  const activeQuality =
-    parsed?.quality_options.find((q) => q.id === selectedQualityId) ?? parsed?.quality_options[0] ?? null;
+  const qualities = (parsed?.quality_options ?? []).filter((q) =>
+    streamFilters.tracks === '全部轨道' || q.audio_only === (streamFilters.tracks === '仅音频'));
+  const activeQuality = qualities.find((q) => q.id === selectedQualityId) ?? qualities[0] ?? null;
 
   const missingStreamEngine =
     engines.length > 0 &&
@@ -141,6 +159,7 @@ export function StreamingStage({ active }: { active: boolean }) {
         download_subtitles: optSubtitles,
         danmaku_to_ass: optDanmaku,
         route_to_asmr: optRouteAsmr,
+        ...(optRouteAsmr && { author: parsed.author }),
         prefer_codec: streamFilters.codec,
         prefer_audio: streamFilters.audio,
       },
@@ -163,7 +182,7 @@ export function StreamingStage({ active }: { active: boolean }) {
             type="url"
             value={urlInput}
             onChange={(e) => setUrlInput(e.target.value)}
-            placeholder="粘贴 B站、YouTube、Bandcamp、Twitch 视频或播放列表链接…"
+            placeholder="粘贴 B站、YouTube Music、YouTube、Vimeo 等平台的作品或歌单链接…"
             aria-label="流媒体链接"
           />
           <span className="badge dot info">{parsed?.engine_label ?? '自动识别引擎'}</span>
@@ -230,7 +249,7 @@ export function StreamingStage({ active }: { active: boolean }) {
           </span>
         </div>
       ) : (
-        <div className="stream-grid">
+        <div key={parsed.url} className="stream-grid view-swap-enter">
           <article className="ed-card" style={{ overflow: 'hidden' }}>
             <div className={`video-preview-hero art-${parsed.cover_theme || 'slate'}`}>
               <CoverImage src={parsed.cover_url} alt={parsed.title} />
@@ -261,13 +280,17 @@ export function StreamingStage({ active }: { active: boolean }) {
                   <strong style={{ fontSize: 12.5, color: 'var(--ed-text-secondary)' }}>
                     分 P / 合集列表（已选 {selectedEpisodes.size} / {parsed.episodes.length}）
                   </strong>
-                  <button type="button" className="ml-button sm ghost" onClick={toggleAllEpisodes}>
-                    全选 / 反选
+                  <button type="button" className="ml-button sm ghost" onClick={toggleAllEpisodes} disabled={!visibleEpisodes.length}>
+                    {visibleSelected ? '取消选中当前结果' : '选中当前结果'}
                   </button>
                 </div>
 
+                {parsed.episodes.length > 1 && <label className="search-with-label">搜索分集
+                  <input type="search" value={episodeQuery} onChange={(e) => setEpisodeQuery(e.target.value)} placeholder="分集标题或编号" />
+                </label>}
                 <div className="episode-list">
-                  {parsed.episodes.map((ep) => (
+                  {episodeTerm && !visibleEpisodes.length && <span role="status">没有匹配的分集</span>}
+                  {visibleEpisodes.map((ep) => (
                     <div key={ep.id} className="episode-row">
                       <label>
                         <input
@@ -292,32 +315,76 @@ export function StreamingStage({ active }: { active: boolean }) {
 
           <aside className="ed-card" style={{ padding: '16px 18px', display: 'flex', flexDirection: 'column', gap: 16 }}>
             <div>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 9 }}>
-                <strong style={{ fontSize: 13.5 }}>选择输出画质 / 轨道</strong>
-                <span className="mono" style={{ fontSize: 11.5, color: 'var(--ed-text-muted)' }}>
-                  FFmpeg 自动混流
-                </span>
-              </div>
+              <button
+                type="button"
+                className="quality-collapse-head"
+                aria-expanded={qualityExpanded}
+                onClick={() => setQualityExpanded((v) => !v)}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                  <strong style={{ fontSize: 13.5 }}>选择输出画质 / 轨道</strong>
+                  <span className="badge mono">{qualities.length} 条</span>
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                  <span style={{ fontSize: 12, color: 'var(--ed-text-secondary)' }}>
+                    {qualityExpanded ? '收起列表' : '展开选择'}
+                  </span>
+                  <ChevronDown
+                    style={{
+                      width: 15,
+                      height: 15,
+                      color: 'var(--ed-text-muted)',
+                      transition: 'transform 180ms ease',
+                      transform: qualityExpanded ? 'rotate(180deg)' : 'rotate(0deg)',
+                    }}
+                  />
+                </div>
+              </button>
 
-              <div className="quality-matrix" role="group" aria-label="画质规格选择">
-                {parsed.quality_options.map((opt) => (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    className="quality-tile"
-                    aria-pressed={activeQuality?.id === opt.id}
-                    onClick={() => setSelectedQualityId(opt.id)}
-                  >
-                    <strong>
-                      <span>{opt.label}</span>
-                      <span className="mono" style={{ fontSize: 11, fontWeight: 500 }}>
-                        {opt.tag}
-                      </span>
-                    </strong>
-                    <small>{opt.desc}</small>
-                  </button>
-                ))}
-              </div>
+              {!qualityExpanded && activeQuality ? (
+                <button
+                  type="button"
+                  className="quality-tile quality-summary-tile"
+                  aria-pressed="true"
+                  onClick={() => setQualityExpanded(true)}
+                >
+                  <strong>
+                    <span>{activeQuality.label}</span>
+                    <span className="mono" style={{ fontSize: 11, fontWeight: 500 }}>
+                      {activeQuality.tag || activeQuality.est_size_text || '点击展开更多'}
+                    </span>
+                  </strong>
+                  <small>{activeQuality.desc || 'FFmpeg 自动混流 · 点击展开全部轨道'}</small>
+                </button>
+              ) : (
+                <div className="quality-matrix-scroll view-swap-enter">
+                  <div className="quality-matrix" role="group" aria-label="画质规格选择">
+                    {!qualities.length && <span role="status">当前条件没有匹配轨道，请在解析筛选中选择其他轨道类型。</span>}
+                    {qualities.map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        className="quality-tile"
+                        aria-pressed={activeQuality?.id === opt.id}
+                        onClick={() => {
+                          setSelectedQualityId(opt.id);
+                          if (qualities.length > 6) {
+                            setQualityExpanded(false);
+                          }
+                        }}
+                      >
+                        <strong>
+                          <span>{opt.label}</span>
+                          <span className="mono" style={{ fontSize: 11, fontWeight: 500 }}>
+                            {opt.tag}
+                          </span>
+                        </strong>
+                        <small>{opt.desc}</small>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
 
             <div style={{ borderTop: '1px solid var(--ed-border-subtle)', paddingTop: 12 }}>

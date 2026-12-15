@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Fragment>
+    <!-- 通过此组件组将旧名称的检测加入 Tauri 生成的安装包。 -->
+    <ComponentGroup Id="PreviousNameUpgrade" />
+
+    <Property Id="PREVIOUSNAMEINSTALLDIR">
+      <RegistrySearch Id="PreviousNameInstallDirectory" Root="HKCU"
+                      Key="Software\everydownloader\EveryDownloader" Name="InstallDir" Type="raw" />
+    </Property>
+    <SetProperty Id="INSTALLDIR" Value="[PREVIOUSNAMEINSTALLDIR]" After="AppSearch">
+      WIX_UPGRADE_DETECTED AND PREVIOUSNAMEINSTALLDIR AND NOT INSTALLDIR
+    </SetProperty>
+
+    <Property Id="PREVIOUSNAMEDESKTOPLINK">
+      <DirectorySearch Id="PreviousNameDesktopDirectory" Path="[DesktopFolder]" Depth="0">
+        <FileSearch Id="PreviousNameDesktopLink" Name="EveryDownloader.lnk" />
+      </DirectorySearch>
+    </Property>
+    <SetProperty Id="DESKTOPSHORTCUTEXISTS" Value="1" After="AppSearch">
+      WIX_UPGRADE_DETECTED AND PREVIOUSNAMEDESKTOPLINK AND NOT DESKTOPSHORTCUTEXISTS
+    </SetProperty>
+  </Fragment>
+</Wix>

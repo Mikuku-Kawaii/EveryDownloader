@@ -95,9 +95,8 @@ class ProviderRegistry:
 
 def build_http_client(settings: AppSettings, timeout: float = 12.0) -> httpx.AsyncClient:
     """按应用设置创建支持 HTTP 和 SOCKS5 代理的异步客户端。"""
-    proxy = settings.proxy_url.strip() if settings.proxy_enabled else None
     return httpx.AsyncClient(
-        proxy=proxy or None,
+        proxy=settings.active_proxy_url or None,
         trust_env=False,
         timeout=httpx.Timeout(timeout),
         follow_redirects=True,

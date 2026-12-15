@@ -26,11 +26,7 @@ export function applyThemePreference(pref: ThemePreference): 'light' | 'dark' {
   }
 
   try {
-    if (pref === 'system') {
-      localStorage.removeItem(STORAGE_SCHEME_KEY);
-    } else {
-      localStorage.setItem(STORAGE_SCHEME_KEY, pref);
-    }
+    localStorage.setItem(STORAGE_SCHEME_KEY, pref);
   } catch {
     // 忽略被禁用的本地存储
   }
@@ -63,11 +59,11 @@ export function applyAccentPreference(accent: AccentName): void {
 export function readStoredThemePreference(): ThemePreference {
   try {
     const v = localStorage.getItem(STORAGE_SCHEME_KEY);
-    if (v === 'light' || v === 'dark') return v;
+    if (v === 'light' || v === 'dark' || v === 'system') return v;
   } catch {
     // 忽略
   }
-  return 'system';
+  return 'dark';
 }
 
 export function readStoredAccentPreference(): AccentName {

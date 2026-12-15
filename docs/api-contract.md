@@ -1,11 +1,13 @@
-# EveryDownloader 前后端接口契约 (`docs/api-contract.md`)
+# Every Downloader 前后端接口契约 (`docs/api-contract.md`)
 
 > 本文档为 `apps/desktop`（前端）与 `core`（Python FastAPI 后端）的**唯一接口真源**。所有字段均使用 `snake_case`（JSON）。
 
 ## 1. 服务约定与鉴权
 
 - 默认开发地址：`http://127.0.0.1:18765`（生产 Tauri Sidecar 启动时可通过 `--port` 与 `--token` 注入随机端口和会话 Token）。
+- 在工程根目录运行 `.\dev.ps1` 会启动 Sidecar 和 Vite。前端默认端口为 `1420`。例如 `.\dev.ps1 -BackendPort 0 -FrontendPort 1421` 会为后端分配空闲端口，前端的 `/api` 和 `/ws` 代理都使用 Sidecar 报告的实际端口。
 - 若后端启动时配置了 `ED_SESSION_TOKEN`（非空），请求需携带头 `X-ED-Token: <token>`，WebSocket 携带 `?token=<token>`；默认开发模式 `ED_SESSION_TOKEN` 为空则免鉴权。
+- 浏览器开发模式使用 `VITE_ED_TOKEN` 发送会话 Token。启用开发鉴权时，将它设为与 `ED_SESSION_TOKEN` 相同的值。
 - 统一错误响应：`{ "detail": "可读中文错误说明", "code": "ERROR_CODE" }`。
 
 ---
@@ -50,7 +52,7 @@
   }
 }
 ```
-- `category`: `"anime" | "movie" | "audio" | "streaming"`
+- `category`: `"anime" | "movie" | "audio" | "streaming" | "cloud"`
 - `subtype`: `null | "album" | "ost" | "single" | "asmr"`
 - `preferred_engine`: `"aria2" | "qbit" | "http_tree" | "ytdlp" | "bbdown" | "slskd"`
 
@@ -171,12 +173,18 @@
 ```
 
 ### 2.7 `AppSettings`
+
+以下为新配置的默认值。`PUT /api/settings` 支持仅提交变更字段。`qbit_path` 记录导入的 qBittorrent 路径，已保存的路径在提交空字符串时会保留。`cloud_github_mirror` 用于无鉴权请求头和签名参数的公开 GitHub 文件地址。
+
+`proxy_enabled=false` 使用直连。开启代理后，`proxy_follow_system=true` 会在每次新的列表查询或下载任务开始时读取 Windows 当前启用的代理服务器，系统关闭代理时直连。分协议配置优先取 HTTPS 的代理地址。此模式读取显式服务器地址，暂不解析 PAC 脚本。`proxy_follow_system=false` 使用手动地址 `proxy_url`。切换模式保留手动地址，旧配置沿用原有的直连或手动模式。
+
 ```json
 {
-  "theme": "light",
+  "theme": "dark",
   "accent": "mono",
-  "proxy_enabled": true,
-  "proxy_url": "http://127.0.0.1:7897",
+  "proxy_enabled": false,
+  "proxy_url": "",
+  "proxy_follow_system": false,
   "download_dir": "Downloads",
   "max_concurrent_tasks": 3,
   "clipboard_sniff_enabled": true,
@@ -186,12 +194,16 @@
   "qbit_url": "http://127.0.0.1:8080",
   "qbit_username": "",
   "qbit_password": "",
+  "qbit_path": "",
   "slskd_url": "http://127.0.0.1:5030",
   "slskd_api_key": "",
   "tmdb_api_key": "",
   "bilibili_cookie": "",
   "subhd_cookie": "",
-  "rss_interval_minutes": 30
+  "rss_interval_minutes": 30,
+  "cloud_search_endpoint": "https://pan.dr7786.top",
+  "cloud_github_mirror": "",
+  "cloud_auto_sniff": true
 }
 ```
 
@@ -216,11 +228,16 @@
 ## 3. REST API 端点清单
 
 ### 系统与健康
-- `GET /api/health` → `{ "status": "ok", "version": "0.1.0", "uptime_sec": 12.3, "free_disk_bytes": 448824082432, "free_disk_text": "418 GB" }`
+
+- `GET /api/health` → `{ "status": "ok", "version": "0.1.6", "uptime_sec": 12.3, "free_disk_bytes": 448824082432, "free_disk_text": "418 GB" }`
 - `POST /api/system/shutdown` → `{ "ok": true }`
+- `GET /api/system/clipboard` 返回 `{ "text": "…" }`。读取 Windows 剪贴板的 Unicode 纯文本，最多 8192 个字符。剪贴板为空、暂时无法读取或运行在其他平台时返回 `{ "text": "" }`。
+- `GET /api/proxy/image` 接收必填查询参数 `url`，其值为 URL 编码后的公网 HTTP(S) 图片地址。配置会话 Token 时可以使用 `X-ED-Token` 请求头，或供 `<img>` 使用的 `token` 查询参数。成功响应为原始图片字节，`Content-Type` 为对应的 `image/*`，正常缓存时长为 86400 秒。上游临时不可达时可复用已保存的封面，浏览器对该回执缓存 60 秒。Mikan 官方静态封面在有效 IPv4 旁收到缺少服务器的 Teredo IPv6 记录时，固定连接校验过的 IPv4 地址并保留原域名 TLS 校验。地址无效返回 400，禁止访问的主机返回 403，图片超过 8 MiB 返回 413，媒体类型错误返回 415，上游获取失败返回 502。
 
 ### 万能嗅探
+
 - `POST /api/sniff`
+  - 启用 `cloud_auto_sniff` 后，匹配到网盘分享时返回 `kind="cloud"`、`action="cloud"`、`engine="http_tree"`。`provider` 为平台标识，`normalized_url` 为分享地址，`code` 为提取码或 `null`。
   - Body: `{ "text": "https://www.bilibili.com/video/BV1xx411c7mD" }`
   - Response:
     ```json
@@ -239,7 +256,15 @@
 
 ### 聚合搜索
 - `GET /api/search`
-  - Query: `category` (`anime|movie|audio`), `subtype` (`album|ost|single|asmr`, 可选), `provider` (`all|nyaa|mikan|tpb|nyaa_audio|khinsider|bandcamp|asmr_one|slskd`), `q` (可选), `day` (可选), `quality` (可选), `subtitle_lang` (可选), `sort` (可选), `min_seeders` (可选 int), `has_lrc_only` (可选 bool), `page` (默认 1)
+  - 必填查询参数 `category` 取 `anime`、`movie` 或 `audio`。可选参数为 `subtype`（`album|ost|single|asmr`）、`provider`（默认 `all`）、`q`、`day`、`quality`、`genre`、`subtitle_lang`、`sort`、`min_seeders`（非负整数）、`has_lrc_only`（布尔值）、`page`（从 1 开始，默认 1）与 `refresh`（默认 `false`）。
+  - 电影检索接受中文译名、原片名和 IMDb 影片编号，可用括号附上发行年份。资源检索和影片资料共用片名匹配缓存。可确认译名时按来源使用原片名或 IMDb 编号，保留按用户原词检索的路径，并剔除与查询无关的榜单回包。明确指定编号或年份时排除已知冲突的版本。电影及动画种子的 `min_seeders` 在截取本地候选页前应用。
+  - 电影关键词结果的 `metadata.search_relevance` 为匹配等级，3 表示 IMDb 编号一致，2 表示完整片名一致，1 表示关键词命中。默认和 `sort=相关度` 按此等级排列。音频明确指定 `subtype=single` 或 `ost` 时只返回对应类型的作品。
+  - 动画种子源为 `nyaa`、`mikan`、`dmhy`、`bangumi_moe`、`acgrip`、`tokyotosho`。电影源为 `tpb`、`yts`、`knaben`、`archive_movies`、`blender`、`nyaa_live`（真人影视）、`nasa`（航天纪录影像）。专辑和原声源为 `nyaa_audio`、`khinsider`、`bandcamp`、`slskd`、`dmhy_music`、`zophar`、`ocremix`、`archive_audio`。ASMR 源为 `asmr_one`、`youtube`、`youtube_channels`、`podcasts`。
+- 音乐目录 `netease`、`qqmusic`、`youtube_music` 在综合音频视图（`album`）和单曲视图（`single`）返回 `subtype="single"`。空关键词读取平台榜单，关键词检索曲名及艺人。每首包含 `metadata.source_url` 原站地址。`metadata.access_mode` 为 `download`、`account_download`、`preview` 或 `platform`。仅提供试听或官网访问时下载载荷为空。网易云和 QQ 音乐公开可下载曲目的 `http_tree` 任务载荷为 `{"music_id":"歌曲标识"}`，执行和重试时重新校验权限、获取当时的音频地址。YouTube Music 的公开曲目提交原始音乐链接给 `ytdlp`，使用 `audio_only=true`。平台将曲目标为不可用且仍提供编号时，返回 `platform` 并保留准确的歌曲原页。
+  - 流媒体嗅探与解析支持 `youtube_music`、`vimeo` 和 `dailymotion`，复用 `action="ytb"` 和 `engine="ytdlp"`。YouTube Music 保留歌曲或歌单原链接。
+  - 聚合结果按磁链的 BT 信息哈希或同一视频去重，`provider_status` 保留各来源原始回执。BT 条目可在 `metadata.info_hash` 中提供规范的十六进制哈希。HTTP 影片、播客和游戏原声提供可交给 `http_tree` 的单文件或 `files` 载荷。一个来源失败时仍返回其他来源的条目。
+  - `youtube_channels` 读取创作者公开的频道订阅，按作品元数据筛选 ASMR，并与关键词检索共用视频主键。`podcasts` 提供发布者 RSS 中的独立音频附件。两者在仅看 LRC 时跳过。
+  - 在 `audio/asmr` 分类中，`youtube` 查询前 12 个候选视频，返回有 ASMR 元数据线索的作品。每个条目的 `download_payload.url` 是固定的视频原链接，`metadata.artist` 和 `metadata.duration_text` 在来源提供时填写。该来源仅提供第一页，启用 `has_lrc_only` 时跳过。引擎缺失或上游不可用时返回空列表及对应的 `provider_status.youtube` 故障原因。
   - Response:
     ```json
     {
@@ -267,6 +292,7 @@
 - `POST /api/streaming/parse`
   - Body: `{ "url": "https://...", "prefer_codec": "hevc", "prefer_audio": "dolby", "proxy_policy": "auto" }`
   - Response: `StreamParseResult`
+  - YouTube 单视频分享链接（含 `/live/{id}`）按视频 ID 归一化。根据实际标题、频道、标签或简介话题设置 `is_asmr_hint`，供用户确认是否提取音频和归档。`platform_tag` 按平台元数据标明正在直播、预约直播或直播回放。仅有分享路径时使用普通平台标签。
 
 ### 任务队列
 - `GET /api/tasks` → `{ "tasks": [ ...DownloadTask ], "summary": { "active_count": 3, "total_speed_bps": 26004684, "total_speed_text": "24.8 MB/s", "free_disk_bytes": 448824082432, "free_disk_text": "418 GB" } }`
@@ -275,7 +301,7 @@
     ```json
     {
       "title": "...",
-      "category": "anime|movie|audio|streaming",
+      "category": "anime|movie|audio|streaming|cloud",
       "subtype": null,
       "provider": "nyaa",
       "engine": "aria2|qbit|http_tree|ytdlp|bbdown|slskd",
@@ -288,9 +314,16 @@
 - `POST /api/tasks/{task_id}/pause` → `DownloadTask`
 - `POST /api/tasks/{task_id}/resume` → `DownloadTask`
 - `POST /api/tasks/{task_id}/retry` → `DownloadTask`
+  电影下载已完成、后处理失败时，重试会核对并复用 `save_path` 内的正片。旧记录选择了无直链或需手动验证的字幕时，正片单独归档，`detail_text` 说明字幕未绑定的原因。
 - `DELETE /api/tasks/{task_id}` → `{ "ok": true, "id": "..." }`
 - `POST /api/tasks/pause-all` → `{ "affected": 2 }`
 - `POST /api/tasks/resume-all` → `{ "affected": 2 }`
+- `POST /api/tasks/clear-completed` 省略请求体，清理 `completed`、`cancelled` 两种状态的任务记录。响应 `{ "removed": 2 }` 给出移除的记录数，下载文件保留。
+- `POST /api/tasks/clear-inactive` 接受可选请求体 `{ "delete_files": false }`。默认只移除 `queued`、`paused`、`completed`、`failed`、`cancelled` 记录。传入 `true` 时同时尝试删除下载根目录下对应的 `save_path`，若它是目录则连同目录内容删除。响应示例为 `{ "removed": 3, "deleted_files": 1, "skipped_active": 2 }`。`deleted_files` 按成功删除的任务路径计数，一个目录计一次。`skipped_active` 是保留的 `resolving`、`downloading`、`postprocessing` 任务数。
+
+两种批量清理完成后，`/ws/tasks` 都会推送新的 `snapshot`。
+
+在 qBittorrent 或 aria2 RPC 中暂停下载，队列会同步为 `paused` 并释放并发槽位。从软件恢复任务时继续使用原种子或 GID。网盘任务按 `Cloud/<平台>/<标题>-<任务编号>/` 归档，文件或文件树的具体位置以 `save_path` 为准。
 
 ### Mikan RSS 追番
 - `GET /api/rss/subscriptions` → `{ "items": [ ...RssSubscription ], "interval_minutes": 30 }`
@@ -299,9 +332,26 @@
 - `DELETE /api/rss/subscriptions/{sub_id}` → `{ "ok": true }`
 - `POST /api/rss/sync` → `{ "synced_count": 2, "new_tasks": 0, "message": "已同步 2 条 Mikan RSS 订阅" }`
 
+`last_synced_at` 记录最近一次成功同步的时间。失败原因写入 `status_text`。首次成功同步命中超过三条历史条目时，只将最新一条加入队列。
+
 ### 设置与引擎中心
+
+音乐账号位于设置的集成页。网易云另可返回 `metadata.access_mode="account_download"`，表示该账号对这首歌具有下载权限，同样只传 `music_id`。下列端点使用同一会话 Token，回执禁止缓存。
+
+| 接口 | 回执与行为 |
+| --- | --- |
+| `GET /api/music/accounts/netease` | `{status, nickname, persistent}`。状态为 `signed_out`、`connected` 或 `expired`。 |
+| `POST /api/music/accounts/netease/verify` | 在网易云官方重新核对已连接的账号，返回相同的账号状态。网络错误保留现有连接。 |
+| `POST /api/music/accounts/netease/login` | 生成官方扫码会话，返回 `{id, qr_image, expires_in}`，二维码由本机生成。再次生成将替换前一张。 |
+| `GET /api/music/accounts/netease/login/{login_id}` | 返回 `{status}`，值为 `waiting`、`scanned`、`expired` 或 `connected`。仅在官方确认并验证本人账号后保存会话。 |
+| `DELETE /api/music/accounts/netease/login/{login_id}` | 取消该二维码，返回 `{ok:true}`。 |
+| `DELETE /api/music/accounts/netease` | 断开本机账号并取消待确认的二维码，返回退出后的账号状态。 |
+
+Windows 使用当前系统用户的 DPAPI 加密保存会话，其他系统仅在本次运行内使用。设置导出、搜索结果和任务载荷均不含账号凭据。登录后搜索使用网易云逐曲返回的下载权限，执行任务时重新向官方下载接口获取本次文件地址。QQ 音乐与 YouTube Music 的官网登录由系统浏览器管理，受限内容在对应平台使用其提供的下载或离线功能。
 - `GET /api/settings` → `AppSettings`
+- `GET /api/settings/system-proxy` → `{ "address": "http://127.0.0.1:7890" }`。返回系统当前代理的协议、主机和端口，直连时返回空字符串，地址省略认证信息。
 - `PUT /api/settings` → `AppSettings`
+  - 仅更新请求中提供的字段。保存整份偏好时，桌面端初始的空白 qBittorrent 配置保留已保存的连接信息和默认 BT 引擎。显式重置连接信息可通过引擎配置接口提交。
 - `GET /api/engines` → `{ "engines": [ ...EngineStatus ] }`
 - `POST /api/engines/check-updates` → `{ "engines": [ ...EngineStatus ], "message": "..." }`
 - `POST /api/engines/{engine_name}/update` → `{ "ok": true, "engine": EngineStatus, "message": "..." }`
@@ -342,7 +392,10 @@
 
 ### 5.2 动画番剧封面墙（仿 Mikan）
 - `GET /api/anime/bangumi`
-  - Query: `day` (`all|mon|tue|wed|thu|fri|sat|sun|movie|ova`), `q` (可选关键词)
+  - 可选查询参数 `day` 取 `all|mon|tue|wed|thu|fri|sat|sun|weekend|movie|ova`，默认为 `all`。`q` 为搜索词，`refresh` 和 `wait_for_refresh` 默认为 `false`。
+  - 可选 `season` 形如 `2026-Q3`（第一季度为冬季），与关键词搜索互斥。省略时读取首页。返回的 `season` 为本页所属季度，首页的 `seasons` 按从新到旧列出站点实际提供的季度。每季度的星期和分页共用同一份目录。往季无法获取时优先返回那一季自己的快照。
+  - 同一搜索词及代理配置下的所有星期共用一份周表。桌面端启动时在后台刷新首页。普通查询可立即读取上次成功保存的周表并在后台更新，强制刷新会等待本次更新。数据源暂时不可用时优先返回最近成功的周表并标记 `is_fallback`。
+  - 若返回的是后台更新期间的磁盘快照，`refresh_pending` 为 `true`。客户端先展示快照，再用相同条件和 `wait_for_refresh=true` 取得本次刷新结果。后台更新已经完成时直接返回最新的内存结果。
   - Response:
     ```json
     {
@@ -361,6 +414,7 @@
       ],
       "total": 12,
       "is_fallback": false,
+      "refresh_pending": false,
       "message": null
     }
     ```
@@ -384,9 +438,11 @@
     ```
 
 ### 5.3 一键自动配置与系统软件/文件交互
+
+探测到可用的系统代理时会开启“跟随系统”，已有的可达手动代理仍沿用手动模式。已在跟随系统时，探测只报告当前生效的地址或直连状态。
 - `POST /api/settings/auto-configure`
   - Body: `{ "detect_proxy": true, "start_local_services": true, "install_missing_engines": false }`
-  - 功能：一键自动探测本机代理（Windows 系统代理及常见本地端口如 `7897`/`7890`/`10809`/`10808`）、规范并确保下载目录存在、扫描本机已装引擎与外部软件（`aria2c`/`qBittorrent`/`slskd`/`yt-dlp`/`BBDown`/`ffmpeg`），若已装 `aria2c.exe` 且 RPC 未起则自动拉起本地 RPC 服务，智能设定最优默认 BT 引擎并保存。
+  - 功能：一键自动探测本机代理（Windows 系统代理及常见本地端口如 `7897`/`7890`/`10809`/`10808`）、规范并确保下载目录存在、扫描本机已装引擎与外部软件（`aria2c`/`qBittorrent`/`slskd`/`yt-dlp`/`BBDown`/`ffmpeg`），若已装 `aria2c.exe` 且 RPC 未起则自动拉起本地 RPC 服务。用户选定的 qBittorrent 在 WebUI 离线时仍为默认 BT 引擎。
   - Response:
     ```json
     {
@@ -436,6 +492,87 @@
     }
     ```
 - `POST /api/cache/clear`
-  - 功能：清理全部本地磁盘图片缓存与内存接口缓存。
+  - 功能：清理本地磁盘图片、内存接口缓存及持久化的番剧周表。
   - Response: `{ "ok": true, "cleared_files": 42, "freed_bytes": 12582912, "message": "已清理 42 项缓存，释放 12.0 MB 空间" }`
 - 查询刷新参数：`GET /api/search`、`GET /api/anime/bangumi`、`GET /api/anime/bangumi/{bangumi_id}`、`GET /api/movies/meta` 均支持可选参数 `refresh: bool = false`（为 `true` 时绕过服务端短期 TTL 缓存实时拉取并覆写缓存）。
+
+## 6. 网盘分享与资源搜索
+
+以下接口均使用第 1 节的会话鉴权，正常响应的 HTTP 状态码为 200，包括创建账号和收藏。分享解析、获取直链和账号测试会在响应体中报告业务结果，调用方应读取 `ok` 和 `message`。
+
+### 6.1 平台、目录与直链
+
+| 接口 | 请求 | 响应 |
+| --- | --- | --- |
+| `GET /api/cloud/platforms` | 无参数 | `platforms` 为 `CloudPlatformInfo` 列表。`supports_accounts` 表示可添加账号，旧响应缺省视为 `true`。 |
+| `POST /api/cloud/extract` | JSON 必填 `text`，可传整段分享文案 | `links` 为 `ExtractedCloudLink` 列表，未识别到链接时为空数组。 |
+| `POST /api/cloud/parse` | JSON 必填 `url`。`passcode`、`folder_id` 默认均为 `""`，`account_id` 默认 `null`，`save_history` 默认 `true`。 | `CloudParseResponse`，每次返回一层目录。 |
+| `POST /api/cloud/resolve-download` | JSON 必填 `platform`、`share_url`、`item`。可选 `passcode`（默认 `""`）与 `account_id`（默认 `null`）。`item` 传回目录响应中的完整文件条目。 | `ok`、`download_url`、`filename`、`headers`、`size_bytes`、`message`。`download_url`、`size_bytes`、`message` 可为 `null`。 |
+
+| 对象 | 字段与含义 |
+| --- | --- |
+| `CloudPlatformInfo` | `key` 为后续请求使用的平台标识。`label`、`short_name` 为显示名称，`supports_share_parse`、`requires_account` 为平台能力标记。`auth_hint` 说明账号要求，`account_count` 为本地已保存账号数。 |
+| `ExtractedCloudLink` | `platform`、`platform_label`、`url`、`passcode`、`share_id`、`supports_parse`。`url` 为规范化后的分享地址，`passcode` 和 `share_id` 可以为 `null`。 |
+| `CloudParseResponse` | `ok`、`platform`、`platform_label`、`share_url`、`passcode`、`share_title`、`folder_id`、`breadcrumbs`、`items`、`requires_account`、`message`。`breadcrumbs` 按从根到当前目录的顺序返回 `{id, name}`，`items` 为 `CloudFileEntry` 数组。业务失败时 `ok=false` 并给出原因，需要补充或重选账号时 `requires_account=true`。 |
+| `CloudFileEntry` | 必有字符串 `id`、`name` 与布尔值 `is_dir`。另外返回 `size_bytes`（非负整数或 `null`）、`size_text`、`updated_at`（字符串或 `null`）、`file_type`、`download_url`（字符串或 `null`）、`headers`（字符串键值对）、`extra`（平台专有对象）。`file_type` 可取 `folder`、`video`、`audio`、`image`、`archive`、`document`、`other`。 |
+
+例如，向提取接口发送 `{"text":"https://pan.quark.cn/s/abc123 提取码：a1b2"}` 会得到以下响应。提取文案在本地完成，可用作联调样例。
+
+```json
+{
+  "links": [
+    {
+      "platform": "quark",
+      "platform_label": "夸克网盘",
+      "url": "https://pan.quark.cn/s/abc123",
+      "passcode": "a1b2",
+      "share_id": "abc123",
+      "supports_parse": true
+    }
+  ]
+}
+```
+
+浏览分享时，`url` 可传分享地址或包含它的文案，解析使用首条匹配链接。显式传入的非空 `passcode` 优先。首次打开使用默认 `folder_id`，进入子目录时传所选目录的 `id`，可设 `save_history=false` 避免重复记入历史。省略 `account_id` 时优先选用同平台默认账号，其次选用该平台最早保存的账号。
+
+下载单个文件时，先获取直链并确认 `ok=true`，再通过第 3 节的任务创建接口入队。设置 `category="cloud"`、`provider` 为平台标识、`engine="http_tree"`。每个 `payload.files[]` 条目用响应的 `filename` 填 `path`、`download_url` 填 `url`，一并传递 `headers` 和已知的 `size_bytes`。目录条目须先展开再选择文件。
+
+公开文件库 `internet_archive`、`huggingface` 支持资源广场目录与搜索。可粘贴 `https://archive.org/details/{identifier}` 查看馆藏文件，或粘贴 `https://huggingface.co/datasets/{所有者}/{名称}` 浏览数据集目录。文件库只列出公开条目，下载时复核所选文件。
+
+### 6.2 文析资源目录与搜索
+
+| 接口 | 查询参数 | 响应 |
+| --- | --- | --- |
+| `GET /api/cloud/resources/catalog` | 可选 `refresh`，默认 `false` | `categories` 为 `{id, name, items}` 数组，每组 `items` 和顶层 `popular` 均为 `CloudResourceHit` 数组。另含 `is_fallback`、`message`。 |
+| `GET /api/cloud/resources/search` | `q` 为必填非空关键词。`platform` 默认 `all`，可传平台标识或 `other`。`refresh` 默认 `false`。 | `items` 为 `CloudResourceHit` 数组，`total` 为匹配数量，另含 `is_fallback`、`message`。 |
+
+`CloudResourceHit` 含 `id`、`title`、`platform`、`platform_label`、`url`、`passcode`、`category`、`cover_url`、`updated_at`、`validity`。`cover_url` 和 `updated_at` 可为 `null`。`validity` 取 `valid`、`unknown` 或 `invalid`。`cloud_search_endpoint` 指定资源服务根地址。
+
+`refresh=true` 会重新向上游查询。结果不完整或上游出错时，`is_fallback=true`，`message` 说明原因。上游请求失败时可返回相同查询的最近成功结果，缺少缓存时返回空集合。无效搜索词或平台返回 HTTP 422。
+
+### 6.3 网盘账号
+
+| 接口 | 请求 | 响应 |
+| --- | --- | --- |
+| `GET /api/cloud/accounts` | 无参数 | `items` 为 `CloudAccountView` 数组。 |
+| `POST /api/cloud/accounts` | JSON 必填 `platform`、`name`、`credential`。可选布尔值 `is_default`，默认 `false`。 | 新建的 `CloudAccountView`。 |
+| `POST /api/cloud/accounts/login` | JSON 必填 `login_id`（本次登录的 UUID）、`platform`、`credential`。可选 `name`（账号别名）与 `is_default`（默认 `false`）。 | 经平台验证后保存并返回脱敏的 `CloudAccountView`。验证失败返回 HTTP 422，上游网络异常返回 HTTP 502，原账号及默认选择保留。同平台重试同一 `login_id` 返回先前已保存的账号。 |
+| `PATCH /api/cloud/accounts/{account_id}` | JSON 可选 `name`、`credential`、`is_default`。省略或传 `null` 的字段沿用原值，凭证传空字符串也沿用原值。 | 更新后的 `CloudAccountView`，账号不存在时返回 HTTP 404。 |
+| `POST /api/cloud/accounts/{account_id}/test` | 无请求体 | `ok`、`connected`、`account_info`、`message`。验证失败时前两项为 `false`，`account_info` 为 `null`。账号不存在时返回 HTTP 404。 |
+| `DELETE /api/cloud/accounts/{account_id}` | 无请求体 | `{"ok": true}` 表示删除成功，账号不存在时返回 `{"ok": false}`。 |
+
+`CloudAccountView` 含 `id`、`platform`、`platform_label`、`name`、`is_default`、`credential_preview`、`created_at`、`updated_at`。`credential_preview` 为固定掩码 `••••••••`，时间使用 ISO 8601。将一个账号设为默认时会取消同平台其他账号的默认标记。
+
+桌面端可为支持网页会话的网盘打开专用登录窗口。用户在官网完成登录，回到设置点击「一键登录」后，原生端才把该窗口中适用于所选网盘的会话提交给本机服务验证。使用独立令牌的平台提供官网登录入口及凭证验证表单。公开文件库无需添加账号。
+
+### 6.4 收藏与历史
+
+| 接口 | 请求 | 响应 |
+| --- | --- | --- |
+| `GET /api/cloud/favorites` | 无参数 | `items` 为 `CloudFavorite` 数组，最近添加的在前。 |
+| `POST /api/cloud/favorites` | JSON 必填 `title`、`platform`、`url`。`passcode` 默认为 `""`。分享地址须与平台匹配。 | 新建的 `CloudFavorite`。 |
+| `DELETE /api/cloud/favorites/{fav_id}` | 无请求体 | `{"ok": true}` 表示删除成功，收藏不存在时返回 `{"ok": false}`。 |
+| `GET /api/cloud/history` | 无参数 | `items` 为 `CloudHistoryEntry` 数组，按最近解析顺序返回，最多 50 条。 |
+| `DELETE /api/cloud/history` | 无请求体 | 清空解析历史，返回 `{"ok": true}`。 |
+
+收藏与历史共有字段为 `id`、`title`、`platform`、`platform_label`、`url`、`passcode`。`CloudFavorite` 另含 `created_at`，`CloudHistoryEntry` 另含 `parsed_at`，均为 ISO 8601 时间。成功解析且 `save_history=true` 时会写入历史。

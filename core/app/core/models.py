@@ -2,9 +2,13 @@
 
 from datetime import datetime
 from enum import StrEnum
+from functools import cached_property
 from typing import Any, Literal
+from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, SecretStr
+
+from app.core import proxy
 
 
 class MediaCategory(StrEnum):
@@ -12,6 +16,7 @@ class MediaCategory(StrEnum):
     MOVIE = "movie"
     AUDIO = "audio"
     STREAMING = "streaming"
+    CLOUD = "cloud"
 
 
 class AudioSubtype(StrEnum):
@@ -322,10 +327,13 @@ class RssSyncResponse(BaseModel):
 
 
 class AppSettings(BaseModel):
-    theme: str = "light"
+    _netease_session: SecretStr | None = PrivateAttr(default=None)
+    _music_revision: str = PrivateAttr(default="")
+    theme: str = "dark"
     accent: str = "mono"
     proxy_enabled: bool = False
     proxy_url: str = ""
+    proxy_follow_system: bool = False
     download_dir: str = Field(default="Downloads", min_length=1)
     max_concurrent_tasks: int = Field(default=3, ge=1)
     clipboard_sniff_enabled: bool = True
@@ -335,12 +343,219 @@ class AppSettings(BaseModel):
     qbit_url: str = "http://127.0.0.1:8080"
     qbit_username: str = ""
     qbit_password: str = ""
+    qbit_path: str = ""
     slskd_url: str = "http://127.0.0.1:5030"
     slskd_api_key: str = ""
     tmdb_api_key: str = ""
     bilibili_cookie: str = ""
     subhd_cookie: str = ""
     rss_interval_minutes: int = Field(default=30, ge=1)
+    cloud_search_endpoint: str = "https://pan.dr7786.top"
+    cloud_github_mirror: str = ""
+    cloud_auto_sniff: bool = True
+
+    @cached_property
+    def _system_proxy(self) -> str:
+        """同一次查询或下载共用系统地址，下一次读取设置时重新解析。"""
+        return proxy.system_proxy_url()
+
+    @property
+    def active_proxy_url(self) -> str:
+        """返回本次请求应使用的代理，空字符串表示直连。"""
+        if not self.proxy_enabled:
+            return ""
+        return self._system_proxy if self.proxy_follow_system else self.proxy_url.strip()
+
+
+class CloudPlatformInfo(BaseModel):
+    key: str
+    label: str
+    short_name: str
+    supports_share_parse: bool
+    requires_account: bool
+    supports_accounts: bool = True
+    auth_hint: str
+    account_count: int = 0
+
+
+class CloudPlatformsResponse(BaseModel):
+    platforms: list[CloudPlatformInfo]
+
+
+class ExtractedCloudLink(BaseModel):
+    platform: str
+    platform_label: str
+    url: str
+    passcode: str | None = None
+    share_id: str | None = None
+    supports_parse: bool
+
+
+class CloudExtractRequest(BaseModel):
+    text: str
+
+
+class CloudExtractResponse(BaseModel):
+    links: list[ExtractedCloudLink]
+
+
+class CloudParseRequest(BaseModel):
+    url: str = Field(min_length=1)
+    passcode: str = ""
+    folder_id: str = ""
+    account_id: str | None = None
+    save_history: bool = True
+
+
+class CloudBreadcrumb(BaseModel):
+    id: str
+    name: str
+
+
+class CloudFileEntry(BaseModel):
+    id: str
+    name: str
+    is_dir: bool
+    size_bytes: int | None = Field(default=None, ge=0)
+    size_text: str = ""
+    updated_at: str | None = None
+    file_type: Literal["folder", "video", "audio", "image", "archive", "document", "other"] = "other"
+    download_url: str | None = None
+    headers: dict[str, str] = Field(default_factory=dict)
+    extra: dict[str, Any] = Field(default_factory=dict)
+
+
+class CloudParseResponse(BaseModel):
+    ok: bool
+    platform: str
+    platform_label: str
+    share_url: str
+    passcode: str
+    share_title: str = ""
+    folder_id: str = ""
+    breadcrumbs: list[CloudBreadcrumb] = Field(default_factory=list)
+    items: list[CloudFileEntry] = Field(default_factory=list)
+    requires_account: bool = False
+    message: str | None = None
+
+
+class CloudResolveRequest(BaseModel):
+    platform: str
+    share_url: str
+    passcode: str = ""
+    account_id: str | None = None
+    item: CloudFileEntry
+
+
+class CloudResolveResponse(BaseModel):
+    ok: bool
+    download_url: str | None = None
+    filename: str
+    headers: dict[str, str] = Field(default_factory=dict)
+    size_bytes: int | None = None
+    message: str | None = None
+
+
+class CloudResourceHit(BaseModel):
+    id: str
+    title: str
+    platform: str
+    platform_label: str
+    url: str
+    passcode: str = ""
+    category: str = ""
+    cover_url: str | None = None
+    updated_at: str | None = None
+    validity: Literal["valid", "unknown", "invalid"] = "unknown"
+
+
+class CloudResourceCategory(BaseModel):
+    id: str
+    name: str
+    items: list[CloudResourceHit] = Field(default_factory=list)
+
+
+class CloudCatalogResponse(BaseModel):
+    categories: list[CloudResourceCategory] = Field(default_factory=list)
+    popular: list[CloudResourceHit] = Field(default_factory=list)
+    is_fallback: bool = False
+    message: str | None = None
+
+
+class CloudSearchResponse(BaseModel):
+    items: list[CloudResourceHit] = Field(default_factory=list)
+    total: int = 0
+    is_fallback: bool = False
+    message: str | None = None
+
+
+class CloudAccountCreateRequest(BaseModel):
+    platform: str
+    name: str = Field(min_length=1)
+    credential: SecretStr = Field(min_length=1)
+    is_default: bool = False
+
+
+class CloudAccountLoginRequest(CloudAccountCreateRequest):
+    """验证并保存一次由用户确认的网盘登录。"""
+
+    login_id: UUID
+    name: str = ""
+
+
+class CloudAccountUpdateRequest(BaseModel):
+    name: str | None = Field(default=None, min_length=1)
+    credential: SecretStr | None = None
+    is_default: bool | None = None
+
+
+class CloudAccountView(BaseModel):
+    id: str
+    platform: str
+    platform_label: str
+    name: str
+    is_default: bool
+    credential_preview: str
+    created_at: datetime
+    updated_at: datetime
+
+
+class CloudAccountsResponse(BaseModel):
+    items: list[CloudAccountView]
+
+
+class CloudAccountTestResponse(BaseModel):
+    ok: bool
+    connected: bool
+    account_info: str | None = None
+    message: str
+
+
+class CloudFavoriteCreateRequest(BaseModel):
+    title: str = Field(min_length=1)
+    platform: str
+    url: str = Field(min_length=1)
+    passcode: str = ""
+
+
+class CloudFavorite(CloudFavoriteCreateRequest):
+    id: str
+    platform_label: str = ""
+    created_at: datetime
+
+
+class CloudFavoritesResponse(BaseModel):
+    items: list[CloudFavorite]
+
+
+class CloudHistoryEntry(CloudFavoriteCreateRequest):
+    id: str
+    platform_label: str = ""
+    parsed_at: datetime
+
+
+class CloudHistoryResponse(BaseModel):
+    items: list[CloudHistoryEntry]
 
 
 class EngineStatus(BaseModel):
@@ -414,7 +629,18 @@ class BangumiListResponse(BaseModel):
     items: list[BangumiCard] = Field(default_factory=list)
     total: int = 0
     is_fallback: bool = False
+    refresh_pending: bool = False
+    season: str | None = None
+    seasons: list[str] = Field(default_factory=list)
     message: str | None = None
+
+    def for_day(self, day: str) -> "BangumiListResponse":
+        """从同一份周表取出当天或周末的卡片，保留来源状态和顺序。"""
+        if day == "all":
+            return self
+        days = ("sat", "sun") if day == "weekend" else (day,)
+        items = [card for card in self.items if card.day_of_week in days]
+        return self.model_copy(update={"items": items, "total": len(items)})
 
 
 class BangumiSubgroup(BaseModel):

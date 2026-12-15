@@ -2,6 +2,8 @@ import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import path from 'node:path';
 
+const sidecarHost = `127.0.0.1:${process.env.ED_PORT || '18765'}`;
+
 export default defineConfig({
   plugins: [react()],
   resolve: {
@@ -15,11 +17,11 @@ export default defineConfig({
     strictPort: true,
     proxy: {
       '/api': {
-        target: 'http://127.0.0.1:18765',
+        target: `http://${sidecarHost}`,
         changeOrigin: true,
       },
       '/ws': {
-        target: 'ws://127.0.0.1:18765',
+        target: `ws://${sidecarHost}`,
         ws: true,
       },
     },

@@ -2,6 +2,7 @@
 
 from abc import abstractmethod
 from hashlib import sha256
+from pathlib import Path
 from typing import Any
 from urllib.parse import urljoin, urlsplit
 
@@ -85,7 +86,7 @@ class AlbumProvider(BaseProvider):
                 subtitle=self.display_name, preferred_engine=self.preferred_engine,
                 quality_tags=list(self.sample_formats), metadata={"formats": list(self.sample_formats)},
             )
-            items = [sample] if page == 1 else []
+            items = [sample] if page == 1 and query.strip().casefold() in self.sample_title.casefold() else []
             return items, ProviderHealth(ok=False, count=len(items), message=failure_message(exc))
         return items, ProviderHealth(ok=True, count=len(items))
 
@@ -96,16 +97,27 @@ class AlbumProvider(BaseProvider):
         """从当前数据源读取在线专辑。"""
 
 
-def register_audio_providers(registry: ProviderRegistry) -> None:
-    """注册专辑、音声与独立的 YouTube 快捷搜索源。"""
-    from .asmr_one import AsmrOneProvider, YoutubeAsmrProvider
+def register_audio_providers(registry: ProviderRegistry, bin_dir: Path | None = None, *, cache=None) -> None:
+    """注册专辑、音声和 YouTube 视频来源。"""
+    from .asmr_one import AsmrOneProvider
+    from .asmr_feeds import AsmrFeedProvider
     from .bandcamp import BandcampProvider
+    from .chinese_music import ChineseMusicProvider
+    from .youtube_music import YoutubeMusicProvider
+    from .game_music import OcRemixProvider, ZopharProvider
     from .khinsider import KhinsiderProvider
     from .nyaa_audio import NyaaAudioProvider
     from .slskd_search import SlskdSearchProvider
+    from app.providers.archive import ArchiveProvider
+    from app.providers.torrent_feeds import AnimeFeedProvider
 
-    asmr = AsmrOneProvider()
-    for provider in (NyaaAudioProvider(), KhinsiderProvider(), BandcampProvider(),
-                     SlskdSearchProvider(), asmr, YoutubeAsmrProvider()):
+    asmr = AsmrOneProvider(bin_dir)
+    for provider in (
+        NyaaAudioProvider(cache), KhinsiderProvider(), BandcampProvider(cache), SlskdSearchProvider(), asmr, asmr.youtube,
+        AnimeFeedProvider("dmhy_music", "动漫花园音乐", "https://share.dmhy.org/topics/rss/sort_id/43/rss.xml", MediaCategory.AUDIO, cache),
+        ZopharProvider(cache), OcRemixProvider(cache), ArchiveProvider(MediaCategory.AUDIO, cache),
+        ChineseMusicProvider("netease", cache), ChineseMusicProvider("qqmusic", cache), YoutubeMusicProvider(cache),
+        AsmrFeedProvider("youtube_channels", cache), AsmrFeedProvider("podcasts", cache),
+    ):
         registry.register(provider)
     registry.asmr_provider = asmr
