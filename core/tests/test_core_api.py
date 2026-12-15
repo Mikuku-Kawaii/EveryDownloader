@@ -1015,3 +1015,173 @@ async def test_new_contract_endpoints_and_concurrent_rss(config, respx_mock):
         ids = {r.raise_for_status().json()["id"] for r in subs}
         assert len(ids) == 1
         assert len((await client.get("/api/rss/subscriptions")).json()["items"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_proxy_credentials_encrypted_masked_and_vault_rejects_corrupt_b64(config):
+    """P1-02 & P2-05：代理 URL 账密入库加密、响应与导出脱敏、回传掩码不覆盖且 Vault 拒绝畸形 Base64。"""
+    from app.core.vault import VaultError, decrypt_secret, encrypt_secret, is_protected
+
+    with pytest.raises(VaultError):
+        decrypt_secret("dpapi:v1:!!!not-base64!!!")
+    with pytest.raises(VaultError):
+        decrypt_secret("plain:v1:!!!not-base64!!!")
+    assert not is_protected("dpapi:v1:!!!not-base64!!!")
+    assert encrypt_secret("dpapi:v1:not-b64") != "dpapi:v1:not-b64"
+
+    proxy_with_auth = "http://alice:super-secret-pass@127.0.0.1:7890"
+    async with open_api(create_app(config)) as client:
+        saved = (await client.patch("/api/settings", json={
+            "proxy_enabled": True, "proxy_follow_system": False, "proxy_url": proxy_with_auth,
+        })).raise_for_status().json()
+        assert saved["proxy_url"] == "http://alice:***@127.0.0.1:7890"
+        assert saved["has_proxy_credentials"] is True
+
+        # 确认 SQLite 与导出的 settings.json 均不含明文代理密码
+        assert b"super-secret-pass" not in config.db_path.read_bytes()
+        opened = (await client.post("/api/system/open", json={"target_type": "config_file"})).raise_for_status().json()
+        assert opened["ok"]
+        exported = (config.data_dir / "settings.json").read_text("utf-8")
+        assert "super-secret-pass" not in exported
+        assert "alice:***@127.0.0.1:7890" in exported
+
+        # 回传脱敏掩码 proxy_url 时保留真实密码
+        resaved = (await client.put("/api/settings", json={**saved, "theme": "light"})).raise_for_status().json()
+        assert resaved["proxy_url"] == "http://alice:***@127.0.0.1:7890"
+        assert resaved["has_proxy_credentials"] is True
+
+    db = Database(config.db_path)
+    await db.open()
+    try:
+        internal = await db.get_settings()
+        assert internal.proxy_url == proxy_with_auth
+    finally:
+        await db.close()
+
+
+def test_sidecar_logging_redacts_secrets_and_quiets_httpx(tmp_path):
+    """P1-03：滚动日志抑制 httpx INFO 并自动脱敏 URL api_key 与代理账密。"""
+    import logging
+    from app.main import _configure_logging
+
+    handler = _configure_logging(tmp_path)
+    root = logging.getLogger()
+    try:
+        assert logging.getLogger("httpx").level == logging.WARNING
+        assert logging.getLogger("httpcore").level == logging.WARNING
+        logging.getLogger("httpx").info("HTTP Request: GET https://api.themoviedb.org/3/search?api_key=LEAK123")
+        logging.getLogger("app.test").info(
+            "proxy=http://bob:p4ssw0rd@127.0.0.1:7890 url=https://example.com?token=TOK999&api_key=KEY888"
+        )
+        if handler is not None:
+            handler.flush()
+        log_text = (tmp_path / "logs" / "sidecar.log").read_text("utf-8")
+        assert "LEAK123" not in log_text
+        assert "p4ssw0rd" not in log_text
+        assert "TOK999" not in log_text
+        assert "KEY888" not in log_text
+        assert "http://bob:***@127.0.0.1:7890" in log_text
+        assert "token=***" in log_text and "api_key=***" in log_text
+    finally:
+        if handler is not None:
+            root.removeHandler(handler)
+            handler.close()
+
+
+@pytest.mark.asyncio
+async def test_search_routes_circuit_breaker_opens_and_blocks_repeated_calls(config):
+    """P1-07：/api/search 通过 ProviderRuntime.run_guarded 执行，被拦截后熔断开路并同步健康状态。"""
+    calls = 0
+
+    class BlockedAnimeProvider(BaseProvider):
+        name = "blocked_anime"
+        display_name = "Blocked Anime"
+        supported_categories = [MediaCategory.ANIME]
+        preferred_engine = EngineType.ARIA2
+
+        async def search(self, query, filters, page, settings):
+            nonlocal calls
+            calls += 1
+            raise RuntimeError("站点开启人机验证，防火墙 403 拦截")
+
+    registry = ProviderRegistry()
+    registry.register(BlockedAnimeProvider())
+    app = create_app(config, providers=registry)
+
+    async with open_api(app) as client:
+        first = (await client.get("/api/search", params={"category": "anime", "provider": "blocked_anime", "q": "q1"})).raise_for_status().json()
+        assert calls == 1
+        assert first["provider_status"]["blocked_anime"]["status"] == "blocked"
+
+        # 熔断开启后，同一数据源的后续查询直接短路，不再实际调用 provider.search
+        second = (await client.get("/api/search", params={"category": "anime", "provider": "blocked_anime", "q": "q2"})).raise_for_status().json()
+        assert calls == 1
+        assert second["provider_status"]["blocked_anime"]["status"] == "blocked"
+        assert second["provider_status"]["blocked_anime"]["cooldown_until"] is not None
+
+        health = (await client.get("/api/providers/health")).raise_for_status().json()
+        item = next(p for p in health["providers"] if p["id"] == "blocked_anime")
+        assert item["status"] == "blocked" and item["cooldown_until"] is not None
+
+
+@pytest.mark.asyncio
+async def test_vault_roundtrips_spoofed_dpapi_prefix_and_urls_tracebacks_redacted(config, tmp_path):
+    """P1-02, P1-03 & P2-05：伪 dpapi 前缀可往返加密、省略协议代理与引擎 URL 账密加密脱敏、异常堆栈及 X-Amz-Signature 过滤。"""
+    import logging
+    from app.core.vault import decrypt_secret, encrypt_secret
+    from app.main import _configure_logging
+
+    if sys.platform == "win32":
+        spoofed = "dpapi:v1:YWJj"
+        enc = encrypt_secret(spoofed)
+        assert enc != spoofed and decrypt_secret(enc) == spoofed
+
+    async with open_api(create_app(config)) as client:
+        saved = (await client.patch("/api/settings", json={
+            "proxy_enabled": True,
+            "proxy_follow_system": False,
+            "proxy_url": "alice:schemeless-pass@127.0.0.1:7890",
+            "qbit_url": "http://qbadmin:qb-pass-9@127.0.0.1:8080",
+        })).raise_for_status().json()
+        assert saved["proxy_url"] == "alice:***@127.0.0.1:7890"
+        assert saved["qbit_url"] == "http://qbadmin:***@127.0.0.1:8080"
+        if sys.platform == "win32":
+            db_bytes = config.db_path.read_bytes()
+            assert b"schemeless-pass" not in db_bytes
+            assert b"qb-pass-9" not in db_bytes
+
+    handler = _configure_logging(tmp_path)
+    root = logging.getLogger()
+    try:
+        try:
+            raise RuntimeError("upstream failed: https://s3.example/f?X-Amz-Signature=AWSSECRET99&api_key=TMDBKEY77")
+        except RuntimeError:
+            logging.getLogger("app.test").exception("download error")
+        if handler is not None:
+            handler.flush()
+        log_text = (tmp_path / "logs" / "sidecar.log").read_text("utf-8")
+        assert "AWSSECRET99" not in log_text and "TMDBKEY77" not in log_text
+        assert "X-Amz-Signature=***" in log_text and "api_key=***" in log_text
+    finally:
+        if handler is not None:
+            root.removeHandler(handler)
+            handler.close()
+
+
+@pytest.mark.asyncio
+async def test_default_subtitles_search_respects_circuit_breaker(config, respx_mock):
+    """P1-07：默认字幕聚合接口通过 ProviderRuntime 熔断被拦截源。"""
+    respx_mock.get("https://api-shoulei-ssl.xunlei.com/oracle/subtitle").respond(403, headers={"cf-mitigated": "challenge"})
+    respx_mock.get(url__regex=r"https://opensubtitles-v3\.strem\.io/.*").respond(json={"subtitles": []})
+    respx_mock.get(url__regex=r"https://yifysubtitles\.ch/.*").respond(text="")
+    respx_mock.get(url__regex=r"https://subhd\.tv/.*").respond(text="")
+
+    async with open_api(create_app(config)) as client:
+        first = (await client.get("/api/subtitles/search", params={"q": "Dune", "imdb_id": "tt15239678"})).raise_for_status().json()
+        assert first["provider_status"]["xunlei_sub"]["ok"] is False
+        second = (await client.get("/api/subtitles/search", params={"q": "Dune2", "imdb_id": "tt15239678"})).raise_for_status().json()
+        assert second["provider_status"]["xunlei_sub"]["ok"] is False
+        assert sum(1 for c in respx_mock.calls if "shoulei" in str(c.request.url)) == 2
+        third = (await client.get("/api/subtitles/search", params={"q": "Dune3", "imdb_id": "tt15239678"})).raise_for_status().json()
+        assert third["provider_status"]["xunlei_sub"]["status"] == "circuit_open"
+        assert sum(1 for c in respx_mock.calls if "shoulei" in str(c.request.url)) == 2

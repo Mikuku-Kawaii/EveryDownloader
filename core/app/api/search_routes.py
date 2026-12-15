@@ -5,6 +5,7 @@ import importlib
 import inspect
 import logging
 import re
+from collections.abc import Awaitable, Callable
 from time import monotonic
 from typing import Annotated, Any, Literal, TypeVar
 
@@ -61,11 +62,18 @@ async def sniff(body: SniffRequest, services: Services) -> SniffResponse:
 
 
 async def _query_provider(
-    name: str, query: Any,
+    name: str,
+    call: Callable[[], Awaitable[tuple[list[_Item], ProviderHealth]]],
+    *,
+    services: Services | None = None,
+    settings: AppSettings | None = None,
 ) -> tuple[list[_Item], ProviderHealth]:
-    """保留单个数据源的失败回执，让其他数据源仍可返回结果。"""
+    """经由运行时熔断与并发治理执行数据源查询，保留单源失败回执。"""
+    runtime = getattr(services.providers, "runtime", None) if services is not None else None
+    if runtime is not None:
+        return await runtime.run_guarded(name, call, settings=settings)
     try:
-        return await query
+        return await call()
     except Exception:
         logger.exception("查询数据源失败：%s", name)
         return [], ProviderHealth(
@@ -121,9 +129,19 @@ async def _search_source(
             title, _ = movie_query_parts(q)
             meta = await _cached_movie_meta(services, q, settings, refresh) if needs_movie_alias(title) else None
             lookup = MovieLookup.from_query(q, meta)
-            items, status = await _query_provider(source.name, lookup.search(source, source_filters, page, settings))
+            items, status = await _query_provider(
+                source.name,
+                lambda: lookup.search(source, source_filters, page, settings),
+                services=services,
+                settings=settings,
+            )
         else:
-            items, status = await _query_provider(source.name, source.search(q, source_filters, page, settings))
+            items, status = await _query_provider(
+                source.name,
+                lambda: source.search(q, source_filters, page, settings),
+                services=services,
+                settings=settings,
+            )
             if filters["category"] == MediaCategory.AUDIO and filters["subtype"] in (AudioSubtype.SINGLE, AudioSubtype.OST):
                 items = [item for item in items if item.subtype == filters["subtype"]]
                 status = status.model_copy(update={"count": len(items)})
@@ -527,7 +545,12 @@ async def subtitle_search(
     sources = services.providers.subtitle_providers
     if services.use_default_subtitles:
         settings = await services.db.get_settings()
-        return await search_all_subtitles(q, imdb_id, source, lang, settings, providers=sources)
+        runtime = getattr(services.providers, "runtime", None)
+        response = await search_all_subtitles(
+            q, imdb_id, source, lang, settings, providers=sources, runtime=runtime,
+        )
+        services.provider_health.update(response.provider_status)
+        return response
 
     providers = list(sources.values())
     if source != "all":
@@ -541,7 +564,13 @@ async def subtitle_search(
 
     settings = await services.db.get_settings()
     results = await asyncio.gather(*(
-        _query_provider(provider.name, provider.search(q, imdb_id, lang, settings)) for provider in providers
+        _query_provider(
+            provider.name,
+            lambda p=provider: p.search(q, imdb_id, lang, settings),
+            services=services,
+            settings=settings,
+        )
+        for provider in providers
     ))
     items = [item for found, _ in results for item in found]
     statuses = {provider.name: status for provider, (_, status) in zip(providers, results)}

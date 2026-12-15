@@ -1,6 +1,7 @@
 """通用本地凭证保险库：Windows 下使用 DPAPI 加密，其他平台显式标记降级。"""
 
 import base64
+import binascii
 import ctypes
 import logging
 import sys
@@ -55,9 +56,30 @@ def crypt_bytes(data: bytes, *, decrypt: bool = False) -> bytes:
         free(result.data)
 
 
+def _valid_b64_payload(value: str, prefix: str) -> bool:
+    """校验加密/降级前缀后的载荷是否为非空合法 Base64。"""
+    payload = value[len(prefix):]
+    if not payload:
+        return False
+    try:
+        base64.b64decode(payload.encode("ascii"), validate=True)
+        return True
+    except (binascii.Error, ValueError):
+        return False
+
+
 def is_protected(value: str) -> bool:
-    """判断字符串是否已采用 DPAPI 密文格式存储。"""
-    return value.startswith(_DPAPI_PREFIX)
+    """判断字符串是否为当前用户 DPAPI 可解密的合法密文格式。"""
+    if not (value.startswith(_DPAPI_PREFIX) and _valid_b64_payload(value, _DPAPI_PREFIX)):
+        return False
+    if not PERSISTENT:
+        return True
+    try:
+        payload = base64.b64decode(value[len(_DPAPI_PREFIX):].encode("ascii"), validate=True)
+        crypt_bytes(payload, decrypt=True).decode("utf-8")
+        return True
+    except (binascii.Error, ValueError, OSError, UnicodeError):
+        return False
 
 
 def needs_migration(value: str) -> bool:
@@ -89,12 +111,15 @@ def decrypt_secret(stored: str) -> str:
     if stored.startswith(_DPAPI_PREFIX):
         if not PERSISTENT:
             raise VaultError("当前平台无法解密 Windows DPAPI 凭证")
-        payload = base64.b64decode(stored[len(_DPAPI_PREFIX):].encode("ascii"))
         try:
+            payload = base64.b64decode(stored[len(_DPAPI_PREFIX):].encode("ascii"), validate=True)
             return crypt_bytes(payload, decrypt=True).decode("utf-8")
-        except (OSError, UnicodeError) as exc:
+        except (binascii.Error, ValueError, OSError, UnicodeError) as exc:
             raise VaultError("无法使用当前用户 DPAPI 解密本地凭证") from exc
     if stored.startswith(_FALLBACK_PREFIX):
-        payload = base64.b64decode(stored[len(_FALLBACK_PREFIX):].encode("ascii"))
-        return payload.decode("utf-8")
+        try:
+            payload = base64.b64decode(stored[len(_FALLBACK_PREFIX):].encode("ascii"), validate=True)
+            return payload.decode("utf-8")
+        except (binascii.Error, ValueError, UnicodeError) as exc:
+            raise VaultError("无法解码本地降级凭证载荷") from exc
     return stored

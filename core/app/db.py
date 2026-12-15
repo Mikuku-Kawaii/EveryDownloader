@@ -3,6 +3,7 @@
 import asyncio
 import json
 import logging
+import re
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -14,7 +15,9 @@ from uuid import uuid4
 import aiosqlite
 from pydantic import SecretStr
 
+from app.core import proxy
 from app.core.models import (
+    CREDENTIAL_URL_FIELDS,
     SENSITIVE_SETTING_FIELDS,
     AppSettings,
     CloudFavorite,
@@ -61,7 +64,7 @@ CREATE INDEX IF NOT EXISTS tasks_status_created_idx ON tasks(status, created_at,
 CREATE TABLE IF NOT EXISTS task_artifacts (
     task_id TEXT NOT NULL,
     path TEXT NOT NULL,
-    kind TEXT NOT NULL CHECK (kind IN ('staging', 'archived')),
+    kind TEXT NOT NULL CHECK (kind IN ('staging', 'archived', 'referenced')),
     PRIMARY KEY (task_id, path, kind),
     FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE
 );
@@ -137,6 +140,103 @@ BEGIN
 END;
 """
 _TASK_COLUMNS = tuple(DownloadTask.model_fields)
+_PROTECTED_TASK_HEADERS = frozenset({"cookie", "authorization", "proxy-authorization"})
+_SENSITIVE_EXTRA_TOKENS = (
+    "token", "cookie", "auth", "secret", "passcode", "sign", "sig", "key", "pwd", "password", "credential", "session",
+)
+
+
+def _transform_secret_value(value: Any, *, decrypt: bool) -> Any:
+    """对单个非空字符串凭证进行透明加解密。"""
+    if not isinstance(value, str) or not value:
+        return value
+    if decrypt:
+        if not value.startswith(("dpapi:v1:", "plain:v1:")):
+            return value
+        try:
+            return decrypt_secret(value)
+        except VaultError:
+            logger.warning("任务内保护凭证无法解密，已按空值处理")
+            return ""
+    return encrypt_secret(value)
+
+
+def _transform_task_headers(headers: Any, *, decrypt: bool) -> Any:
+    """加解密任务请求头中的 Cookie/Authorization 等敏感字段。"""
+    if not isinstance(headers, dict):
+        return headers
+    transformed: dict[str, Any] = {}
+    for key, val in headers.items():
+        if isinstance(key, str) and key.lower() in _PROTECTED_TASK_HEADERS and isinstance(val, str) and val:
+            transformed[key] = _transform_secret_value(val, decrypt=decrypt)
+        else:
+            transformed[key] = val
+    return transformed
+
+
+def _transform_extra_dict(extra: Any, *, decrypt: bool) -> Any:
+    """加解密网盘 extra 元数据中的 stoken/fid_token 等动态令牌。"""
+    if not isinstance(extra, dict):
+        return extra
+    out: dict[str, Any] = {}
+    for key, val in extra.items():
+        if isinstance(key, str) and any(tok in key.lower() for tok in _SENSITIVE_EXTRA_TOKENS) and isinstance(val, str):
+            out[key] = _transform_secret_value(val, decrypt=decrypt)
+        elif isinstance(val, dict):
+            out[key] = _transform_extra_dict(val, decrypt=decrypt)
+        else:
+            out[key] = val
+    return out
+
+
+_SENSITIVE_URL_QUERY_RE = re.compile(
+    r"(?:[?&](?:pwd|password|passcode|stoken|fid_token|token|sig|signature|sign|auth|auth_key|cookie|session|api_key|apikey|ossaccesskeyid|policy|x-amz-[a-z0-9-]+|x-oss-[a-z0-9-]+|x-cos-[a-z0-9-]+|x-goog-[a-z0-9-]+)=)",
+    re.IGNORECASE,
+)
+
+
+def _url_needs_protection(value: Any) -> bool:
+    """判断任务 URL/分享链接是否携带内嵌账密、提取码或签名查询参数。"""
+    return isinstance(value, str) and bool(value) and (
+        proxy.has_credentials(value) or bool(_SENSITIVE_URL_QUERY_RE.search(value))
+    )
+
+
+def _transform_task_node(node: dict[str, Any], *, decrypt: bool) -> dict[str, Any]:
+    """递归保护任务节点与嵌套字典（含 subtitle、item 等）中的请求头、提取码、带密钥 URL 与令牌。"""
+    copy: dict[str, Any] = {}
+    for key, val in node.items():
+        if key == "headers":
+            copy[key] = _transform_task_headers(val, decrypt=decrypt)
+        elif key == "passcode":
+            copy[key] = _transform_secret_value(val, decrypt=decrypt)
+        elif key in ("share_url", "url", "download_url"):
+            if decrypt:
+                copy[key] = _transform_secret_value(val, decrypt=True)
+            elif _url_needs_protection(val):
+                copy[key] = _transform_secret_value(val, decrypt=False)
+            else:
+                copy[key] = val
+        elif key == "extra":
+            copy[key] = _transform_extra_dict(val, decrypt=decrypt)
+        elif isinstance(val, dict):
+            copy[key] = _transform_task_node(val, decrypt=decrypt)
+        else:
+            copy[key] = val
+    return copy
+
+
+def _transform_task_payload(payload: dict[str, Any], *, decrypt: bool) -> dict[str, Any]:
+    """在不修改原字典的情况下保护任务参数内的敏感请求头、提取码与动态令牌。"""
+    copy = _transform_task_node(payload, decrypt=decrypt)
+    for list_key in ("files", "file_tree"):
+        nodes = copy.get(list_key)
+        if isinstance(nodes, list):
+            copy[list_key] = [
+                _transform_task_node(node, decrypt=decrypt) if isinstance(node, dict) else node
+                for node in nodes
+            ]
+    return copy
 
 
 @dataclass(frozen=True, slots=True)
@@ -196,12 +296,14 @@ class Database:
             ):
                 pass
             await self._migrate_tasks_columns()
+            await self._migrate_task_artifacts_table()
             await self._execute(
                 "INSERT OR IGNORE INTO settings (id, settings_json) VALUES (1, ?)",
                 (self._serialize_settings(AppSettings()),),
             )
             await self._migrate_settings_secrets()
             await self._migrate_cloud_secrets()
+            await self._migrate_task_payload_secrets()
             await self._migrate_rss_seen_cache()
             await self.purge_expired_cache()
             record = await self._fetchone("SELECT nickname, credential FROM music_accounts WHERE provider='netease'")
@@ -215,6 +317,65 @@ class Database:
         except BaseException:
             await self.close()
             raise
+
+    async def _migrate_task_artifacts_table(self) -> None:
+        """升级旧版 task_artifacts 表约束并将历史未跟踪任务的 archived 降级为 referenced，防止误删既有库文件。"""
+        row = await self._fetchone(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'task_artifacts'"
+        )
+        if row is None:
+            return
+        if "'referenced'" not in (row["sql"] or ""):
+            async with self.connection.executescript(
+                """
+                CREATE TABLE task_artifacts_new (
+                    task_id TEXT NOT NULL,
+                    path TEXT NOT NULL,
+                    kind TEXT NOT NULL CHECK (kind IN ('staging', 'archived', 'referenced')),
+                    PRIMARY KEY (task_id, path, kind),
+                    FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE
+                );
+                INSERT OR IGNORE INTO task_artifacts_new (task_id, path, kind)
+                SELECT
+                    ta.task_id,
+                    ta.path,
+                    CASE
+                        WHEN ta.kind = 'archived'
+                         AND COALESCE(json_extract(t.options_json, '$._artifacts_tracked'), 0) != 1
+                        THEN 'referenced'
+                        ELSE ta.kind
+                    END
+                FROM task_artifacts ta
+                LEFT JOIN tasks t ON t.id = ta.task_id;
+                DROP TABLE task_artifacts;
+                ALTER TABLE task_artifacts_new RENAME TO task_artifacts;
+                CREATE INDEX IF NOT EXISTS task_artifacts_path_idx ON task_artifacts(path);
+                """
+            ):
+                pass
+            return
+
+        # 幂等兜底：已包含 referenced 约束时，同样将未经过新归档跟踪的历史 archived 记录降级为 referenced。
+        await self._execute(
+            """
+            INSERT OR IGNORE INTO task_artifacts (task_id, path, kind)
+            SELECT ta.task_id, ta.path, 'referenced'
+            FROM task_artifacts ta
+            JOIN tasks t ON t.id = ta.task_id
+            WHERE ta.kind = 'archived'
+              AND COALESCE(json_extract(t.options_json, '$._artifacts_tracked'), 0) != 1
+            """
+        )
+        await self._execute(
+            """
+            DELETE FROM task_artifacts
+            WHERE kind = 'archived'
+              AND task_id IN (
+                  SELECT id FROM tasks
+                  WHERE COALESCE(json_extract(options_json, '$._artifacts_tracked'), 0) != 1
+              )
+            """
+        )
 
     async def _migrate_tasks_columns(self) -> None:
         """为旧版数据库补充任务错误恢复和子文件进度列。"""
@@ -240,9 +401,39 @@ class Database:
             return
         if not isinstance(raw, dict):
             return
-        if any(needs_migration(str(raw.get(field) or "")) for field in SENSITIVE_SETTING_FIELDS):
+        has_plaintext_secret = any(needs_migration(str(raw.get(field) or "")) for field in SENSITIVE_SETTING_FIELDS)
+        has_plaintext_url = any(
+            proxy.has_credentials(str(raw.get(field) or "")) and needs_migration(str(raw.get(field) or ""))
+            for field in CREDENTIAL_URL_FIELDS
+        )
+        if has_plaintext_secret or has_plaintext_url:
             settings = self._deserialize_settings(row["settings_json"])
             await self.save_settings(settings)
+
+    async def _migrate_task_payload_secrets(self) -> None:
+        """迁移旧版任务表内明文存储的请求头、提取码、带密钥 URL 及网盘令牌（含 payload 与 options）。"""
+        async with self.connection.execute("SELECT id, payload_json, options_json FROM tasks") as cursor:
+            rows = await cursor.fetchall()
+        for row in rows:
+            updates: dict[str, str] = {}
+            for col in ("payload_json", "options_json"):
+                raw_json = row[col]
+                try:
+                    parsed = json.loads(raw_json)
+                except ValueError:
+                    continue
+                if not isinstance(parsed, dict):
+                    continue
+                protected = _transform_task_payload(parsed, decrypt=False)
+                protected_json = json.dumps(protected, ensure_ascii=False)
+                if protected_json != raw_json:
+                    updates[col] = protected_json
+            if updates:
+                assignments = ", ".join(f"{col} = ?" for col in updates)
+                await self._execute(
+                    f"UPDATE tasks SET {assignments} WHERE id = ?",
+                    (*updates.values(), row["id"]),
+                )
 
     async def _migrate_cloud_secrets(self) -> None:
         """将旧版明文网盘账号凭证自动迁移为 DPAPI 密文。"""
@@ -332,16 +523,18 @@ class Database:
     async def insert_task(
         self, task: DownloadTask, payload: dict[str, Any], options: dict[str, Any]
     ) -> None:
-        """保存新任务及其下载参数。"""
+        """保存新任务及其下载参数（请求头中的敏感凭证以密文形式落盘）。"""
         columns = (*_TASK_COLUMNS, "payload_json", "options_json")
         values = self._task_column_values(task)
         placeholders = ", ".join("?" for _ in columns)
+        protected_payload = _transform_task_payload(payload, decrypt=False)
+        protected_options = _transform_task_payload(options, decrypt=False)
         await self._execute(
             f"INSERT INTO tasks ({', '.join(columns)}) VALUES ({placeholders})",
             (
                 *(values[column] for column in _TASK_COLUMNS),
-                json.dumps(payload, ensure_ascii=False),
-                json.dumps(options, ensure_ascii=False),
+                json.dumps(protected_payload, ensure_ascii=False),
+                json.dumps(protected_options, ensure_ascii=False),
             ),
         )
 
@@ -375,7 +568,7 @@ class Database:
             return [self._task_from_row(row) for row in await cursor.fetchall()]
 
     async def add_task_artifact(
-        self, task_id: str, path: str | Path, kind: Literal["staging", "archived"]
+        self, task_id: str, path: str | Path, kind: Literal["staging", "archived", "referenced"]
     ) -> None:
         """登记单条任务产物路径，避免清理时误删共享媒体库。"""
         await self._execute(
@@ -384,9 +577,9 @@ class Database:
         )
 
     async def add_task_artifacts(
-        self, task_id: str, paths: Iterable[str | Path], kind: Literal["staging", "archived"]
+        self, task_id: str, paths: Iterable[str | Path], kind: Literal["staging", "archived", "referenced"]
     ) -> None:
-        """批量登记任务独占产物路径。"""
+        """批量登记任务独占或引用产物路径。"""
         rows = [(task_id, str(p), kind) for p in paths]
         if not rows:
             return
@@ -396,7 +589,7 @@ class Database:
         )
 
     async def list_task_artifacts(
-        self, task_id: str, *, kind: Literal["staging", "archived"] | None = None
+        self, task_id: str, *, kind: Literal["staging", "archived", "referenced"] | None = None
     ) -> list[tuple[str, str]]:
         """查询任务登记的独占产物清单。"""
         if kind is None:
@@ -408,8 +601,15 @@ class Database:
         async with self.connection.execute(sql, params) as cursor:
             return [(row["path"], row["kind"]) for row in await cursor.fetchall()]
 
+    async def mark_task_artifacts_tracked(self, task_id: str) -> None:
+        """标记任务已完成现代产物清单跟踪，避免零新增产物时退化为删除既有库文件。"""
+        await self._execute(
+            "UPDATE tasks SET options_json = json_set(options_json, '$._artifacts_tracked', json('true')) WHERE id = ?",
+            (task_id,),
+        )
+
     async def delete_task_artifacts(
-        self, task_id: str, *, kind: Literal["staging", "archived"] | None = None
+        self, task_id: str, *, kind: Literal["staging", "archived", "referenced"] | None = None
     ) -> None:
         """清理任务产物登记记录。"""
         if kind is None:
@@ -443,11 +643,13 @@ class Database:
         )
 
     async def get_task_inputs(self, task_id: str) -> tuple[dict[str, Any], dict[str, Any]]:
-        """读取任务的引擎载荷和执行选项。"""
+        """读取任务的引擎载荷和执行选项（还原受保护请求头）。"""
         row = await self._fetchone("SELECT payload_json, options_json FROM tasks WHERE id = ?", (task_id,))
         if row is None:
             raise KeyError(task_id)
-        return json.loads(row["payload_json"]), json.loads(row["options_json"])
+        payload = _transform_task_payload(json.loads(row["payload_json"]), decrypt=True)
+        options = _transform_task_payload(json.loads(row["options_json"]), decrypt=True)
+        return payload, options
 
     async def delete_task(self, task_id: str) -> bool:
         """按 ID 移除任务记录。"""
@@ -470,17 +672,23 @@ class Database:
 
     @staticmethod
     def _serialize_settings(settings: AppSettings) -> str:
-        """加密敏感配置字段后生成持久化 JSON。"""
+        """加密敏感配置字段及含凭证的代理/引擎地址后生成持久化 JSON。"""
         data = settings.model_dump(mode="json")
         for field_name in SENSITIVE_SETTING_FIELDS:
             plain = str(data.get(field_name) or "")
             data[f"has_{field_name}"] = bool(plain)
             data[field_name] = encrypt_secret(plain)
+        proxy_url = str(data.get("proxy_url") or "")
+        data["has_proxy_credentials"] = proxy.has_credentials(proxy_url)
+        for url_field in CREDENTIAL_URL_FIELDS:
+            url_val = str(data.get(url_field) or "")
+            if proxy.has_credentials(url_val):
+                data[url_field] = encrypt_secret(url_val)
         return json.dumps(data, ensure_ascii=False)
 
     @staticmethod
     def _deserialize_settings(raw_json: str) -> AppSettings:
-        """读取持久化 JSON 并解密敏感字段供控制面内部使用。"""
+        """读取持久化 JSON 并解密敏感字段与带凭证 URL 供控制面内部使用。"""
         data = json.loads(raw_json)
         if isinstance(data, dict):
             for field_name in SENSITIVE_SETTING_FIELDS:
@@ -492,6 +700,15 @@ class Database:
                     plain = ""
                 data[field_name] = plain
                 data[f"has_{field_name}"] = bool(plain)
+            for url_field in CREDENTIAL_URL_FIELDS:
+                stored_url = str(data.get(url_field) or "")
+                if stored_url.startswith(("dpapi:v1:", "plain:v1:")):
+                    try:
+                        data[url_field] = decrypt_secret(stored_url)
+                    except VaultError:
+                        logger.warning("应用设置字段 %s 无法解密，已按空值处理", url_field)
+                        data[url_field] = ""
+            data["has_proxy_credentials"] = proxy.has_credentials(str(data.get("proxy_url") or ""))
         return AppSettings.model_validate(data)
 
     async def get_settings(self) -> AppSettings:

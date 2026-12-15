@@ -413,6 +413,8 @@ Windows 使用当前系统用户的 DPAPI 加密保存会话，其他系统仅�
    ```json
    { "type": "toast", "level": "info|success|warn|error", "message": "..." }
    ```
+5. **心跳保活 (`ping` / `pong`)**：
+   - 服务端每 20 秒发送 `{ "type": "ping", "ts": 1734200000 }`，客户端回复 `{ "type": "pong", "ts": 1734200000 }`；连续 3 次未应答（或未发送任意客户端消息）将按 `1001` 断开连接。
 
 ---
 

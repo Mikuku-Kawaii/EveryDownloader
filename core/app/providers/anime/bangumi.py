@@ -99,6 +99,7 @@ class BangumiProvider:
                 raise ValueError("Bangumi 日历返回格式无效")
         except (httpx.HTTPError, ValueError, TimeoutError) as exc:
             return BangumiListResponse(
+                source="bangumi",
                 items=[],
                 total=0,
                 is_fallback=True,
@@ -138,7 +139,7 @@ class BangumiProvider:
                     )
                 )
 
-        wall = BangumiListResponse(items=cards, total=len(cards), is_fallback=False)
+        wall = BangumiListResponse(source="bangumi", items=cards, total=len(cards), is_fallback=False)
         self._cache.set("bangumi-tv-calendar", key, wall, ttl_seconds=600)
         return wall.for_day(day)
 
@@ -202,6 +203,7 @@ class BangumiProvider:
             subjects = await self.search_subjects(keyword, cfg)
         except (httpx.HTTPError, ValueError, TimeoutError) as exc:
             return BangumiListResponse(
+                source="bangumi",
                 items=[],
                 total=0,
                 is_fallback=True,
@@ -225,7 +227,7 @@ class BangumiProvider:
                     cover_theme=_THEMES[int(sub["id"]) % len(_THEMES)],
                 )
             )
-        return BangumiListResponse(items=cards, total=len(cards), is_fallback=False).for_day(day)
+        return BangumiListResponse(source="bangumi", items=cards, total=len(cards), is_fallback=False).for_day(day)
 
     async def get_bangumi_detail(
         self,
@@ -281,6 +283,7 @@ class BangumiProvider:
 
         return BangumiDetailResponse(
             bangumi_id=subject_id,
+            source="bangumi",
             title=title,
             cover_url=cover_url,
             day_of_week=day_code,

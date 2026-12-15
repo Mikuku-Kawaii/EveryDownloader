@@ -12,10 +12,20 @@ import { InspectorPanel } from './ui/InspectorPanel';
 import { InlineAlert } from './ui/InlineAlert';
 import { EmptyState } from './ui/EmptyState';
 
-export function AnimeDetails({ id, active, close }: { id: string; active: boolean; close: () => void }) {
+export function AnimeDetails({
+  id,
+  source,
+  active,
+  close,
+}: {
+  id: string;
+  source?: string;
+  active: boolean;
+  close: () => void;
+}) {
   const query = useViewQuery(
-    'anime:detail:' + id,
-    useCallback((refresh) => api.bangumiDetail(id, refresh), [id]),
+    'anime:detail:' + (source || 'auto') + ':' + id,
+    useCallback((refresh) => api.bangumiDetail(id, refresh, source), [id, source]),
     { enabled: active },
   );
   const detail = query.data;

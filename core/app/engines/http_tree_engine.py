@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any
 import httpx
 
 from app.config import safe_join
-from app.core.models import AppSettings, CloudFileEntry, DownloadTask, MediaCategory
+from app.core.models import AppSettings, CloudFileEntry, DownloadTask, MediaCategory, TaskSubFile
 from app.engines.base import (
     EngineError,
     HttpTreeEngine as BasicHttpTreeEngine,
@@ -82,6 +82,7 @@ class _File:
     written: int = 0
     done: bool = False
     cloud_ctx: _CloudContext | None = None
+    requires_runtime_auth: bool = False
 
 
 class HttpTreeEngine(BasicHttpTreeEngine):
@@ -206,7 +207,11 @@ class HttpTreeEngine(BasicHttpTreeEngine):
                         raise ValueError("下载路径重复")
                     paths.add(key)
                 cloud_ctx = self._build_cloud_context(task, node, payload, options, target.name, expected)
-                files.append(_File(target, partial_path, url, expected, expected, headers, cloud_ctx=cloud_ctx))
+                requires_runtime_auth = bool(node.get("requires_runtime_auth") or payload.get("requires_runtime_auth"))
+                files.append(_File(
+                    target, partial_path, url, expected, expected, headers,
+                    cloud_ctx=cloud_ctx, requires_runtime_auth=requires_runtime_auth,
+                ))
             if any(any(parent in paths for parent in path.parents) for path in paths):
                 raise ValueError("有文件与目录同名")
         except ValueError as exc:
@@ -237,19 +242,25 @@ class HttpTreeEngine(BasicHttpTreeEngine):
         if factory is None:
             return False
         link = next(iter(extract_links(ctx.share_url)), None)
-        if link is None:
+        if link is None or link.platform.casefold() != ctx.platform.casefold():
             return False
         if ctx.passcode.strip():
             link.passcode = ctx.passcode.strip()
         credential = ""
+        if ctx.account_id and self.db is None:
+            return False
         if self.db is not None:
-            account = (
-                await self.db.get_cloud_account(ctx.account_id)
-                if ctx.account_id
-                else await self.db.get_default_cloud_account(link.platform)
-            )
-            if account is not None and account.platform == link.platform:
+            if ctx.account_id:
+                account = await self.db.get_cloud_account(ctx.account_id)
+                if account is None or account.platform.casefold() != ctx.platform.casefold():
+                    return False
                 credential = account.credential
+            else:
+                account = await self.db.get_default_cloud_account(ctx.platform)
+                if account is not None:
+                    if account.platform.casefold() != ctx.platform.casefold():
+                        return False
+                    credential = account.credential
         try:
             resolved = await factory(client, credential).resolve(link, ctx.item)
         except (CloudError, httpx.HTTPError, ValueError):
@@ -297,6 +308,12 @@ class HttpTreeEngine(BasicHttpTreeEngine):
             if offset:
                 headers["Range"] = f"bytes={offset}-"
             async with client.stream("GET", file.url, headers=headers) as response:
+                if (
+                    file.cloud_ctx is not None
+                    and response.status_code in _CLOUD_EXPIRED_STATUS
+                    and response.headers.get("cf-mitigated", "").strip().lower() != "challenge"
+                ):
+                    response.raise_for_status()
                 validate_download_response(response, file.target, file.url)
                 if response.status_code == 416 and offset:
                     size = _UNSATISFIED_RANGE.fullmatch(response.headers.get("content-range", ""))
@@ -355,6 +372,8 @@ class HttpTreeEngine(BasicHttpTreeEngine):
         pause_event: asyncio.Event,
     ) -> None:
         """执行带指数退避重试及网盘过期直链重解析的完整文件传输。"""
+        if file.requires_runtime_auth and file.cloud_ctx is not None:
+            await self._re_resolve_cloud(client, file, settings)
         refreshed_cloud = False
         attempt = 0
         while True:
@@ -435,10 +454,25 @@ class HttpTreeEngine(BasicHttpTreeEngine):
                         known = [file.total for file in files if file.total is not None]
                         total = sum(known) if len(known) == len(files) else None
                         progress = written * 100 / total if total else done * 100 / len(files)
+                        sub_files = [
+                            TaskSubFile(
+                                name=str(f.target.relative_to(output)).replace("\\", "/"),
+                                total_bytes=f.total,
+                                downloaded_bytes=f.written,
+                                progress=(
+                                    100.0
+                                    if f.done
+                                    else (min(99.9, f.written * 100 / f.total) if f.total else 0.0)
+                                ),
+                                status="completed" if f.done else ("downloading" if f.written > 0 else "queued"),
+                            )
+                            for f in files
+                        ]
                         await on_progress(ProgressUpdate(
                             progress=min(progress, 100) if done == len(files) else min(progress, 99.9),
                             speed_bps=0.0 if done == len(files) else speed,
                             downloaded_bytes=written, total_bytes=total, files_done=done, files_total=len(files),
+                            sub_files=sub_files,
                         ))
 
                 await report(0)

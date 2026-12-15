@@ -465,3 +465,156 @@ async def test_postprocessor_uses_engine_manager_bin_dir_ffmpeg(tmp_path, monkey
     )
     assert Path(calls[0][0]) == ffmpeg_bin
     assert target == tmp_path / "Streaming/YouTube/作者/clip.mkv"
+
+
+@pytest.mark.asyncio
+async def test_clear_inactive_does_not_delete_preexisting_identical_library_file(tmp_path):
+    """P0-01：归档目标已存在相同文件时不得登记为任务独占产物，避免清理任务时误删既有库文件。"""
+    from app.core.models import TaskStatus
+
+    db = Database(tmp_path / "artifacts.sqlite")
+    await db.open()
+    try:
+        settings = AppSettings(download_dir=str(tmp_path))
+        await db.save_settings(settings)
+        existing_dir = tmp_path / "Anime" / "测试作品" / "Season 01"
+        existing_dir.mkdir(parents=True)
+        existing_file = existing_dir / "ep01.mkv"
+        existing_file.write_bytes(b"same-video-payload")
+
+        task_src_dir = tmp_path / "src-a1"
+        task_src_dir.mkdir()
+        src_file = task_src_dir / "ep01.mkv"
+        src_file.write_bytes(b"same-video-payload")
+
+        pipeline = PostProcessorPipeline(db=db)
+        t = task("anime", "测试作品", provider="mikan", engine="http_tree").model_copy(
+            update={"id": "t-preexist", "status": TaskStatus.COMPLETED}
+        )
+        await db.insert_task(t, {}, {})
+        result_path = await pipeline.run(t, src_file, {"series": "测试作品"}, settings)
+        assert result_path == existing_file
+        assert await db.list_task_artifacts(t.id, kind="archived") == []
+        await db.update_task(t.model_copy(update={"save_path": str(result_path)}))
+
+        orchestrator = TaskOrchestrator(db, EngineRegistry(), EventBroadcaster())
+        await orchestrator.clear_inactive(delete_files=True)
+        assert existing_file.exists()
+
+        # 新增共享引用保护：任务 A 新建归档文件 F，任务 B 复用归档 F 后登记 referenced；
+        # 仅删除任务 A 时 F 仍保留给任务 B，待任务 B 也清除后 F 仍保护，随后验证先删 B 再删 A 可正确回收。
+        src_a = tmp_path / "src-create-a"
+        src_b = tmp_path / "src-reuse-b"
+        src_a.mkdir()
+        src_b.mkdir()
+        file_a = src_a / "ep02.mkv"
+        file_b = src_b / "ep02.mkv"
+        file_a.write_bytes(b"shared-episode-2")
+        file_b.write_bytes(b"shared-episode-2")
+        task_a = task("anime", "测试作品", provider="mikan", engine="http_tree").model_copy(
+            update={"id": "t-create-a", "status": TaskStatus.COMPLETED}
+        )
+        task_b = task("anime", "测试作品", provider="mikan", engine="http_tree").model_copy(
+            update={"id": "t-reuse-b", "status": TaskStatus.COMPLETED}
+        )
+        await db.insert_task(task_a, {}, {})
+        await db.insert_task(task_b, {}, {})
+        shared_lib = await pipeline.run(task_a, file_a, {"series": "测试作品"}, settings)
+        assert await pipeline.run(task_b, file_b, {"series": "测试作品"}, settings) == shared_lib
+        assert (str(shared_lib), "archived") in await db.list_task_artifacts(task_a.id)
+        assert (str(shared_lib), "referenced") in await db.list_task_artifacts(task_b.id)
+
+        await orchestrator.delete_task(task_a.id, delete_files=True)
+        assert shared_lib.exists()
+        await orchestrator.delete_task(task_b.id, delete_files=True)
+        assert shared_lib.exists()
+        assert existing_file.exists()
+
+        # 并发保护：任务 C 创建 ep03.mkv，任务 D 正在批量归档中复用 ep03.mkv（持有内存保护引用，尚未写库）时删除 C，ep03.mkv 绝不被删
+        src_c = tmp_path / "src-create-c"
+        src_d = tmp_path / "src-reuse-d"
+        src_c.mkdir()
+        src_d.mkdir()
+        file_c = src_c / "ep03.mkv"
+        file_d = src_d / "ep03.mkv"
+        file_c.write_bytes(b"concurrent-episode-3")
+        file_d.write_bytes(b"concurrent-episode-3")
+        task_c = task("anime", "测试作品", provider="mikan", engine="http_tree").model_copy(
+            update={"id": "t-create-c", "status": TaskStatus.COMPLETED}
+        )
+        await db.insert_task(task_c, {}, {})
+        conc_lib = await pipeline.run(task_c, file_c, {"series": "测试作品"}, settings)
+        reserved: list[Path] = []
+        try:
+            reused_path, created = MediaOrganizer.archive_file_status(file_d, conc_lib, reserve_paths=reserved)
+            assert reused_path == conc_lib and not created
+            await orchestrator.delete_task(task_c.id, delete_files=True)
+            assert conc_lib.exists()
+        finally:
+            MediaOrganizer.release_inflight_refs(reserved)
+
+        # 序列代次竞态防护：若 A 查完数据库（无 B）后、删盘前 B 刚落库并释放内存引用，A 必须检测到代次变化并返回 retry_needed=True，绝不误删
+        from app.core.organizer import current_ref_epoch
+
+        src_c2 = tmp_path / "src-create-c2"
+        src_c2.mkdir()
+        file_c2 = src_c2 / "ep04.mkv"
+        file_d2 = src_d / "ep04.mkv"
+        file_c2.write_bytes(b"concurrent-episode-4")
+        file_d2.write_bytes(b"concurrent-episode-4")
+        task_c2 = task("anime", "测试作品", provider="mikan", engine="http_tree").model_copy(
+            update={"id": "t-create-c2", "status": TaskStatus.COMPLETED}
+        )
+        await db.insert_task(task_c2, {}, {})
+        conc_lib_2 = await pipeline.run(task_c2, file_c2, {"series": "测试作品"}, settings)
+        epoch_before = current_ref_epoch()
+        reserved2: list[Path] = []
+        MediaOrganizer.archive_file_status(file_d2, conc_lib_2, reserve_paths=reserved2)
+        MediaOrganizer.release_inflight_refs(reserved2)
+        deleted_race, retry_needed = orchestrator._delete_task_files_sync(
+            task_c2.id, [(str(conc_lib_2), "archived")], None, settings_root := Path(settings.download_dir),
+            since_epoch=epoch_before,
+        )
+        assert settings_root.exists() and not deleted_race and retry_needed and conc_lib_2.exists()
+
+        # 容量淘汰安全：4096 条历史代次淘汰时，既有路径更新代次移至队尾不被误删，且超限水位兜底触发重查
+        from app.core import organizer as organizer_mod
+
+        with organizer_mod._PUBLISH_LOCK:
+            for idx in range(4095):
+                p = tmp_path / f"lru-{idx}.mkv"
+                organizer_mod._INFLIGHT_REFS[p.resolve()] = 1
+                organizer_mod._reserve_inflight_locked(p, None)
+        organizer_mod.release_inflight_refs(
+            [tmp_path / f"lru-{idx}.mkv" for idx in range(4095)]
+        )
+        epoch_lru = current_ref_epoch()
+        reserved3: list[Path] = []
+        MediaOrganizer.archive_file_status(file_d2, conc_lib_2, reserve_paths=reserved3)
+        MediaOrganizer.release_inflight_refs(reserved3)
+        deleted_lru, retry_lru = orchestrator._delete_task_files_sync(
+            task_c2.id, [(str(conc_lib_2), "archived")], None, settings_root,
+            since_epoch=epoch_lru,
+        )
+        assert not deleted_lru and retry_lru and conc_lib_2.exists()
+
+        # 历史迁移：旧数据库未标记 _artifacts_tracked 的 archived 行重启后自动降级为 referenced，删除任务时不删既有文件
+        legacy_file = existing_dir / "legacy.mkv"
+        legacy_file.write_bytes(b"legacy-lib")
+        legacy_task = task("anime", "测试作品", provider="mikan", engine="http_tree").model_copy(
+            update={"id": "t-legacy-archived", "status": TaskStatus.COMPLETED, "save_path": str(legacy_file)}
+        )
+        await db.insert_task(legacy_task, {}, {})
+        await db.add_task_artifact(legacy_task.id, legacy_file, "archived")
+    finally:
+        await db.close()
+
+    await db.open()
+    try:
+        assert await db.list_task_artifacts("t-legacy-archived") == [(str(legacy_file), "referenced")]
+        orchestrator2 = TaskOrchestrator(db, EngineRegistry(), EventBroadcaster())
+        await orchestrator2.delete_task("t-legacy-archived", delete_files=True)
+        assert legacy_file.exists()
+    finally:
+        await db.close()
+

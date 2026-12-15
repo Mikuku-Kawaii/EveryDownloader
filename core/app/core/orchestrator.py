@@ -27,7 +27,14 @@ from app.core.models import (
     format_speed,
 )
 from app.db import Database
-from app.core.organizer import VIDEO_TYPES, checked_source, media_files
+from app.core.organizer import (
+    _PUBLISH_LOCK,
+    VIDEO_TYPES,
+    checked_source,
+    current_ref_epoch,
+    has_inflight_ref,
+    media_files,
+)
 from app.core.postprocessor import ArchivedMovie
 from app.engines.base import BaseEngine, EngineError, EngineRegistry, ProgressUpdate
 from app.engines.manager import task_directory
@@ -484,70 +491,106 @@ class TaskOrchestrator:
         exclusive_artifacts: list[tuple[str, str]],
         legacy_save_path: str | None,
         download_root: Path,
-    ) -> bool:
-        """只删除该任务在产物清单中登记的独占文件及独占临时目录，绝不误删共享媒体库目录。"""
+        *,
+        since_epoch: int | None = None,
+    ) -> tuple[bool, bool]:
+        """只删除该任务在产物清单中登记的独占文件及独占临时目录，并在并发代次冲突时请求重查。"""
         root = download_root.resolve()
         deleted = False
+        retry_needed = False
         if exclusive_artifacts:
             for raw_path, kind in exclusive_artifacts:
+                if kind == "referenced":
+                    # 复用已有库文件产生的新引用记录绝不允许执行 unlink。
+                    continue
                 try:
                     target = Path(raw_path).resolve()
                     if target == root or not target.is_relative_to(root) or not target.exists():
                         continue
                     if kind == "archived":
-                        if target.is_file() or target.is_symlink():
-                            target.unlink()
-                            deleted = True
-                            cls._prune_empty_parents(target.parent, root)
+                        with _PUBLISH_LOCK:
+                            if has_inflight_ref(target, since_epoch=since_epoch):
+                                retry_needed = True
+                                continue
+                            if target.is_file() or target.is_symlink():
+                                target.unlink()
+                                deleted = True
+                                cls._prune_empty_parents(target.parent, root)
                     elif kind == "staging":
                         is_task_dir = target.name == task_id or target.name.endswith(f"-{task_id}")
                         if target.is_file() or target.is_symlink():
-                            target.unlink()
-                            deleted = True
-                            cls._prune_empty_parents(target.parent, root)
+                            with _PUBLISH_LOCK:
+                                if has_inflight_ref(target, since_epoch=since_epoch):
+                                    retry_needed = True
+                                    continue
+                                target.unlink()
+                                deleted = True
+                                cls._prune_empty_parents(target.parent, root)
                         elif target.is_dir() and is_task_dir and target.name.casefold() not in _SHARED_MEDIA_ROOTS:
                             shutil.rmtree(target)
                             deleted = True
                             cls._prune_empty_parents(target.parent, root)
                 except OSError:
                     logger.warning("删除任务独占产物失败：%s", raw_path)
-            return deleted
+            return deleted, retry_needed
 
-        # 兼容无产物清单记录的旧任务：只删除单文件或明确带有任务 ID 后缀的隔离目录。
+        # 兼容无产物清单记录的旧任务：只删除非共享库根内的单文件或带有任务 ID 后缀的隔离目录。
         if not legacy_save_path:
-            return False
+            return False, False
         try:
             target = Path(legacy_save_path).resolve()
             if target == root or not target.is_relative_to(root) or not target.exists():
-                return False
+                return False, False
+            rel_parts = target.relative_to(root).parts
+            in_shared_root = bool(rel_parts) and rel_parts[0].casefold() in _SHARED_MEDIA_ROOTS
+            has_task_isolation = any(part == task_id or part.endswith(f"-{task_id}") for part in rel_parts)
+            if in_shared_root and not has_task_isolation:
+                return False, False
             if target.is_file() or target.is_symlink():
-                target.unlink()
-                cls._prune_empty_parents(target.parent, root)
-                return True
+                with _PUBLISH_LOCK:
+                    if has_inflight_ref(target, since_epoch=since_epoch):
+                        return False, True
+                    target.unlink()
+                    cls._prune_empty_parents(target.parent, root)
+                return True, False
             if target.is_dir() and (target.name == task_id or target.name.endswith(f"-{task_id}")):
                 shutil.rmtree(target)
                 cls._prune_empty_parents(target.parent, root)
-                return True
+                return True, False
         except OSError:
             logger.warning("删除旧任务源文件失败：%s", legacy_save_path)
-        return False
+        return False, False
 
     async def _delete_exclusive_artifacts(self, task: DownloadTask, download_root: Path) -> bool:
-        """过滤掉仍被其他任务引用的共享路径后，安全删除当前任务的独占产物。"""
-        artifacts = await self.db.list_task_artifacts(task.id)
-        exclusive: list[tuple[str, str]] = []
-        for path, kind in artifacts:
-            if not await self.db.has_other_task_artifact(path, exclude_task_id=task.id):
-                exclusive.append((path, kind))
-        legacy_path = None
-        if not artifacts and task.save_path:
-            if not await self.db.has_other_task_artifact(task.save_path, exclude_task_id=task.id):
-                legacy_path = task.save_path
-        if not exclusive and not legacy_path:
-            return False
-        return await asyncio.to_thread(
-            self._delete_task_files_sync, task.id, exclusive, legacy_path, download_root
-        )
+        """过滤掉仍被其他任务引用的共享路径后，带序列代次重查地安全删除当前任务独占产物。"""
+        deleted = False
+        for _attempt in range(3):
+            since_epoch = current_ref_epoch()
+            artifacts = await self.db.list_task_artifacts(task.id)
+            exclusive: list[tuple[str, str]] = []
+            for path, kind in artifacts:
+                if not await self.db.has_other_task_artifact(path, exclude_task_id=task.id):
+                    exclusive.append((path, kind))
+            legacy_path = None
+            if not artifacts and task.save_path:
+                tracked = False
+                try:
+                    _, task_options = await self.db.get_task_inputs(task.id)
+                    tracked = bool(task_options.get("_artifacts_tracked"))
+                except KeyError:
+                    tracked = False
+                if not tracked and not await self.db.has_other_task_artifact(task.save_path, exclude_task_id=task.id):
+                    legacy_path = task.save_path
+            if not exclusive and not legacy_path:
+                return deleted
+            step_deleted, retry_needed = await asyncio.to_thread(
+                self._delete_task_files_sync, task.id, exclusive, legacy_path, download_root,
+                since_epoch=since_epoch,
+            )
+            deleted = deleted or step_deleted
+            if not retry_needed:
+                break
+        return deleted
 
     async def clear_inactive(self, *, delete_files: bool = False) -> tuple[int, int, int]:
         """删除除正在下载/处理中之外的所有任务，可选按产物清单安全删除独占文件与残留临时目录。"""
@@ -638,7 +681,7 @@ class TaskOrchestrator:
                 name: value
                 for name in (
                     "progress", "speed_bps", "total_bytes", "downloaded_bytes",
-                    "files_done", "files_total", "eta_seconds", "detail_text",
+                    "files_done", "files_total", "eta_seconds", "detail_text", "sub_files",
                 )
                 if (value := getattr(update, name)) is not None
             }
@@ -721,7 +764,8 @@ class TaskOrchestrator:
             if execution.stopping:
                 return
             path = self._result_path(path, settings)
-            if execution.task.engine != EngineType.SLSKD and path.is_file():
+            is_task_staging_dir = path.is_dir() and (path.name == task_id or path.name.endswith(f"-{task_id}"))
+            if execution.task.engine != EngineType.SLSKD and (path.is_file() or is_task_staging_dir):
                 await self.db.add_task_artifact(task_id, path, "staging")
             receipt = ""
             postprocessor = self.postprocessor
@@ -740,12 +784,18 @@ class TaskOrchestrator:
                 if processed is not None:
                     path = self._result_path(processed, settings)
 
-            if not await self.db.list_task_artifacts(task_id, kind="archived"):
+            managed_by_pipeline = (
+                postprocessor is not None
+                and hasattr(getattr(postprocessor, "__self__", None), "_record_archived")
+                and getattr(getattr(postprocessor, "__self__", None), "db", None) is not None
+            )
+            if not managed_by_pipeline and not await self.db.list_task_artifacts(task_id, kind="archived"):
                 if path.is_file():
                     await self.db.add_task_artifact(task_id, path, "archived")
+                    await self.db.mark_task_artifacts_tracked(task_id)
                 elif execution.task.engine == EngineType.SLSKD and path.is_dir():
                     # Soulseek 未经过后处理器时直接返回共享目录，不把共享目录登记为可删除产物
-                    pass
+                    await self.db.mark_task_artifacts_tracked(task_id)
 
             async with self._lock:
                 if not execution.stopping:

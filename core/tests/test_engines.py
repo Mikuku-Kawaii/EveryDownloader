@@ -1147,3 +1147,124 @@ async def test_http_tree_selected_files_retry_and_cloud_reresolve(tmp_path, monk
             {}, settings, Progress(), asyncio.Event(), asyncio.Event(),
         )
     assert saved.read_bytes() == b"cloud-ok"
+
+
+@pytest.mark.asyncio
+async def test_configure_engine_preserves_empty_secrets_and_validates_qbit_path(tmp_path):
+    """P1-04 & P1-06：引擎配置接口传空串时保留既有密钥、传 null 时清除，并拦截危险 qbit_path。"""
+    async with open_engine_api(tmp_path) as (client, _manager):
+        first = await client.post("/api/engines/aria2c/configure", json={
+            "settings_patch": {"aria2_rpc_secret": "rpc-secret-1"},
+            "test_connection": False,
+        })
+        assert first.status_code == 200
+        assert first.json()["settings"]["has_aria2_rpc_secret"] is True
+
+        # 回传空串保留原密钥
+        keep = await client.post("/api/engines/aria2c/configure", json={
+            "settings_patch": {"aria2_rpc_secret": ""},
+            "test_connection": False,
+        })
+        assert keep.status_code == 200
+        assert keep.json()["settings"]["has_aria2_rpc_secret"] is True
+
+        # 显式传 null 清除密钥
+        cleared = await client.post("/api/engines/aria2c/configure", json={
+            "settings_patch": {"aria2_rpc_secret": None},
+            "test_connection": False,
+        })
+        assert cleared.status_code == 200
+        assert cleared.json()["settings"]["has_aria2_rpc_secret"] is False
+
+        # 拒绝非 qbittorrent.exe、UNC 路径以及无 PE 文件头的伪造 qbittorrent.exe
+        fake_bad = tmp_path / "qbittorrent.exe"
+        fake_bad.write_bytes(b"NOT_PE")
+        for bad_path in ("C:\\Windows\\System32\\calc.exe", "\\\\evil\\share\\qbittorrent.exe", str(fake_bad)):
+            resp = await client.post("/api/engines/qbit/configure", json={
+                "settings_patch": {"qbit_path": bad_path},
+                "test_connection": False,
+            })
+            assert resp.status_code == 422 and resp.json()["code"] == "VALIDATION_ERROR"
+            resp2 = await client.patch("/api/settings", json={"qbit_path": bad_path})
+            assert resp2.status_code == 422 and resp2.json()["code"] == "VALIDATION_ERROR"
+
+
+@pytest.mark.asyncio
+async def test_fetch_torrent_bytes_cap_and_http_tree_sub_files(tmp_path, monkeypatch):
+    """P2-04 & P2-06：种子预取超出 10 MiB 上限中止；HttpTreeEngine 上报 sub_files 并由编排器持久化。"""
+    from app.engines import base as engine_base
+
+    settings = AppSettings(download_dir=str(tmp_path))
+    monkeypatch.setattr(engine_base, "MAX_TORRENT_BYTES", 32)
+    with respx.mock as mock:
+        mock.get("https://tracker.example/oversized.torrent").respond(
+            200, content=b"d8:announce" + b"x" * 64,
+        )
+        assert await engine_base.fetch_torrent_bytes("https://tracker.example/oversized.torrent", settings) is None
+
+    engine = HttpTreeEngine(retry_delays=(0.01,))
+    progress = Progress()
+    task = make_task()
+    with respx.mock as mock:
+        mock.get("https://media.example/a.flac").respond(200, content=b"aaa")
+        mock.get("https://media.example/b.flac").respond(200, content=b"bbbbbb")
+        await engine.download(
+            task,
+            {
+                "files": [
+                    {"path": "01/a.flac", "url": "https://media.example/a.flac", "size_bytes": 3},
+                    {"path": "01/b.flac", "url": "https://media.example/b.flac", "size_bytes": 6},
+                ]
+            },
+            {}, settings, progress, asyncio.Event(), asyncio.Event(),
+        )
+    last_sub_files = progress.updates[-1].sub_files
+    assert last_sub_files is not None and len(last_sub_files) == 2
+    assert [(sf.name, sf.status, sf.progress, sf.downloaded_bytes) for sf in last_sub_files] == [
+        ("01/a.flac", "completed", 100.0, 3),
+        ("01/b.flac", "completed", 100.0, 6),
+    ]
+
+    # P2-06：超出 200 个文件时不发生截断，完整上报全部 sub_files
+    many_files = [{"path": f"disc/{i:03d}.bin", "url": f"https://media.example/m/{i}.bin", "size_bytes": 1} for i in range(205)]
+    progress_many = Progress()
+    with respx.mock as mock:
+        mock.get(url__regex=r"https://media\.example/m/\d+\.bin").respond(200, content=b"x")
+        await engine.download(
+            make_task().model_copy(update={"id": "tsk-many"}),
+            {"files": many_files},
+            {}, settings, progress_many, asyncio.Event(), asyncio.Event(),
+        )
+    assert len(progress_many.updates[-1].sub_files or []) == 205
+
+    # P1-06：EngineManager.find_binary / binary_status 拒绝 PATH 非 PE 伪造 qbittorrent.exe 且不执行本地版本探测
+    manager = EngineManager(tmp_path / "empty-bin")
+    bad_qb = tmp_path / "qbittorrent.exe"
+    bad_qb.write_bytes(b"NOT_PE")
+    monkeypatch.setattr(shutil, "which", lambda name: str(bad_qb) if name == "qBittorrent" else None)
+    assert manager.find_binary("qBittorrent") is None
+    good_qb = tmp_path / "good" / "qbittorrent.exe"
+    good_qb.parent.mkdir()
+    good_qb.write_bytes(b"MZfake-pe")
+    monkeypatch.setattr(shutil, "which", lambda name: str(good_qb) if name == "qBittorrent" else None)
+    spawned = False
+
+    async def forbid_spawn(*args, **kwargs):
+        nonlocal spawned
+        spawned = True
+        raise AssertionError("不得对 qBittorrent 启动本地版本子进程")
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", forbid_spawn)
+    qb_status = await manager.binary_status("qBittorrent")
+    assert qb_status.installed and qb_status.path == str(good_qb) and qb_status.version is None and not spawned
+
+    # P1-06：外部 PATH 上的 2 字节伪 PE ("MZ") 被 _is_valid_pe 拒绝，完整 PE 头则放行
+    fake_ext_ffmpeg = tmp_path / "ext" / "ffmpeg.exe"
+    fake_ext_ffmpeg.parent.mkdir()
+    fake_ext_ffmpeg.write_bytes(b"MZ")
+    monkeypatch.setattr(shutil, "which", lambda name: str(fake_ext_ffmpeg) if name == "ffmpeg" else None)
+    assert manager.find_binary("ffmpeg") is None
+    real_pe = bytearray(b"MZ" + b"\x00" * 62 + b"PE\x00\x00")
+    real_pe[0x3C:0x40] = (64).to_bytes(4, "little")
+    fake_ext_ffmpeg.write_bytes(bytes(real_pe))
+    assert manager.find_binary("ffmpeg") == fake_ext_ffmpeg

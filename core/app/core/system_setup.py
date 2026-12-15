@@ -16,6 +16,7 @@ from urllib.parse import urlsplit
 
 from pydantic import AnyHttpUrl, BaseModel
 
+from app.config import validate_qbit_path
 from app.core import proxy
 from app.core.models import AppSettings, EngineStatus, EngineType
 from app.db import Database
@@ -231,24 +232,33 @@ def _download_directory(settings: AppSettings, *, check_write: bool = False) -> 
 
 
 def _find_executable(manager: EngineManager, name: str, settings: AppSettings | None = None) -> Path | None:
-    """查找引擎目录、已保存路径、PATH 和 qBittorrent 的常见安装位置。"""
+    """查找引擎目录、已保存路径、PATH 和 qBittorrent 的常见安装位置（对 qBittorrent 强制 PE 校验）。"""
     if name == "qBittorrent" and settings and settings.qbit_path:
-        saved = Path(settings.qbit_path)
-        if saved.suffix.casefold() == ".exe" and saved.is_file():
-            return saved.absolute()
+        try:
+            return validate_qbit_path(settings.qbit_path, require_exists=True)
+        except (OSError, ValueError):
+            pass
     binary = manager.find_binary(name)
     if binary is not None and binary.suffix.casefold() == ".exe" and binary.is_file():
-        return binary
+        if name != "qBittorrent":
+            return binary
+        try:
+            return validate_qbit_path(str(binary), require_exists=True)
+        except (OSError, ValueError):
+            pass
     if name == "qBittorrent":
         for variable, subdir in (("ProgramFiles", ""), ("ProgramFiles(x86)", ""), ("LOCALAPPDATA", "Programs")):
             if root := os.environ.get(variable):
                 candidate = Path(root) / subdir / "qBittorrent" / "qbittorrent.exe"
-                if candidate.is_file():
-                    return candidate.absolute()
+                try:
+                    return validate_qbit_path(str(candidate), require_exists=True)
+                except (OSError, ValueError):
+                    continue
         if found := shutil.which("qbittorrent"):
-            candidate = Path(found).absolute()
-            if candidate.suffix.casefold() == ".exe" and candidate.is_file():
-                return candidate
+            try:
+                return validate_qbit_path(found, require_exists=True)
+            except (OSError, ValueError):
+                pass
     return None
 
 
@@ -698,8 +708,7 @@ async def import_engine(
     await asyncio.to_thread(_check_pe, source)
 
     if name == "qBittorrent":
-        if source.name.casefold() != "qbittorrent.exe":
-            raise ValueError("请选择 qBittorrent 的 qbittorrent.exe 程序")
+        source = validate_qbit_path(str(source), require_exists=True)
         async with manager.settings_write_lock:
             settings = await db.get_settings()
             settings.qbit_path = str(source)

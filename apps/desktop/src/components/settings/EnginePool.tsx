@@ -42,7 +42,7 @@ export function EnginePool({ form, detect }: { form: FormState; detect: ReactNod
   }
   async function test() {
     const d = form.draft;
-    const patch =
+    const rawPatch: Record<string, string | undefined> =
       name === 'aria2c'
         ? { aria2_rpc_url: d.aria2_rpc_url, aria2_rpc_secret: d.aria2_rpc_secret }
         : name === 'qBittorrent'
@@ -57,6 +57,11 @@ export function EnginePool({ form, detect }: { form: FormState; detect: ReactNod
             : name === 'BBDown'
               ? { bilibili_cookie: d.bilibili_cookie }
               : {};
+    const secretKeys = new Set(['aria2_rpc_secret', 'qbit_password', 'slskd_api_key', 'bilibili_cookie']);
+    // 脱敏空串不覆盖后端已保存的密钥；显式清除由 SecretField 的清空按钮完成
+    const patch = Object.fromEntries(
+      Object.entries(rawPatch).filter(([key, val]) => val !== undefined && !(secretKeys.has(key) && val === '')),
+    );
     const res = await configureEngine(name, patch, { testConnection: true });
     if (res.ok)
       form.update(

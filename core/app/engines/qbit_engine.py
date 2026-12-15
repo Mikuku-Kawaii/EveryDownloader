@@ -67,9 +67,15 @@ class QbitEngine(ManagedEngine):
 
     async def status_for(self, settings: AppSettings) -> EngineStatus:
         """显示本地安装状态与 WebUI 服务连接结果。"""
+        from app.config import validate_qbit_path
+
         status, version = await asyncio.gather(self.manager.binary_status(self.name), self._version(settings))
-        saved_path = Path(settings.qbit_path) if settings.qbit_path else None
-        resolved_path = str(saved_path) if saved_path and saved_path.is_file() else status.path
+        resolved_path: str | None = status.path
+        if settings.qbit_path:
+            try:
+                resolved_path = str(validate_qbit_path(settings.qbit_path, require_exists=True))
+            except (OSError, ValueError):
+                pass
         offline = "已找到 qBittorrent，请启动程序并检查 WebUI 连接设置" if resolved_path else _SETUP
         return status.model_copy(update={
             "installed": status.installed or bool(resolved_path) or version is not None,

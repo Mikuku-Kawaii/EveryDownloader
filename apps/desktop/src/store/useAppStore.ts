@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { api, ApiError, openPathInExplorer } from '@/api/client';
+import { api, ApiError } from '@/api/client';
 import { clearAllViewCache } from '@/utils/viewCache';
 import type {
   AccentName,
@@ -750,7 +750,6 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   systemOpen: async (targetType, target = '') => {
     try {
-      if (targetType === 'path' && target && (await openPathInExplorer(target))) return true;
       const res = await api.systemOpen(targetType, target);
       get().showToast(res.message, res.ok ? 'success' : 'warn');
       if (res.ok && targetType === 'app') {

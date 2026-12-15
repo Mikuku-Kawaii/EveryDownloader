@@ -94,6 +94,21 @@ export function CloudDirectory({
     select(next);
   };
   const visit = (id: string) => folder && void parse(folder.share_url, folder.passcode, account, id, false);
+const SENSITIVE_TASK_HEADERS = new Set(['cookie', 'authorization', 'proxy-authorization']);
+
+function stripSensitiveHeaders(headers?: Record<string, string>) {
+  const clean: Record<string, string> = {};
+  let stripped = false;
+  for (const [key, val] of Object.entries(headers || {})) {
+    if (SENSITIVE_TASK_HEADERS.has(key.toLowerCase())) {
+      stripped = true;
+      continue;
+    }
+    clean[key] = val;
+  }
+  return { clean, stripped };
+}
+
   const download = async (items: CloudFileEntry[]) => {
     if (!folder || resolving || !items.length) return;
     setResolving(true);
@@ -109,11 +124,16 @@ export function CloudDirectory({
           item,
         });
         if (!result.ok || !result.download_url) throw new Error(result.message || item.name + ' 暂时无法下载');
+        // 剥离 Cookie/Authorization，由后端按 share_url/account_id 在运行时重解析，避免明文凭据落盘
+        const { clean, stripped } = stripSensitiveHeaders(result.headers);
         files.push({
+          id: item.id,
+          extra: item.extra,
           path: result.filename,
           url: result.download_url,
-          headers: result.headers,
+          headers: clean,
           size_bytes: result.size_bytes,
+          requires_runtime_auth: stripped,
         });
       }
       const task = await enqueueTask({
@@ -122,7 +142,12 @@ export function CloudDirectory({
         provider: folder.platform,
         engine: 'http_tree',
         engine_badge: folder.platform_label,
-        payload: { files },
+        payload: {
+          files,
+          share_url: folder.share_url,
+          passcode: folder.passcode || '',
+          account_id: account || null,
+        },
         options: { selected_files: files.map((file) => file.path) },
       });
       if (task) select(new Set());

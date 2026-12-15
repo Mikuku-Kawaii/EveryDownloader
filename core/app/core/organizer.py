@@ -4,7 +4,7 @@ import filecmp
 import os
 import re
 import shutil
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Lock
@@ -15,6 +15,60 @@ from app.core.models import AppSettings, DownloadTask
 VIDEO_TYPES = {".mkv", ".mp4", ".m4v", ".webm", ".avi", ".mov", ".ts", ".flv"}
 _YEAR = re.compile(r"(?<!\d)((?:19|20)\d{2})(?!\d)")
 _PUBLISH_LOCK = Lock()
+_INFLIGHT_REFS: dict[Path, int] = {}
+_COMMIT_EPOCH: int = 0
+_EVICTED_FLOOR_EPOCH: int = 0
+_PATH_COMMIT_EPOCH: dict[Path, int] = {}
+
+
+def _reserve_inflight_locked(target: Path, reserve_paths: list[Path] | None) -> None:
+    """在持有 _PUBLISH_LOCK 时登记正在归档/复用的目标路径，防止并发任务清理误删。"""
+    if reserve_paths is None:
+        return
+    resolved = target.resolve()
+    _INFLIGHT_REFS[resolved] = _INFLIGHT_REFS.get(resolved, 0) + 1
+    reserve_paths.append(resolved)
+
+
+def current_ref_epoch() -> int:
+    """读取当前引用落盘提交代次，用于消除数据库查重与文件删除之间的并发时间窗。"""
+    with _PUBLISH_LOCK:
+        return _COMMIT_EPOCH
+
+
+def release_inflight_refs(paths: Iterable[Path]) -> None:
+    """在数据库持久化产物清单完成或归档异常退出后推进提交代次并释放内存保护引用。"""
+    global _COMMIT_EPOCH, _EVICTED_FLOOR_EPOCH
+    with _PUBLISH_LOCK:
+        for path in paths:
+            resolved = path.resolve()
+            _COMMIT_EPOCH += 1
+            # 先删后插保证 LRU 队尾顺序，防止既有路径更新代次后留在队首被误淘汰
+            _PATH_COMMIT_EPOCH.pop(resolved, None)
+            _PATH_COMMIT_EPOCH[resolved] = _COMMIT_EPOCH
+            if len(_PATH_COMMIT_EPOCH) > 4096:
+                oldest = next(iter(_PATH_COMMIT_EPOCH))
+                popped_epoch = _PATH_COMMIT_EPOCH.pop(oldest, 0)
+                if popped_epoch > _EVICTED_FLOOR_EPOCH:
+                    _EVICTED_FLOOR_EPOCH = popped_epoch
+            count = _INFLIGHT_REFS.get(resolved, 0)
+            if count <= 1:
+                _INFLIGHT_REFS.pop(resolved, None)
+            else:
+                _INFLIGHT_REFS[resolved] = count - 1
+
+
+def has_inflight_ref(path: Path, *, since_epoch: int | None = None) -> bool:
+    """判断路径是否正被并发归档引用，或在 since_epoch 之后刚提交数据库引用（调用方须持有 _PUBLISH_LOCK）。"""
+    resolved = path.resolve()
+    if _INFLIGHT_REFS.get(resolved, 0) > 0:
+        return True
+    if since_epoch is not None:
+        if since_epoch < _EVICTED_FLOOR_EPOCH:
+            return True
+        if _PATH_COMMIT_EPOCH.get(resolved, 0) > since_epoch:
+            return True
+    return False
 _EPISODE = re.compile(
     r"(?i)(?:\bS(?P<season>\d{1,2})\s*E|\bEP?\s*|\s+-\s*|第\s*(?=\d+\s*[话話集])|\[)"
     r"(?P<episode>\d{1,3})(?:v\d+)?(?:话|話|集|\])?(?!\w|\d)", re.ASCII
@@ -126,53 +180,93 @@ class MediaOrganizer:
         return safe_join(Path(settings.download_dir), *(sanitize_filename(str(part)) for part in parts))
 
     @staticmethod
-    def archive_file(source: Path, target: Path) -> Path:
-        """优先硬链接，跨盘时独占创建副本，保留下载源和已有的不同文件。"""
+    def archive_file_status(
+        source: Path, target: Path, *, reserve_paths: list[Path] | None = None
+    ) -> tuple[Path, bool]:
+        """优先硬链接，跨盘时独占创建副本；仅在实际创建新文件时返回 created=True，并可选登记并发保护引用。"""
         target.parent.mkdir(parents=True, exist_ok=True)
-        try:
+        for _attempt in range(2):
+            try:
+                with _PUBLISH_LOCK:
+                    os.link(source, target)
+                    _reserve_inflight_locked(target, reserve_paths)
+                return target, True
+            except FileExistsError:
+                pass
+            except OSError:
+                if not target.exists():
+                    # 先在目标卷写完副本，再发布文件；中途退出不会留下半个归档。
+                    with TemporaryDirectory(dir=target.parent) as scratch:
+                        copy = Path(scratch) / "copy"
+                        shutil.copy2(source, copy)
+                        with _PUBLISH_LOCK:
+                            if not target.exists():
+                                copy.rename(target)
+                                _reserve_inflight_locked(target, reserve_paths)
+                                return target, True
             with _PUBLISH_LOCK:
-                os.link(source, target)
-            return target
-        except FileExistsError:
-            pass
-        except OSError:
-            if not target.exists():
-                # 先在目标卷写完副本，再发布文件；中途退出不会留下半个归档。
-                with TemporaryDirectory(dir=target.parent) as scratch:
-                    copy = Path(scratch) / "copy"
-                    shutil.copy2(source, copy)
-                    with _PUBLISH_LOCK:
-                        if not target.exists():
-                            copy.rename(target)
-                            return target
-        if target.samefile(source) or filecmp.cmp(source, target, shallow=False):
-            return target
+                if not target.exists():
+                    continue
+                if target.samefile(source) or filecmp.cmp(source, target, shallow=False):
+                    _reserve_inflight_locked(target, reserve_paths)
+                    return target, False
+            raise FileExistsError(f"归档目录已有不同内容的文件：{target}")
         raise FileExistsError(f"归档目录已有不同内容的文件：{target}")
+
+    @staticmethod
+    def release_inflight_refs(paths: Iterable[Path]) -> None:
+        """释放本次归档在内存中登记的并发保护引用。"""
+        release_inflight_refs(paths)
+
+    @classmethod
+    def archive_file(cls, source: Path, target: Path) -> Path:
+        """优先硬链接，跨盘时独占创建副本，保留下载源和已有的不同文件。"""
+        path, _created = cls.archive_file_status(source, target)
+        return path
+
+    def organize_with_ownership(
+        self, task: DownloadTask, downloaded_path: Path, options: dict, settings: AppSettings,
+        *, companions: dict[Path, Path] | None = None, reserve_paths: list[Path] | None = None,
+    ) -> tuple[Path, list[Path], list[Path]]:
+        """归档单文件或目录树，分别返回归档主路径、新建独占文件路径及复用既有库文件路径。"""
+        source = checked_source(Path(settings.download_dir), downloaded_path)
+        directory = self.directory(task, source, options, settings)
+        if source.is_dir() and directory.is_relative_to(source):
+            if directory == source:
+                exclusive_dir = source.name == task.id or source.name.endswith(f"-{task.id}")
+                files = list(media_files(source))
+                if reserve_paths is not None:
+                    with _PUBLISH_LOCK:
+                        for item in files:
+                            _reserve_inflight_locked(item, reserve_paths)
+                return (directory, files, []) if exclusive_dir else (directory, [], files)
+            raise ValueError("归档目录不能位于源目录之内")
+        root = source if source.is_dir() else source.parent
+        directory.mkdir(parents=True, exist_ok=True)
+        companions = companions or {}
+        created_files: list[Path] = []
+        referenced_files: list[Path] = []
+        for file in media_files(source):
+            if file not in companions:
+                target = safe_join(directory, *(sanitize_filename(p) for p in file.relative_to(root).parts))
+                path, created = self.archive_file_status(file, target, reserve_paths=reserve_paths)
+                (created_files if created else referenced_files).append(path)
+        for name, prepared in companions.items():
+            target = safe_join(directory, *(sanitize_filename(p) for p in name.relative_to(root).parts))
+            path, created = self.archive_file_status(prepared, target, reserve_paths=reserve_paths)
+            (created_files if created else referenced_files).append(path)
+        result = directory if source.is_dir() else safe_join(directory, sanitize_filename(source.name))
+        return result, created_files, referenced_files
 
     def organize_with_artifacts(
         self, task: DownloadTask, downloaded_path: Path, options: dict, settings: AppSettings,
         *, companions: dict[Path, Path] | None = None,
     ) -> tuple[Path, list[Path]]:
-        """归档单文件或目录树，返回归档主路径及本次归档生成的全部独占文件路径。"""
-        source = checked_source(Path(settings.download_dir), downloaded_path)
-        directory = self.directory(task, source, options, settings)
-        if source.is_dir() and directory.is_relative_to(source):
-            if directory == source:
-                return directory, list(media_files(source))
-            raise ValueError("归档目录不能位于源目录之内")
-        root = source if source.is_dir() else source.parent
-        directory.mkdir(parents=True, exist_ok=True)
-        companions = companions or {}
-        archived: list[Path] = []
-        for file in media_files(source):
-            if file not in companions:
-                target = safe_join(directory, *(sanitize_filename(p) for p in file.relative_to(root).parts))
-                archived.append(self.archive_file(file, target))
-        for name, prepared in companions.items():
-            target = safe_join(directory, *(sanitize_filename(p) for p in name.relative_to(root).parts))
-            archived.append(self.archive_file(prepared, target))
-        result = directory if source.is_dir() else safe_join(directory, sanitize_filename(source.name))
-        return result, archived
+        """归档单文件或目录树，返回归档主路径及本次归档新建的独占文件路径。"""
+        result, created_files, _referenced = self.organize_with_ownership(
+            task, downloaded_path, options, settings, companions=companions
+        )
+        return result, created_files
 
     def organize(self, task: DownloadTask, downloaded_path: Path, options: dict, settings: AppSettings,
                  *, companions: dict[Path, Path] | None = None) -> Path:
