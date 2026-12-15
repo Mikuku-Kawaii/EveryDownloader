@@ -5,6 +5,13 @@ const RETRY_DELAYS = [650, 2400, 8000, 20000];
 
 const retries = new Set<() => void>();
 
+/** 优先取去掉发布组和标签后的首个文字，纯标签标题仍保留可辨认的首字。 */
+function coverGlyph(title: string) {
+  const cleaned = title.replace(/^(?:[^\p{L}\p{N}\[【(（]*[\[【(（][^\]】)）]{1,24}[\]】)）])+/u, '');
+  const glyph = /[\p{L}\p{N}]/u;
+  return cleaned.match(glyph)?.[0] ?? title.match(glyph)?.[0] ?? '♪';
+}
+
 function retryVisible() {
   if (!document.hidden) retries.forEach((retry) => retry());
 }
@@ -67,7 +74,7 @@ function Poster({ url, src, alt, className = 'art-cover-img', withScrim = true, 
 
   useEffect(() => { onFallbackChange?.(!source || state === 'failed'); }, [source, state, onFallbackChange]);
   if (!source || state === 'failed') {
-    return <span className="cover-fallback" role="img" aria-label={alt}>{Array.from(alt.trim())[0] || '♪'}</span>;
+    return <span className="cover-fallback" role="img" aria-label={alt}>{coverGlyph(alt)}</span>;
   }
   return <>
     {state === 'loading' && <div className="cover-shimmer" aria-hidden="true" />}

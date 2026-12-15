@@ -300,8 +300,19 @@ def _feed(bangumi_id: str, subgroup_id: str = "") -> str:
 
 
 def _asset(path: str, site: str = _SITE) -> str | None:
-    """将站内资源路径或 CDN 地址补全为 HTTP 地址。"""
-    return _http_url(urljoin(site + "/", path.strip())) if path.strip() else None
+    """将站内资源路径或 CDN 地址补全为 HTTP 地址，并修正 mikanime.tv 海报路径大小写跳转 404。"""
+    raw = path.strip()
+    if not raw:
+        return None
+    resolved = _http_url(urljoin(site + "/", raw))
+    if not resolved:
+        return None
+    parts = urlsplit(resolved)
+    host = (parts.hostname or "").lower()
+    if host in ("mikanime.tv", "mikanani.me") and parts.path.lower().startswith("/images/bangumi/"):
+        fixed_path = "/images/Bangumi/" + parts.path[len("/images/bangumi/"):]
+        return parts._replace(scheme="https", netloc="mikanani.me", path=fixed_path).geturl()
+    return resolved
 
 
 def _day_code(node: Tag) -> str:

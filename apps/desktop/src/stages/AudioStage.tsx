@@ -33,6 +33,9 @@ export function AudioStage({ active = true }: { active?: boolean }) {
   const { audio, asmr, podcasts } = useAppStore((s) => s.stageFilters);
   const enabled = useAppStore((s) => s.backendOnline) && active;
   const work = useAppStore((s) => s.asmrWorkId);
+  const missingYtDlp = useAppStore(
+    (s) => s.engines.length > 0 && !s.engines.some((e) => e.name === 'yt-dlp' && e.installed),
+  );
   const ready = useAppStore(
     (s) => s.settings.has_slskd_api_key && s.engines.some((e) => e.name === 'slskd' && e.installed),
   );
@@ -67,7 +70,10 @@ export function AudioStage({ active = true }: { active?: boolean }) {
   const selectedSources = lrc
     ? 'asmr_one'
     : provider === 'all'
-      ? sources[branch].filter((id) => id !== 'slskd' || ready).join(',')
+      ? sources[branch]
+          .filter((id) => id !== 'slskd' || ready)
+          .filter((id) => !(branch === 'asmr' && id === 'youtube' && missingYtDlp))
+          .join(',')
       : provider;
   const query = useMediaSearch(
     {
@@ -85,6 +91,8 @@ export function AudioStage({ active = true }: { active?: boolean }) {
   const rows = query.data?.items || [];
   const items = music ? rows : rows.filter((item) => matchesDuration(item.metadata.duration_text, spoken.duration));
   const connected = !failed && account?.status === 'connected';
+  const accountStatus = failed || !account ? '未连接' : connected ? '已登录' : account.status === 'expired' ? '已过期' : '未登录';
+  const loadingEmpty = query.loading && !items.length;
   return (
     <section className="workbench">
       <div className="stage-toolbar audio-tools">
@@ -115,16 +123,7 @@ export function AudioStage({ active = true }: { active?: boolean }) {
           statuses={query.data?.provider_status}
         />
         <button className={'badge dot ' + (connected ? 'success' : '')} onClick={() => openSettings('cloud')}>
-          网易云
-          {failed
-            ? '未连接'
-            : connected
-              ? '已登录'
-              : account?.status === 'expired'
-                ? '已过期'
-                : account
-                  ? '未登录'
-                  : '账号'}
+          网易云 · {accountStatus}
         </button>
         <button className={'badge dot soul ' + (ready ? 'success' : '')} onClick={() => openSettings('engines')}>
           Soulseek {ready ? '就绪' : '未就绪'}
@@ -144,14 +143,13 @@ export function AudioStage({ active = true }: { active?: boolean }) {
             <h2>{titles[branch]}</h2>
             <small>{items.length} 部作品</small>
           </div>
-          {failed && (
+          {failed && !loadingEmpty && (
             <InlineAlert level="warn" actions={[{ label: '重试', onClick: () => reload(refresh + 1) }]}>
               暂时无法读取音乐账号
             </InlineAlert>
           )}
-          <QueryNotice query={query} empty={!items.length} />
-          {query.loading && !items.length && <GridSkeleton />}
-          <div className="audio-grid">
+          {loadingEmpty ? <GridSkeleton /> : <QueryNotice query={query} empty={!items.length} />}
+          {!!items.length && <div className="audio-grid">
             {items.map((item) => {
               const meta = item.metadata;
               const label = accessLabel(item);
@@ -222,7 +220,7 @@ export function AudioStage({ active = true }: { active?: boolean }) {
                 </article>
               );
             })}
-          </div>
+          </div>}
           <SearchPages {...query} count={rows.length} />
         </div>
         {branch === 'asmr' && work && <AsmrTreeDrawer key={work} id={work} active={enabled} />}

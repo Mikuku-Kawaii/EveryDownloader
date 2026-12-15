@@ -9,6 +9,7 @@ import { CoverImage } from './CoverImage';
 import { DenseTorrentRow } from './MediaTools';
 import { BangumiDetailSkeleton } from './Skeleton';
 import { InspectorPanel } from './ui/InspectorPanel';
+import { Select } from './ui/Select';
 import { InlineAlert } from './ui/InlineAlert';
 import { EmptyState } from './ui/EmptyState';
 
@@ -128,19 +129,19 @@ export function AnimeDetails({
             ))}
           </div>
           <div className="line">
-            <select aria-label="分集画质" value={quality} onChange={(e) => setQuality(e.target.value)}>
-              <option value="">全部画质</option>
-              <option value="(2160[Pp]|4[Kk])">4K</option>
-              <option value="1080[Pp]">1080P</option>
-              <option value="720[Pp]">720P</option>
-            </select>
-            <select aria-label="分集语言" value={lang} onChange={(e) => setLang(e.target.value)}>
-              <option value="">全部语言</option>
-              <option value="(简|CHS|GB)">简体中文</option>
-              <option value="(繁|CHT|BIG5)">繁体中文</option>
-              <option value="(双语|雙語|简日|繁日)">双语</option>
-              <option value="(英|ENG)">英文</option>
-            </select>
+            <Select size="sm" ariaLabel="分集画质" value={quality} onChange={setQuality} options={[
+              { value: '', label: '全部画质' },
+              { value: '(2160[Pp]|4[Kk])', label: '4K' },
+              { value: '1080[Pp]', label: '1080P' },
+              { value: '720[Pp]', label: '720P' },
+            ]} />
+            <Select size="sm" ariaLabel="分集语言" value={lang} onChange={setLang} options={[
+              { value: '', label: '全部语言' },
+              { value: '(简|CHS|GB)', label: '简体中文' },
+              { value: '(繁|CHT|BIG5)', label: '繁体中文' },
+              { value: '(双语|雙語|简日|繁日)', label: '双语' },
+              { value: '(英|ENG)', label: '英文' },
+            ]} />
             <button
               className="ml-button sm ghost"
               onClick={() => {

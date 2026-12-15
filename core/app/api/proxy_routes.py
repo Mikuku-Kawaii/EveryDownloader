@@ -1,7 +1,9 @@
 """公网封面与图片安全代理路由（支持显式代理远端解析与 Fake-IP 识别）。"""
 
 import asyncio
+import importlib.util
 import socket
+import zlib
 from ipaddress import IPv4Address, IPv6Address, ip_address, ip_network
 from time import monotonic
 from typing import Annotated, Any
@@ -22,6 +24,50 @@ _IMAGE_ACCEPT = "image/avif,image/webp,image/apng,image/*,*/*;q=0.8"
 _TUN_FAKE_IP_NET = ip_network("198.18.0.0/15")
 # Teredo 的前 32 位标识协议，后 32 位是服务器 IPv4。全零服务器无法路由。
 _TEREDO_WITHOUT_SERVER = ip_network("2001::/64")
+
+_IMAGE_REFERERS: tuple[tuple[tuple[str, ...], str], ...] = (
+    (("hdslb.com", "bilibili.com"), "https://www.bilibili.com/"),
+    (("mikanani.me", "mikanime.tv"), "https://mikanani.me/"),
+    (("lain.bgm.tv", "bgm.tv", "chii.in"), "https://bgm.tv/"),
+    (("doubanio.com",), "https://movie.douban.com/"),
+    (("music.126.net",), "https://music.163.com/"),
+    (("y.gtimg.cn",), "https://y.qq.com/"),
+    (("dlsite.jp",), "https://www.dlsite.com/"),
+    (("nimg.jp", "nicovideo.jp"), "https://www.nicovideo.jp/"),
+)
+
+
+def _normalize_image_url(url: httpx.URL) -> httpx.URL:
+    """修正已知站点的大小写跳转陷阱（如 mikanime.tv 会 301 到全小写导致 mikanani.me 404）。"""
+    host = url.raw_host.decode("ascii").rstrip(".").lower() if url.raw_host else ""
+    if url.scheme == "https" and host in ("mikanime.tv", "mikanani.me") and url.path.lower().startswith("/images/bangumi/"):
+        fixed_path = "/images/Bangumi/" + url.path[len("/images/bangumi/"):]
+        return url.copy_with(host="mikanani.me", path=fixed_path)
+    return url
+
+
+def _referer_for_host(host: str) -> str | None:
+    """按图片宿主域名返回防盗链所需 Referer。"""
+    lowered = host.lower()
+    for domains, referer in _IMAGE_REFERERS:
+        if any(lowered == domain or lowered.endswith("." + domain) for domain in domains):
+            return referer
+    return None
+
+
+def _sniff_image_type(head: bytes) -> str | None:
+    """根据文件魔数识别上游声明为 octet-stream 的常见图片格式。"""
+    if head.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if head.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if len(head) >= 12 and head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        return "image/webp"
+    if head.startswith((b"GIF87a", b"GIF89a")):
+        return "image/gif"
+    if len(head) >= 12 and head[4:8] == b"ftyp" and head[8:12] in (b"avif", b"avis", b"mif1"):
+        return "image/avif"
+    return None
 
 
 async def _public_image_address(url: httpx.URL, *, has_proxy: bool = False) -> tuple[str | None, bool]:
@@ -87,20 +133,83 @@ async def _public_image_address(url: httpx.URL, *, has_proxy: bool = False) -> t
     return str(min(public_addresses, key=lambda address: address.version)), False
 
 
+async def _read_bounded_image(upstream: httpx.Response, encoding: str) -> bytes:
+    """按严格 8 MiB 输出预算流式读取或增量解压图片响应，拒绝不支持编码与解压炸弹。"""
+    if encoding in ("", "identity"):
+        data = bytearray()
+        async for chunk in upstream.aiter_raw():
+            if len(data) + len(chunk) > _IMAGE_MAX_BYTES:
+                raise ApiError(413, "IMAGE_TOO_LARGE", "图片大小超过 8 MiB")
+            data.extend(chunk)
+        return bytes(data)
+
+    if encoding == "br":
+        if importlib.util.find_spec("brotli") is None and importlib.util.find_spec("brotlicffi") is None:
+            raise ApiError(502, "INVALID_IMAGE_ENCODING", "远端返回了不支持的图片传输编码")
+        mod_name = "brotli" if importlib.util.find_spec("brotli") is not None else "brotlicffi"
+        br_mod = __import__(mod_name)
+        decompressor = br_mod.Decompressor()
+        data = bytearray()
+        try:
+            async for chunk in upstream.aiter_raw():
+                out = decompressor.process(chunk)
+                if len(data) + len(out) > _IMAGE_MAX_BYTES:
+                    raise ApiError(413, "IMAGE_TOO_LARGE", "图片大小超过 8 MiB")
+                data.extend(out)
+        except Exception as exc:
+            if isinstance(exc, ApiError):
+                raise
+            raise ApiError(502, "INVALID_IMAGE_ENCODING", "图片 Brotli 解压失败") from exc
+        return bytes(data)
+
+    if encoding in ("gzip", "deflate"):
+        wbits = 16 + zlib.MAX_WBITS if encoding == "gzip" else zlib.MAX_WBITS
+        decomp = zlib.decompressobj(wbits)
+        data = bytearray()
+        tried_raw_deflate = False
+        try:
+            async for chunk in upstream.aiter_raw():
+                if not chunk:
+                    continue
+                remaining = _IMAGE_MAX_BYTES - len(data)
+                try:
+                    out = decomp.decompress(chunk, remaining + 1)
+                except zlib.error:
+                    if encoding == "deflate" and not tried_raw_deflate and len(data) == 0:
+                        tried_raw_deflate = True
+                        decomp = zlib.decompressobj(-zlib.MAX_WBITS)
+                        out = decomp.decompress(chunk, remaining + 1)
+                    else:
+                        raise
+                if len(out) > remaining or decomp.unconsumed_tail:
+                    raise ApiError(413, "IMAGE_TOO_LARGE", "图片大小超过 8 MiB")
+                data.extend(out)
+            remaining = _IMAGE_MAX_BYTES - len(data)
+            tail = decomp.flush(remaining + 1)
+            if len(tail) > remaining:
+                raise ApiError(413, "IMAGE_TOO_LARGE", "图片大小超过 8 MiB")
+            data.extend(tail)
+        except zlib.error as exc:
+            raise ApiError(502, "INVALID_IMAGE_ENCODING", "图片压缩流解码失败") from exc
+        return bytes(data)
+
+    raise ApiError(502, "INVALID_IMAGE_ENCODING", "远端返回了不支持的图片传输编码")
+
+
 async def _fetch_image(url: httpx.URL, settings: AppSettings) -> tuple[bytes, str]:
     """逐跳检查目标，使用已校验的域名或固定 IP 下载受大小限制的图片。"""
     proxy_url = settings.active_proxy_url
     proxy_scheme = httpx.URL(proxy_url).scheme.lower() if proxy_url else ""
     has_explicit_proxy = proxy_scheme in ("http", "https", "socks5", "socks5h")
+    url = _normalize_image_url(url)
 
     for _ in range(6):
+        url = _normalize_image_url(url)
         address, keep_domain = await _public_image_address(url, has_proxy=has_explicit_proxy)
         host = url.raw_host.decode("ascii").rstrip(".")
         headers = {"Accept": _IMAGE_ACCEPT, "Accept-Encoding": "identity"}
-        if any(host == domain or host.endswith("." + domain) for domain in ("hdslb.com", "bilibili.com")):
-            headers["Referer"] = "https://www.bilibili.com/"
-        elif any(host == domain or host.endswith("." + domain) for domain in ("mikanani.me", "mikanime.tv")):
-            headers["Referer"] = "https://mikanani.me/"
+        if referer := _referer_for_host(host):
+            headers["Referer"] = referer
 
         if keep_domain:
             request_url = url
@@ -121,11 +230,11 @@ async def _fetch_image(url: httpx.URL, settings: AppSettings) -> tuple[bytes, st
                 extensions = {"sni_hostname": host}
 
         # 每跳独立建连，避免同一 IP 上的多个域名共用已建立的 TLS 会话。
-        async with build_http_client(settings, timeout=8.0) as client, client.stream(
+        async with build_http_client(settings, timeout=10.0) as client, client.stream(
             "GET", request_url, headers=headers, extensions=extensions, follow_redirects=False,
         ) as upstream:
             if upstream.has_redirect_location:
-                url = url.join(upstream.headers["location"])
+                url = _normalize_image_url(url.join(upstream.headers["location"]))
                 continue
             upstream.raise_for_status()
             declared_size = upstream.headers.get("content-length")
@@ -136,16 +245,17 @@ async def _fetch_image(url: httpx.URL, settings: AppSettings) -> tuple[bytes, st
                 except ValueError:
                     pass
             media_type = upstream.headers.get("content-type", "").split(";", 1)[0].strip().lower()
-            if not media_type.startswith("image/"):
+            is_octet = media_type in ("", "application/octet-stream", "binary/octet-stream")
+            if not media_type.startswith("image/") and not is_octet:
                 raise ApiError(415, "INVALID_IMAGE_TYPE", "远端响应不是图片")
-            if upstream.headers.get("content-encoding", "identity").strip().lower() != "identity":
-                raise ApiError(502, "INVALID_IMAGE_ENCODING", "远端返回了不支持的图片传输编码")
-            data = bytearray()
-            async for chunk in upstream.aiter_bytes():
-                if len(data) + len(chunk) > _IMAGE_MAX_BYTES:
-                    raise ApiError(413, "IMAGE_TOO_LARGE", "图片大小超过 8 MiB")
-                data.extend(chunk)
-            return bytes(data), media_type
+            encoding = upstream.headers.get("content-encoding", "").strip().lower()
+            payload = await _read_bounded_image(upstream, encoding)
+            if is_octet:
+                sniffed = _sniff_image_type(payload[:16])
+                if not sniffed:
+                    raise ApiError(415, "INVALID_IMAGE_TYPE", "远端响应不是图片")
+                media_type = sniffed
+            return payload, media_type
     raise ApiError(502, "IMAGE_REDIRECT_LIMIT", "图片服务器重定向次数过多")
 
 
@@ -175,7 +285,7 @@ async def image_proxy(
             available = await asyncio.to_thread(cache.get, url, now_monotonic=monotonic())
             if available is not None:
                 return available
-            async with asyncio.timeout(12):
+            async with asyncio.timeout(15):
                 data, media_type = await _fetch_image(httpx.URL(url), settings)
             await finish(asyncio.to_thread(
                 cache.put, url, data, media_type, now_monotonic=monotonic(), generation=generation,

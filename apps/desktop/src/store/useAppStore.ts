@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import { api, ApiError } from '@/api/client';
-import { clearAllViewCache } from '@/utils/viewCache';
+import { clearAllViewCache, viewGeneration } from '@/utils/viewCache';
 import type {
   AccentName,
   AppSettings,
@@ -221,6 +221,14 @@ interface AppState {
 }
 
 let toastSeq = 0;
+let providerRequest = 0;
+
+/** 客户端记录完整设置时可能已清过缓存，避免同一次代理切换重复拉取。 */
+function refreshProxyViews(generation: number) {
+  if (viewGeneration() === generation) clearAllViewCache();
+  useAppStore.setState({ providerHealthSnapshot: null, sourceReports: {} });
+  void useAppStore.getState().refreshProviders();
+}
 
 /** 仅在旧版服务缺少 PATCH 端点时降级，保留校验失败的错误码。 */
 async function patchPreferences(patch: Partial<AppSettings>) {
@@ -300,7 +308,8 @@ export const useAppStore = create<AppState>((set, get) => ({
     const { systemProxyAddress, settings } = get();
     if (systemProxyAddress === address) return;
     set({ systemProxyAddress: address });
-    if (systemProxyAddress !== null && settings.proxy_enabled && settings.proxy_follow_system) clearAllViewCache();
+    if (systemProxyAddress !== null && settings.proxy_enabled && settings.proxy_follow_system)
+      refreshProxyViews(viewGeneration());
   },
   engines: [],
 
@@ -321,12 +330,13 @@ export const useAppStore = create<AppState>((set, get) => ({
     set({ activeStage: 'settings', settingsSection, sniffResult: null, contextMenu: null }),
   setContextMenu: (contextMenu) => set({ contextMenu }),
   refreshProviders: async () => {
+    const request = ++providerRequest;
     try {
       const snapshot = await api.providersHealth();
-      set({ providerHealthSnapshot: snapshot });
+      if (request === providerRequest) set({ providerHealthSnapshot: snapshot });
     } catch {
       // 兼容旧版服务，使用各检索接口返回的逐源回执。
-      if (!get().providerHealthSnapshot) {
+      if (request === providerRequest && !get().providerHealthSnapshot) {
         await Promise.allSettled(
           ['anime', 'movie', 'audio'].map(async (category) => {
             const response = await api.search({
@@ -334,7 +344,7 @@ export const useAppStore = create<AppState>((set, get) => ({
               q: '',
               refresh: !!Object.keys(get().sourceReports).length,
             });
-            get().recordSources(response.provider_status);
+            if (request === providerRequest) get().recordSources(response.provider_status);
           }),
         );
       }
@@ -632,8 +642,11 @@ export const useAppStore = create<AppState>((set, get) => ({
             value !== get().settings[key as keyof AppSettings],
         ),
       );
+      const generation = viewGeneration();
       const saved = await patchPreferences(patch);
       set((s) => ({ settings: { ...saved, theme: s.themePref, accent: s.accent } }));
+      if ('proxy_enabled' in patch || 'proxy_follow_system' in patch || 'proxy_url' in patch)
+        refreshProxyViews(generation);
       get().showToast('设置已保存至本地数据库', 'success');
       return true;
     } catch (err) {
@@ -645,6 +658,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   toggleProxyQuick: async () => {
     const { backendOnline, settings } = get();
     if (!backendOnline) return;
+    const generation = viewGeneration();
     try {
       const saved = await patchPreferences({
         proxy_enabled: !settings.proxy_enabled,
@@ -657,6 +671,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           proxy_follow_system: saved.proxy_follow_system,
         },
       }));
+      refreshProxyViews(generation);
       get().showToast(
         saved.proxy_enabled
           ? saved.proxy_follow_system

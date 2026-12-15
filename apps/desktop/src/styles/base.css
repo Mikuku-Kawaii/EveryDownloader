@@ -6,10 +6,13 @@
   accent-color: var(--accent);
 }
 [hidden] { display: none !important; }
+:root.ed-theme-switching *,
+:root.ed-theme-switching *::before,
+:root.ed-theme-switching *::after { transition-duration: 0s !important; }
 ::selection { background: var(--active); color: var(--accent-text); }
 ::placeholder { opacity: 1; color: var(--mute); }
 button { padding: 0; border: 0; background: transparent; }
-button, input, select, textarea { -webkit-app-region: no-drag; }
+button, input, textarea { -webkit-app-region: no-drag; }
 input, textarea { caret-color: var(--accent); }
 button svg { flex-shrink: 0; }
 h1, h2 { font-size: var(--size-section); font-weight: 600; }
@@ -34,7 +37,7 @@ h3 { font-size: var(--size-body); }
 
 *, *::before, *::after { box-sizing: border-box; }
 html, body, #root { height: 100%; margin: 0; overflow: hidden; }
-button, input, select, textarea { font: inherit; color: inherit; }
+button, input, textarea { font: inherit; color: inherit; }
 button { cursor: pointer; }
 button:disabled { cursor: not-allowed; opacity: 0.48; }
 h1, h2, h3, p { margin: 0; }

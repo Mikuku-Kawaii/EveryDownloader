@@ -14,21 +14,34 @@ const placeholders: Record<SearchableStage, string> = {
   archives: '搜索公开资源，或粘贴网盘分享文案',
 };
 
+const scopeNames: Record<SearchableStage, string> = {
+  home: '全站', anime: '动画', movie: '影视', audio: '音乐', asmr: '音声', podcasts: '播客', archives: '公开库',
+};
+
 export function OmniSearch() {
   const active = useAppStore((s) => s.activeStage);
   const branch = useAppStore((s) => s.audioBranch);
   const scope: SearchableStage = active === 'audio' && branch !== 'albums' ? branch
     : active === 'anime' || active === 'audio' || active === 'movie' || active === 'archives' ? active : 'home';
-  const value = useAppStore((s) => s.stageInputs[scope]);
+  const scratchMode = active === 'transfers' || active === 'settings' || active === 'sniffer';
+  const [scratch, setScratch] = useState('');
+  const stageValue = useAppStore((s) => s.stageInputs[scope]);
+  const value = scratchMode ? scratch : stageValue;
   const input = useRef<HTMLInputElement>(null);
-  const setValue = useAppStore((s) => s.setStageInput);
+  const setStageInput = useAppStore((s) => s.setStageInput);
   const submit = useAppStore((s) => s.submitStageSearch);
   const result = useAppStore((s) => s.sniffResult);
   const setResult = useAppStore((s) => s.setSniffResult);
   const navigate = useAppStore((s) => s.setActiveStage);
   const [focused, setFocused] = useState(false);
+  const [choicesDismissed, setChoicesDismissed] = useState(false);
   const [composing, setComposing] = useState(false);
   const ticket = useRef(0);
+
+  useEffect(() => {
+    setScratch('');
+    setChoicesDismissed(false);
+  }, [active, branch]);
 
   useEffect(() => {
     const current = ++ticket.current;
@@ -42,18 +55,34 @@ export function OmniSearch() {
     return () => { ++ticket.current; window.clearTimeout(timer); };
   }, [active, value, scope, focused, composing, setResult]);
 
+  const setValue = (text: string) => {
+    setChoicesDismissed(false);
+    if (scratchMode) {
+      setScratch(text);
+      setResult(null);
+    } else setStageInput(scope, text);
+  };
   const dismiss = () => {
     ++ticket.current;
-    setResult(null);
-    setValue(scope, '');
+    setChoicesDismissed(false);
+    setValue('');
     input.current?.focus();
+  };
+  const finishSubmit = () => {
+    ++ticket.current;
+    setFocused(false);
+    setChoicesDismissed(true);
+    setResult(null);
+    input.current?.blur();
+    if (document.activeElement instanceof HTMLElement && input.current?.form?.contains(document.activeElement)) {
+      document.activeElement.blur();
+    }
   };
   const search = (global = false) => {
     const target = global ? 'home' : scope;
+    finishSubmit();
     submit(target, value);
     if (target === 'home') navigate('home');
-    setResult(null);
-    input.current?.blur();
   };
 
   return <form role="search" className="omni-search" onFocus={() => setFocused(true)}
@@ -63,7 +92,7 @@ export function OmniSearch() {
       e.preventDefault();
       ++ticket.current;
       if (result) { setResult(null); input.current?.focus(); }
-      else input.current?.blur();
+      else finishSubmit();
     }}
     onSubmit={async (event) => {
       event.preventDefault();
@@ -72,16 +101,32 @@ export function OmniSearch() {
       const sniff = result ?? (looksLikeLink(value) ? await sniffLink(value) : null);
       if (ticket.current !== current) return;
       if (sniff) {
-        dismiss();
+        finishSubmit();
+        setValue('');
         openSniffResult(sniff, value);
       } else search();
     }}>
     <Search size={16} aria-hidden />
+    <span className="omni-scope">{scopeNames[scope]}</span>
     <input id="omni-search" aria-label="全局搜索或粘贴链接" aria-keyshortcuts="Control+k" autoComplete="off"
       spellCheck={false} ref={input} value={value} placeholder={placeholders[scope]}
+      onFocus={() => setChoicesDismissed(false)}
+      onMouseDown={() => setChoicesDismissed(false)}
       onCompositionStart={() => setComposing(true)} onCompositionEnd={() => setComposing(false)}
-      onChange={(event) => setValue(scope, event.target.value)}
+      onChange={(event) => setValue(event.target.value)}
       onKeyDown={(e) => {
+        if (e.key === 'Escape' && !e.nativeEvent.isComposing) {
+          e.preventDefault();
+          e.stopPropagation();
+          ++ticket.current;
+          setChoicesDismissed(true);
+          if (result) {
+            setResult(null);
+          } else {
+            finishSubmit();
+          }
+          return;
+        }
         if (e.key === 'Enter' && e.ctrlKey && !e.nativeEvent.isComposing && !result) {
           e.preventDefault();
           search(true);
@@ -89,14 +134,14 @@ export function OmniSearch() {
       }} />
     {value && <button type="button" className="icon-btn-30" aria-label="清空搜索" onClick={() => {
       dismiss();
-      submit(scope, '');
+      if (!scratchMode) submit(scope, '');
     }}><X /></button>}
     <kbd>Ctrl+K</kbd>
     {focused && result && <div className="sniff-popup" role="region" aria-label="链接操作">
       <header><strong>{result.title}</strong><span className="badge info">{result.engine_badge}</span></header>
       <SniffActions result={result} text={value} dismiss={dismiss} />
     </div>}
-    {focused && scope !== 'home' && value.trim() && !result && !looksLikeLink(value) && !composing &&
+    {focused && scope !== 'home' && !choicesDismissed && value.trim() && !result && !looksLikeLink(value) && !composing &&
       <div className="sniff-popup search-choices">
         <button type="submit">在本页搜索<kbd>Enter</kbd></button>
         <button type="button" onClick={() => search(true)}>在首页融合搜索<kbd>Ctrl+Enter</kbd></button>

@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Tv } from 'lucide-react';
 import { loadBangumiWeek } from '@/api/client';
 import { CoverImage } from '@/components/CoverImage';
 import { AnimeDetails, RssList } from '@/components/AnimeDetails';
@@ -9,7 +8,7 @@ import { SearchPages } from '@/components/SearchPages';
 import { GridSkeleton, RowsSkeleton } from '@/components/Skeleton';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { InlineAlert } from '@/components/ui/InlineAlert';
-import { InspectorPanel } from '@/components/ui/InspectorPanel';
+import { Select } from '@/components/ui/Select';
 import { useAppStore } from '@/store/useAppStore';
 import type { BangumiListResponse } from '@/types/api';
 import { useViewQuery } from '@/utils/useViewQuery';
@@ -109,30 +108,27 @@ export function AnimeStage({ active = true }: { active?: boolean }) {
                 </button>
               ))}
             </div>
-            <select className="day-select" aria-label="放送日" value={day} onChange={(e) => setDay(e.target.value)}>
-              {Object.entries(days).map(([key, label]) => (
-                <option key={key} value={key}>
-                  {label}
-                  {today === key ? ' · 今日' : ''}
-                </option>
-              ))}
-            </select>
-            <select
-              aria-label="季度"
+            <Select
+              size="sm" className="day-select" ariaLabel="放送日" value={day} onChange={setDay}
+              options={Object.entries(days).map(([value, label]) => ({
+                value, label, badge: today === value ? '今日' : undefined,
+              }))}
+            />
+            <Select
+              size="sm" ariaLabel="季度"
               disabled={!!q}
               value={season}
-              onChange={(e) => {
-                setSeason(e.target.value);
+              onChange={(value) => {
+                setSeason(value);
                 select('');
               }}
-            >
-              <option value="">{q ? '搜索结果' : '本季'}</option>
-              {seasons.map((v) => (
-                <option key={v} value={v}>
-                  {v.replace(/-Q([1-4])/, (_, n) => ' ' + '冬春夏秋'[Number(n) - 1] + '季')}
-                </option>
-              ))}
-            </select>
+              options={[
+                { value: '', label: q ? '搜索结果' : '本季' },
+                ...seasons.map((value) => ({
+                  value, label: value.replace(/-Q([1-4])/, (_, n) => ' ' + '冬春夏秋'[Number(n) - 1] + '季'),
+                })),
+              ]}
+            />
             <FilterPopoverButton stage="wall" />
             <Refresh busy={week.loading} onClick={week.refresh} />
           </>
@@ -159,6 +155,7 @@ export function AnimeStage({ active = true }: { active?: boolean }) {
               <small>
                 {cards.length} 部 · {cards.filter((c) => c.updated_today).length} 部今日更新
               </small>
+              {!picked && !!cards.length && <small className="muted push-hint">点击任意番剧查看字幕组与分集</small>}
             </div>
             {(week.error || week.data?.is_fallback) && (
               <InlineAlert level="warn" actions={[{ label: '刷新', onClick: week.refresh }]}>
@@ -196,7 +193,7 @@ export function AnimeStage({ active = true }: { active?: boolean }) {
               </div>
             )}
           </div>
-          {picked ? (
+          {picked && (
             <AnimeDetails
               id={selected}
               key={`${week.data?.source || 'auto'}:${selected}`}
@@ -204,10 +201,6 @@ export function AnimeStage({ active = true }: { active?: boolean }) {
               active={enabled}
               close={() => select('')}
             />
-          ) : (
-            <InspectorPanel title="番剧详情">
-              <EmptyState icon={Tv} title="选择一部番剧" description="筛选字幕组、下载分集或订阅 RSS。" />
-            </InspectorPanel>
           )}
         </div>
       )}

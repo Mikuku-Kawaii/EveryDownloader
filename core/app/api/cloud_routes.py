@@ -207,8 +207,9 @@ async def resolve_cloud_download(body: CloudResolveRequest, services: Services) 
 async def _resources(
     services: Services, settings: AppSettings, refresh: bool, cache_parameters: tuple[str, ...],
     empty: _ResourceResponse, load: Callable[[], Awaitable[_ResourceResponse]],
+    *, timeout: float | None = None, timeout_message: str = "请求超时，已跳过慢源",
 ) -> _ResourceResponse:
-    """复用新鲜资源查询结果，上游失败时返回同一服务的最近成功结果。"""
+    """复用新鲜资源查询结果，上游失败或超时时回退同一服务的最近成功结果。"""
     upstream = () if cache_parameters[0] == "library" else (settings.cloud_search_endpoint,)
     key = api_cache_key(settings, *cache_parameters, provider_settings=upstream)
     response_type = type(empty)
@@ -230,7 +231,16 @@ async def _resources(
             services.api_cache.set("cloud-resource-fallback", key, response, ttl_seconds=86400)
         return response, 15 if response.is_fallback else 300
 
-    return await asyncio.shield(services.api_cache.refresh("cloud-resources", key, fetch))
+    task = services.api_cache.refresh("cloud-resources", key, fetch)
+    if timeout is None:
+        return await asyncio.shield(task)
+    try:
+        return await asyncio.wait_for(asyncio.shield(task), timeout=timeout)
+    except TimeoutError:
+        cached = services.api_cache.get("cloud-resource-fallback", key)
+        if isinstance(cached, response_type):
+            return cached.model_copy(update={"is_fallback": True, "message": timeout_message + "，已显示最近获取的结果。"})
+        return empty.model_copy(update={"is_fallback": True, "message": timeout_message})
 
 
 def _covers(request: Request, services: Services, items: list[CloudResourceHit]) -> list[CloudResourceHit]:
@@ -241,20 +251,34 @@ def _covers(request: Request, services: Services, items: list[CloudResourceHit])
     ]
 
 
-async def _library(services, settings, refresh, platform, keyword="") -> CloudSearchResponse:
-    """同一公开来源在资源广场和单独筛选时共用缓存。"""
-    return await _resources(services, settings, refresh, ("library", platform, keyword), CloudSearchResponse(),
-                            lambda: search_library(settings, platform, keyword))
+async def _library(
+    services, settings, refresh, platform, keyword="", *, timeout: float | None = 6.0,
+) -> CloudSearchResponse:
+    """同一公开来源在资源广场和单独筛选时共用缓存，并为聚合目录提供限时与旧缓存兜底。"""
+    return await _resources(
+        services, settings, refresh, ("library", platform, keyword), CloudSearchResponse(),
+        lambda: search_library(settings, platform, keyword),
+        timeout=timeout,
+    )
+
+
+async def _bounded_catalog(services, settings, refresh: bool, *, timeout: float = 6.0) -> CloudCatalogResponse:
+    """为聚合推荐目录提供独立限时并支持回退历史快照。"""
+    return await _resources(
+        services, settings, refresh, ("catalog",), CloudCatalogResponse(),
+        lambda: load_catalog(settings, refresh=refresh),
+        timeout=timeout,
+        timeout_message="推荐服务响应较慢，已先行展示其余公开目录",
+    )
 
 
 @cloud_router.get("/resources/catalog")
 async def resource_catalog(request: Request, services: Services, refresh: bool = False) -> CloudCatalogResponse:
-    """并行读取文析推荐和公开文件库，各自保留最近成功目录。"""
+    """并行读取推荐目录和公开文件库，各自保留最近成功目录。"""
     settings = await services.db.get_settings()
     response, *libraries = await asyncio.gather(
-        _resources(services, settings, refresh, ("catalog",), CloudCatalogResponse(),
-                   lambda: load_catalog(settings, refresh=refresh)),
-        *(_library(services, settings, refresh, platform) for platform in LIBRARIES),
+        _bounded_catalog(services, settings, refresh),
+        *(_library(services, settings, refresh, platform, timeout=6.0) for platform in LIBRARIES),
     )
     popular = list(response.popular)
     categories = list(response.categories)
@@ -271,6 +295,18 @@ async def resource_catalog(request: Request, services: Services, refresh: bool =
     ], is_fallback=response.is_fallback or any(lib.is_fallback for lib in libraries), message=" ".join(messages) or None)
 
 
+async def _bounded_resource_search(
+    services, settings, refresh, keyword: str, selected: str, *, timeout: float | None = 6.0,
+) -> CloudSearchResponse:
+    """为聚合网盘关键词搜索增加限时并复用最近成功结果。"""
+    return await _resources(
+        services, settings, refresh, ("search", keyword, selected), CloudSearchResponse(),
+        lambda: search_resources(settings, keyword, selected, refresh=refresh),
+        timeout=timeout,
+        timeout_message="公开网盘服务响应较慢，已先展示其余资源库结果",
+    )
+
+
 @cloud_router.get("/resources/search")
 async def resource_search(
     request: Request, services: Services, q: str = Query(min_length=1), platform: str = "all", refresh: bool = False,
@@ -284,11 +320,12 @@ async def resource_search(
         raise ApiError(422, "INVALID_CLOUD_PLATFORM", "请选择有效的资源平台。")
     settings = await services.db.get_settings()
     if selected in LIBRARIES:
-        library = await _library(services, settings, refresh, selected, keyword)
+        library = await _library(services, settings, refresh, selected, keyword, timeout=None)
         return library.model_copy(update={"items": _covers(request, services, library.items)})
-    primary = _resources(services, settings, refresh, ("search", keyword, selected), CloudSearchResponse(),
-                         lambda: search_resources(settings, keyword, selected, refresh=refresh))
-    extras = [_library(services, settings, refresh, p, keyword) for p in LIBRARIES] if selected == "all" else []
+    primary = _bounded_resource_search(
+        services, settings, refresh, keyword, selected, timeout=6.0 if selected == "all" else None,
+    )
+    extras = [_library(services, settings, refresh, p, keyword, timeout=6.0) for p in LIBRARIES] if selected == "all" else []
     results = await asyncio.gather(primary, *extras)
     items = {item.url: item for group in results for item in group.items}
     messages = [group.message for group in results if group.message]

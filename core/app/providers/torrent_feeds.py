@@ -108,6 +108,9 @@ class AnimeFeedProvider(CatalogProvider):
             seen.add(dedup_key)
             identity = item_id(self.name, dedup_key)
             size = _nonnegative_int(attachment.get("length") or _text(row, "contentLength"))
+            if size is not None and size <= 1024:
+                # 部分 RSS 源（如动漫花园）缺省填 length="1"，不应误显示为 1 B
+                size = None
             payload = MediaDownloadPayload(magnet=magnet, torrent_url=torrent)
             date = _published_at(_text(row, "pubDate"))
             if music:

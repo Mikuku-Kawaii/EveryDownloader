@@ -8,6 +8,7 @@ import { deleteViewCache } from '@/utils/viewCache';
 import { useViewQuery } from '@/utils/useViewQuery';
 import { InlineAlert } from './ui/InlineAlert';
 import { EmptyState } from './ui/EmptyState';
+import { Select } from './ui/Select';
 import { RowsSkeleton } from './Skeleton';
 
 const fileTypes: Record<string, string> = {
@@ -205,24 +206,21 @@ function stripSensitiveHeaders(headers?: Record<string, string>) {
             setFolder(undefined);
           }}
         />
-        <select
-          aria-label="平台账号"
+        <Select
+          ariaLabel="平台账号"
           value={account}
           disabled={busy || resolving}
-          onChange={(e) => {
-            setAccount(e.target.value);
+          onChange={(value) => {
+            setAccount(value);
             setFolder(undefined);
           }}
-        >
-          <option value="">平台默认账号</option>
-          {accounts.data?.items
-            .filter((a) => !platform || a.platform === platform)
-            .map((a) => (
-              <option key={a.id} value={a.id}>
-                {a.platform_label || a.platform} · {a.name}
-              </option>
-            ))}
-        </select>
+          options={[
+            { value: '', label: '平台默认账号' },
+            ...(accounts.data?.items ?? [])
+              .filter((a) => !platform || a.platform === platform)
+              .map((a) => ({ value: a.id, label: (a.platform_label || a.platform) + ' · ' + a.name })),
+          ]}
+        />
         <button className="ml-button sm ghost" onClick={() => openSettings('cloud')}>
           管理账号
         </button>
@@ -302,14 +300,10 @@ function stripSensitiveHeaders(headers?: Record<string, string>) {
                 value={term}
                 onChange={(e) => search(e.target.value)}
               />
-              <select aria-label="文件类型" value={type} onChange={(e) => filter(e.target.value)}>
-                <option value="">全部类型</option>
-                {Object.entries(fileTypes).map(([key, label]) => (
-                  <option key={key} value={key}>
-                    {label}
-                  </option>
-                ))}
-              </select>
+              <Select ariaLabel="文件类型" value={type} onChange={filter} options={[
+                { value: '', label: '全部类型' },
+                ...Object.entries(fileTypes).map(([value, label]) => ({ value, label })),
+              ]} />
               <button className="ml-button sm ghost" onClick={() => toggle(files, true)}>
                 全选
               </button>

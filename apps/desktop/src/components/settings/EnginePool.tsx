@@ -94,11 +94,11 @@ export function EnginePool({ form, detect }: { form: FormState; detect: ReactNod
           const bt = form.draft.bt_engine === 'aria2' ? 'aria2c' : 'qBittorrent';
           return (
             <article className="ed-card stack" key={e.name}>
-              <div className="line wrap">
+              <header className="line">
                 <h3>{e.name.toLowerCase() === 'ffmpeg' ? 'FFmpeg' : e.display_name || e.name}</h3>
                 {bt === e.name && <span className="mini-tag">默认 BT</span>}
                 <small className={'push ' + (e.installed ? 'success-text' : 'warning-text')}>{e.status_text}</small>
-              </div>
+              </header>
               <div className="line wrap">
                 <small className="numeric">
                   {e.version || '未检测到版本'}
@@ -106,10 +106,8 @@ export function EnginePool({ form, detect }: { form: FormState; detect: ReactNod
                 </small>
                 {e.hot_updatable && <span className="mini-tag">可热更新</span>}
               </div>
-              <div className="line wrap">
-                <small className="grow ellipsis" title={e.role}>
-                  {e.role}
-                </small>
+              <small className="engine-role">{e.role}</small>
+              <footer className="line">
                 {e.hot_updatable && (
                   <button
                     className="ml-button sm"
@@ -130,7 +128,7 @@ export function EnginePool({ form, detect }: { form: FormState; detect: ReactNod
                   <Settings2 />
                   配置
                 </button>
-              </div>
+              </footer>
             </article>
           );
         })}

@@ -54,10 +54,35 @@ def _release(source, title, info, size, seeders, **fields):
     )
 
 
+_ALWAYS_NOISE_RE = re.compile(
+    r"(?<![a-z0-9])(?:cosplay|photobook|porn|hentai|jav|erotica|naturist|naturiste|nudist)(?![a-z0-9])",
+    re.I,
+)
+_SOFT_NOISE_RE = re.compile(
+    r"(?<![a-z0-9])(?:xxx|epub|mobi|azw3|pdf|audiobooks?|ebooks?|books|novels|book\s*\d+(?:\s*[-~]\s*\d+)?|repack|fitgirl|dodi|crack|keygen|apk|dmg)(?![a-z0-9])",
+    re.I,
+)
+_VIDEO_HINT_RE = re.compile(
+    r"(?<![a-z0-9])(?:2160p|1080[pi]|720p|480p|4k|uhd|blu[ -]?ray|bdrip|web-dl|webrip|remux|hdtv|x264|x265|hevc|av1|mkv|mp4)(?![a-z0-9])",
+    re.I,
+)
+
+
+def is_movie_noise(title: str, *, has_imdb: bool = False) -> bool:
+    """过滤非影视资源噪音；若结果已携带明确 IMDb 编号或合法正片特征（如 xXx 1080p BluRay）则予以保留。"""
+    if has_imdb:
+        return False
+    if _ALWAYS_NOISE_RE.search(title):
+        return True
+    return bool(_SOFT_NOISE_RE.search(title) and not _VIDEO_HINT_RE.search(title))
+
+
 def _matches(item, filters):
-    """保留满足画质和最低做种人数的版本。"""
+    """保留满足画质、最低做种人数且非明显噪音的版本。"""
+    has_imdb = bool(item and getattr(item.metadata, "imdb_id", None))
     return (
         item
+        and not is_movie_noise(item.title, has_imdb=has_imdb)
         and (item.seeders or 0) >= (filters.get("min_seeders") or 0)
         and _quality_matches(item, filters.get("quality") or "")
     )

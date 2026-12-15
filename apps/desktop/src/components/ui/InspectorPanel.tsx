@@ -22,7 +22,7 @@ export function InspectorPanel({
     const element = panel.current;
     const list = element?.previousElementSibling;
     if (!interactive || !element || !(list instanceof HTMLElement)) return;
-    const narrow = window.matchMedia('(width < 960px)');
+    const narrow = window.matchMedia('(width < 1160px)');
     const origin = document.activeElement;
     const sync = () => {
       list.inert = narrow.matches;
@@ -37,17 +37,20 @@ export function InspectorPanel({
     };
   }, [interactive]);
   return (
-    <aside ref={panel} className="inspector-panel ed-card" data-width={width} aria-label={title}>
-      <header>
-        <h2>{title}</h2>
-        {onClose && (
-          <button type="button" className="icon-btn-30" aria-label="关闭详情" onClick={onClose}>
-            <X />
-          </button>
-        )}
-      </header>
-      <div className="inspector-body">{children}</div>
-      {footer && <footer>{footer}</footer>}
-    </aside>
+    <>
+      <aside ref={panel} className="inspector-panel ed-card" data-width={width} aria-label={title}>
+        <header>
+          <h2>{title}</h2>
+          {onClose && (
+            <button type="button" className="icon-btn-30" aria-label="关闭详情" onClick={onClose}>
+              <X />
+            </button>
+          )}
+        </header>
+        <div className="inspector-body">{children}</div>
+        {footer && <footer>{footer}</footer>}
+      </aside>
+      {interactive && <div className="inspector-backdrop" aria-hidden onClick={onClose} />}
+    </>
   );
 }
