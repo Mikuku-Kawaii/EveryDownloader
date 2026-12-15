@@ -8,6 +8,7 @@ import platform
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import tempfile
 import zipfile
@@ -23,8 +24,9 @@ from urllib.parse import urlsplit
 import httpx
 from pydantic import ValidationError
 
-from app.config import Settings, safe_join, sanitize_filename
-from app.core.models import AppSettings, DownloadTask, EngineStatus, EngineType
+from app.config import Settings, safe_join, sanitize_filename, validate_qbit_path
+from app.core import proxy
+from app.core.models import CREDENTIAL_URL_FIELDS, SENSITIVE_SETTING_FIELDS, AppSettings, DownloadTask, EngineStatus, EngineType
 from app.db import Database
 from app.engines.base import BaseEngine, EngineError, EngineRegistry, ProgressCallback, ProgressUpdate
 from app.providers import build_http_client
@@ -329,17 +331,57 @@ class EngineManager:
         """为注册表的无参数方法读取应用设置。"""
         return await self._settings_loader() if self._settings_loader else AppSettings()
 
+    @staticmethod
+    def _is_valid_pe(path: Path) -> bool:
+        """校验外部 PATH 自动发现的 Windows .exe 具备合法非 UNC 路径及完整 DOS/PE 文件头。"""
+        try:
+            resolved = path.resolve()
+            if str(resolved).startswith("\\\\"):
+                return False
+            info = resolved.stat()
+            if resolved.suffix.casefold() != ".exe" or not stat.S_ISREG(info.st_mode):
+                return False
+            if not 64 <= info.st_size <= _ASSET_MAX_BYTES:
+                return False
+            with resolved.open("rb") as file:
+                dos_header = file.read(64)
+                if len(dos_header) < 64 or dos_header[:2] != b"MZ":
+                    return False
+                pe_offset = int.from_bytes(dos_header[0x3C:0x40], "little")
+                if not 64 <= pe_offset <= info.st_size - 4:
+                    return False
+                file.seek(pe_offset)
+                return file.read(4) == b"PE\x00\x00"
+        except OSError:
+            return False
+
     def find_binary(self, name: str) -> Path | None:
-        """先查找引擎目录中的可执行文件，再查询系统 PATH。"""
+        """先查找引擎目录中的可执行文件，再查询系统 PATH（对 qBittorrent 及外部 PATH 可执行文件强制 PE 校验）。"""
         filenames = (f"{name}.exe", name) if os.name == "nt" else (name, f"{name}.exe")
         for filename in filenames:
             candidate = self.bin_dir / filename
             if candidate.is_file() and candidate.resolve().is_relative_to(self.bin_dir.resolve()):
+                if name == "qBittorrent":
+                    try:
+                        return validate_qbit_path(str(candidate), require_exists=True)
+                    except (OSError, ValueError):
+                        continue
                 if os.name == "nt" or os.access(candidate, os.X_OK):
                     return candidate
         found = shutil.which(name)
-        if found and Path(found).suffix.lower() not in {".bat", ".cmd", ".ps1"}:
-            return Path(found).absolute()
+        if found:
+            path = Path(found).absolute()
+            if str(path.resolve()).startswith("\\\\"):
+                return None
+            if name == "qBittorrent":
+                try:
+                    return validate_qbit_path(str(path), require_exists=True)
+                except (OSError, ValueError):
+                    return None
+            if os.name == "nt":
+                return path if self._is_valid_pe(path) else None
+            if path.suffix.lower() not in {".bat", ".cmd", ".ps1"}:
+                return path
         return None
 
     @staticmethod
@@ -381,9 +423,9 @@ class EngineManager:
         return None
 
     async def binary_status(self, name: str, *, probe_version: bool = True) -> EngineStatus:
-        """返回一个外部工具的安装位置和版本。"""
+        """返回一个外部工具的安装位置和版本（qBittorrent 版本由 WebUI 接口查询，不启动本地 GUI 进程）。"""
         binary = self.find_binary(name)
-        version = await self._version(name, binary) if binary and probe_version else None
+        version = await self._version(name, binary) if binary and probe_version and name != "qBittorrent" else None
         return EngineStatus(
             name=name, display_name=name, role=_ENGINES[name][0], installed=binary is not None,
             path=str(binary) if binary else None, version=version, hot_updatable=self._asset_pattern(name) is not None,
@@ -644,8 +686,43 @@ class EngineManager:
             raise ValueError("配置请求包含不支持的引擎设置字段")
         async with self.settings_write_lock:
             current = await db.get_settings()
+            merged = current.model_dump()
+            for key, value in settings_patch.items():
+                if key in SENSITIVE_SETTING_FIELDS:
+                    if value is None:
+                        merged[key] = ""
+                    elif isinstance(value, str) and value == "":
+                        # 空串保留既有密钥，不覆盖已保存的凭证
+                        continue
+                    else:
+                        merged[key] = value
+                elif key in CREDENTIAL_URL_FIELDS:
+                    if value is None:
+                        merged[key] = ""
+                    elif (
+                        isinstance(value, str)
+                        and proxy.has_credentials(getattr(current, key))
+                        and value == proxy.mask_url(getattr(current, key))
+                    ):
+                        continue
+                    else:
+                        merged[key] = value
+                elif key == "qbit_path":
+                    if value is None:
+                        merged[key] = ""
+                    elif isinstance(value, str) and not value.strip():
+                        continue
+                    else:
+                        try:
+                            merged[key] = str(validate_qbit_path(str(value), require_exists=False))
+                        except OSError as exc:
+                            raise ValueError(f"qbit_path 无效：{exc}") from exc
+                elif value is not None:
+                    merged[key] = value
+            for field_name in SENSITIVE_SETTING_FIELDS:
+                merged[f"has_{field_name}"] = bool(merged.get(field_name))
             try:
-                settings = AppSettings.model_validate({**current.model_dump(), **settings_patch})
+                settings = AppSettings.model_validate(merged)
             except ValidationError as exc:
                 field = exc.errors(include_input=False)[0]["loc"][0]
                 raise ValueError(f"{field} 配置值无效") from exc

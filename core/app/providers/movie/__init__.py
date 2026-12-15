@@ -3,6 +3,7 @@
 import asyncio
 import os
 from collections.abc import Mapping
+from typing import Any
 
 from app.core.models import AppSettings, ProviderHealth, SubtitleItem, SubtitleSearchResponse
 from app.providers.base import SubtitleProvider
@@ -69,8 +70,17 @@ async def _run_subtitle_source(
     imdb_id: str | None,
     lang: str | None,
     settings: AppSettings,
+    *,
+    runtime: Any = None,
 ) -> tuple[list[SubtitleItem], ProviderHealth]:
-    """为单个字幕源施加 6 秒独立超时预算。"""
+    """为单个字幕源施加 6 秒独立超时预算，接入运行时熔断保护。"""
+    if runtime is not None:
+        return await runtime.run_guarded(
+            provider.name,
+            lambda: provider.search(query, imdb_id, lang, settings),
+            settings=settings,
+            timeout=_PER_SOURCE_TIMEOUT,
+        )
     try:
         async with asyncio.timeout(_PER_SOURCE_TIMEOUT):
             return await provider.search(query, imdb_id, lang, settings)
@@ -92,6 +102,7 @@ async def search_all_subtitles(
     settings: AppSettings,
     *,
     providers: Mapping[str, SubtitleProvider] | None = None,
+    runtime: Any = None,
 ) -> SubtitleSearchResponse:
     """并行查询全部健康字幕源（单源 6s 超时），直链源优先，隔离 blocked 源不连坐。"""
     default_pool: dict[str, SubtitleProvider] = {
@@ -137,7 +148,7 @@ async def search_all_subtitles(
             else:
                 targets.append(prov)
         results = await asyncio.gather(
-            *(_run_subtitle_source(prov, query, imdb_id, lang, settings) for prov in targets)
+            *(_run_subtitle_source(prov, query, imdb_id, lang, settings, runtime=runtime) for prov in targets)
         )
         statuses: dict[str, ProviderHealth] = {}
         all_items: list[SubtitleItem] = []
@@ -179,7 +190,7 @@ async def search_all_subtitles(
 
     # 显式指定单个字幕源
     prov = targets[0]
-    found, health = await _run_subtitle_source(prov, query, imdb_id, lang, settings)
+    found, health = await _run_subtitle_source(prov, query, imdb_id, lang, settings, runtime=runtime)
     statuses = {prov.name: health}
     st_code = health_status_of(health)
     if not health.ok and st_code != "blocked":

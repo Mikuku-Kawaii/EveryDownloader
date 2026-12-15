@@ -4,6 +4,7 @@ import argparse
 import importlib
 import logging
 import os
+import re
 import socket
 from collections.abc import AsyncIterator, Callable
 from contextlib import AsyncExitStack, asynccontextmanager
@@ -65,14 +66,54 @@ _CACHE_LIMITS = {
 }
 
 
+_QUERY_SECRET_RE = re.compile(
+    r"([?&](?:api_key|apikey|token|access_token|secret|password|passwd|passcode|sig|signature|auth|auth_key|cookie|session|stoken|fid_token|bduss|sign|x-amz-signature|x-amz-credential|x-amz-security-token|x-goog-signature)=)[^&\s\"']+",
+    re.IGNORECASE,
+)
+_URL_CREDENTIAL_RE = re.compile(
+    r"((?:https?|socks5h?)://|[\s=])([^/\s:@?#='\"]+):([^/\s@?#]+)@",
+    re.IGNORECASE,
+)
+
+
+def _redact_log_text(text: str) -> str:
+    """脱敏日志与异常堆栈文本中的 URL 查询密钥和代理/账号账密信息。"""
+    redacted = _QUERY_SECRET_RE.sub(r"\1***", text)
+    return _URL_CREDENTIAL_RE.sub(r"\1\2:***@", redacted)
+
+
+class _RedactingFormatter(logging.Formatter):
+    """格式化日志正文、异常类型及完整堆栈后统一执行凭证脱敏。"""
+
+    def format(self, record: logging.LogRecord) -> str:
+        return _redact_log_text(super().format(record))
+
+
+class _SecretRedactingFilter(logging.Filter):
+    """在日志记录传递给处理器前提前脱敏主体消息，兼容外部自定义 Formatter。"""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            rendered = record.getMessage()
+        except Exception:
+            return True
+        sanitized = _redact_log_text(rendered)
+        if sanitized != rendered:
+            record.msg = sanitized
+            record.args = ()
+        return True
+
+
 def _configure_logging(data_dir: Path) -> RotatingFileHandler | None:
-    """初始化滚动文件日志至 <data_dir>/logs/sidecar.log（保留 5×5 MiB）。"""
+    """初始化滚动文件日志至 <data_dir>/logs/sidecar.log（保留 5×5 MiB），并收敛第三方 HTTP 明文日志。"""
     log_dir = data_dir / "logs"
     try:
         log_dir.mkdir(parents=True, exist_ok=True)
         log_file = (log_dir / "sidecar.log").resolve()
     except OSError:
         return None
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("httpcore").setLevel(logging.WARNING)
     root_logger = logging.getLogger()
     for existing in root_logger.handlers:
         if isinstance(existing, RotatingFileHandler) and Path(existing.baseFilename).resolve() == log_file:
@@ -80,7 +121,8 @@ def _configure_logging(data_dir: Path) -> RotatingFileHandler | None:
     handler = RotatingFileHandler(
         log_file, maxBytes=5 * 1024 * 1024, backupCount=5, encoding="utf-8", delay=True,
     )
-    handler.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s"))
+    handler.setFormatter(_RedactingFormatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s"))
+    handler.addFilter(_SecretRedactingFilter())
     root_logger.addHandler(handler)
     if root_logger.level == logging.NOTSET or root_logger.level > logging.INFO:
         root_logger.setLevel(logging.INFO)

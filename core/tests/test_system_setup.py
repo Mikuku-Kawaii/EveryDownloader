@@ -73,7 +73,12 @@ async def configure(api, **changes):
     return settings
 
 
-def fake_executable(path, content=b"MZ\x00\x01"):
+_FAKE_PE_HEADER = bytearray(b"MZ" + b"\x00" * 62 + b"PE\x00\x00")
+_FAKE_PE_HEADER[0x3C:0x40] = (64).to_bytes(4, "little")
+_FAKE_PE_BYTES = bytes(_FAKE_PE_HEADER)
+
+
+def fake_executable(path, content=_FAKE_PE_BYTES):
     """写入用于测试的 Windows 可执行文件头。"""
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(content)
@@ -498,3 +503,27 @@ async def test_system_routes_require_token(api, path, body):
         response = await api.client.post(path, json=body, headers=headers)
         assert response.status_code == 401 and response.json()["code"] == "UNAUTHORIZED"
     api.popen.assert_not_called()
+
+
+async def test_open_app_qbit_ignores_unsafe_qbit_path(api, tmp_path):
+    """P1-06：启动 qBittorrent 时若已保存的 qbit_path 为非法程序或非 PE 文件，不得执行启动。"""
+    evil = fake_executable(tmp_path / "calc.exe", b"MZevil")
+    await api.services.db._execute(
+        "UPDATE settings SET settings_json = json_set(settings_json, '$.qbit_path', ?) WHERE id = 1",
+        (str(evil),),
+    )
+    res = await open_target(api, "app", "qbit")
+    assert res["ok"] is False
+    api.popen.assert_not_called()
+
+
+async def test_auto_discovery_ignores_non_pe_qbittorrent(api, tmp_path, monkeypatch):
+    """P1-06：自动发现路径里的非 PE 伪造 qbittorrent.exe 不得被选中或返回。"""
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    monkeypatch.setenv("ProgramFiles", str(tmp_path / "none1"))
+    monkeypatch.setenv("ProgramFiles(x86)", str(tmp_path / "none2"))
+    monkeypatch.setattr(setup.shutil, "which", lambda _: None)
+    fake_qb = tmp_path / "Programs" / "qBittorrent" / "qbittorrent.exe"
+    fake_qb.parent.mkdir(parents=True)
+    fake_qb.write_bytes(b"NOT_A_PE_BINARY")
+    assert setup._find_executable(api.services.engine_manager, "qBittorrent", await api.services.db.get_settings()) is None

@@ -13,7 +13,15 @@ from urllib.parse import unquote, urlsplit
 import httpx
 
 from app.config import safe_join, sanitize_filename
-from app.core.models import AppSettings, DownloadTask, EngineStatus, EngineType, RecoveryAction, TaskStatus
+from app.core.models import (
+    AppSettings,
+    DownloadTask,
+    EngineStatus,
+    EngineType,
+    RecoveryAction,
+    TaskStatus,
+    TaskSubFile,
+)
 from app.providers import build_http_client
 
 logger = logging.getLogger(__name__)
@@ -50,6 +58,7 @@ class ProgressUpdate:
     eta_seconds: int | None = None
     detail_text: str | None = None
     status_hint: TaskStatus | None = None
+    sub_files: list[TaskSubFile] | None = None
 
 
 ProgressCallback = Callable[[ProgressUpdate], Awaitable[None]]
@@ -76,15 +85,25 @@ def is_torrent_url(url: str) -> bool:
     return parts.scheme in {"http", "https"} and parts.path.lower().endswith(".torrent")
 
 
+MAX_TORRENT_BYTES = 10 * 1024 * 1024
+
+
 async def fetch_torrent_bytes(url: str, settings: AppSettings) -> bytes | None:
-    """使用应用内 httpx（完整支持 HTTP/SOCKS5 代理）预取 .torrent 种子内容。"""
+    """使用应用内 httpx（完整支持 HTTP/SOCKS5 代理）流式预取并限制最大 10 MiB 的 .torrent 内容。"""
     try:
         async with build_http_client(settings, timeout=12) as client:
-            resp = await client.get(url)
-            resp.raise_for_status()
-            content = resp.content
-            if len(content) >= 16 and content[:1] == b"d":
-                return content
+            async with client.stream("GET", url) as resp:
+                resp.raise_for_status()
+                raw_length = resp.headers.get("content-length", "")
+                if raw_length.isascii() and raw_length.isdecimal() and int(raw_length) > MAX_TORRENT_BYTES:
+                    return None
+                buf = bytearray()
+                async for chunk in resp.aiter_bytes():
+                    buf.extend(chunk)
+                    if len(buf) > MAX_TORRENT_BYTES:
+                        return None
+            if len(buf) >= 16 and buf[:1] == b"d":
+                return bytes(buf)
     except (httpx.HTTPError, ValueError, TimeoutError):
         pass
     return None

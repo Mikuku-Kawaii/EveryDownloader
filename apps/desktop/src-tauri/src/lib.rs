@@ -584,28 +584,6 @@ fn open_download_directory_from_tray(app: &AppHandle) {
     });
 }
 
-#[tauri::command]
-fn open_path_in_explorer(path: String) -> bool {
-    let target = PathBuf::from(&path);
-    let dir = if target.is_file() {
-        target.parent().map(PathBuf::from).unwrap_or(target)
-    } else {
-        target
-    };
-    if !dir.exists() {
-        return false;
-    }
-    #[cfg(windows)]
-    {
-        return Command::new("explorer").arg(dir).spawn().is_ok();
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = dir;
-        false
-    }
-}
-
 /// 分配一个本机空闲端口（若显式设置 ED_PORT 则复用指定端口）
 fn pick_port() -> u16 {
     if let Ok(raw) = std::env::var("ED_PORT") {
@@ -921,8 +899,7 @@ pub fn run() {
             window_toggle_maximize,
             window_is_maximized,
             window_start_dragging,
-            window_hide_to_tray,
-            open_path_in_explorer
+            window_hide_to_tray
         ])
         .setup(move |app| {
             let show_item = MenuItem::with_id(app, "show", "显示主窗口", true, None::<&str>)?;

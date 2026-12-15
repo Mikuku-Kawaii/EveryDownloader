@@ -828,3 +828,208 @@ async def test_public_cloud_url_queues_through_aria2(api, config, respx_mock):
     task = await _wait_task(api, response.json()["id"])
     assert task["status"] == "completed" and filename is not None and filename.read_bytes() == b"data", task
     assert upstream.call_count >= 3
+
+
+@pytest.mark.asyncio
+async def test_cloud_task_encrypts_headers_and_resolves_runtime_auth(api, config, respx_mock, monkeypatch):
+    """P1-01 & P2-02：任务敏感请求头密文落盘，且标记 requires_runtime_auth 时下载前运行时重解析。"""
+    from types import SimpleNamespace
+
+    download_dir = config.data_dir / "downloads"
+    (await api.put("/api/settings", json={"download_dir": str(download_dir)})).raise_for_status()
+    acc = (await api.post("/api/cloud/accounts", json={
+        "platform": "quark", "name": "工作号", "credential": "secret-cookie-value", "is_default": True,
+    })).raise_for_status().json()
+
+    seen_auth: list[str] = []
+
+    class FakeDriver:
+        def __init__(self, client, cred):
+            self.cred = cred
+
+        async def resolve(self, link, item):
+            return SimpleNamespace(
+                ok=True, download_url="https://cdn.example.net/runtime-fresh",
+                headers={"Cookie": self.cred, "Authorization": "Bearer rt-token"},
+            )
+
+    monkeypatch.setitem(
+        __import__("app.engines.http_tree_engine", fromlist=["_CLOUD_DRIVERS"])._CLOUD_DRIVERS,
+        "quark", FakeDriver,
+    )
+
+    def serve(request):
+        seen_auth.append(request.headers.get("Cookie", "") + "|" + request.headers.get("Authorization", ""))
+        return httpx.Response(200, content=b"runtime-ok")
+
+    respx_mock.get("https://cdn.example.net/runtime-fresh").mock(side_effect=serve)
+    response = await api.post("/api/tasks", json={
+        "title": "运行时鉴权文件.bin",
+        "category": "cloud",
+        "provider": "quark",
+        "engine": "http_tree",
+        "payload": {
+            "share_url": _QUARK,
+            "account_id": acc["id"],
+            "files": [{
+                "id": "f-rt-1",
+                "path": "运行时鉴权文件.bin",
+                "url": "https://cdn.example.net/stale",
+                "headers": {"Cookie": "should-be-encrypted-if-sent", "Referer": "https://share.example/"},
+                "requires_runtime_auth": True,
+            }],
+        },
+    })
+    assert response.is_success, response.text
+    task = await _wait_task(api, response.json()["id"])
+    assert task["status"] == "completed", task
+    assert seen_auth == ["secret-cookie-value|Bearer rt-token"]
+    if sys.platform == "win32":
+        db_bytes = config.db_path.read_bytes()
+        assert b"should-be-encrypted-if-sent" not in db_bytes
+        assert b"secret-cookie-value" not in db_bytes
+
+
+@pytest.mark.asyncio
+async def test_cloud_task_encrypts_extra_tokens_passcode_and_blocks_cross_platform(api, config, respx_mock, monkeypatch):
+    """P1-01 & 跨平台隔离：extra 令牌、passcode 及嵌套 item.headers 均加密落盘；跨平台分享拒绝重解析。"""
+    from types import SimpleNamespace
+
+    download_dir = config.data_dir / "downloads"
+    (await api.put("/api/settings", json={"download_dir": str(download_dir)})).raise_for_status()
+    acc_quark = (await api.post("/api/cloud/accounts", json={
+        "platform": "quark", "name": "夸克账号", "credential": "quark-secret-cred", "is_default": True,
+    })).raise_for_status().json()
+
+    resp = await api.post("/api/tasks", json={
+        "title": "加密令牌文件.bin",
+        "category": "cloud",
+        "provider": "quark",
+        "engine": "http_tree",
+        "payload": {
+            "share_url": _QUARK,
+            "passcode": "9988",
+            "account_id": acc_quark["id"],
+            "extra": {"stoken": "stoken-plain-abc"},
+            "files": [{
+                "id": "f-tok-1",
+                "path": "加密令牌文件.bin",
+                "url": "https://cdn.example.net/ok.bin",
+                "extra": {"fid_token": "fidtok-xyz"},
+                "item": {"id": "f-tok-1", "name": "f", "is_dir": False, "headers": {"Cookie": "nested-ck"}},
+            }],
+        },
+    })
+    assert resp.is_success, resp.text
+    tid = resp.json()["id"]
+    if sys.platform == "win32":
+        db_bytes = config.db_path.read_bytes()
+        for leak in (b"9988", b"stoken-plain-abc", b"fidtok-xyz", b"nested-ck"):
+            assert leak not in db_bytes
+
+    # 跨平台混用（task.provider="baidu" 却提交夸克分享链接）拒绝重解析并绝不向错误 Driver 传夸克凭证
+    called_driver = False
+
+    class BadBaiduDriver:
+        def __init__(self, client, cred):
+            nonlocal called_driver
+            called_driver = True
+
+    monkeypatch.setitem(
+        __import__("app.engines.http_tree_engine", fromlist=["_CLOUD_DRIVERS"])._CLOUD_DRIVERS,
+        "baidu", BadBaiduDriver,
+    )
+    respx_mock.get("https://cdn.example.net/expired-cross").respond(403, headers={"Content-Type": "text/html"}, text="<html>403</html>")
+    cross = await api.post("/api/tasks", json={
+        "title": "跨平台测试.mp4",
+        "category": "cloud",
+        "provider": "baidu",
+        "engine": "http_tree",
+        "payload": {
+            "share_url": _QUARK,
+            "account_id": acc_quark["id"],
+            "files": [{"id": "c1", "path": "跨平台测试.mp4", "url": "https://cdn.example.net/expired-cross", "requires_runtime_auth": True}],
+        },
+    })
+    assert cross.is_success
+    failed_cross = await _wait_task(api, cross.json()["id"])
+    assert failed_cross["status"] == "failed" and not called_driver
+
+    # 同平台 HTML 403 响应会先触发网盘重解析而非提前被 validate_download_response 阻断
+    class GoodQuarkDriver:
+        def __init__(self, client, cred):
+            self.cred = cred
+
+        async def resolve(self, link, item):
+            return SimpleNamespace(ok=True, download_url="https://cdn.example.net/fresh-video.mp4", headers={"Cookie": self.cred})
+
+    monkeypatch.setitem(
+        __import__("app.engines.http_tree_engine", fromlist=["_CLOUD_DRIVERS"])._CLOUD_DRIVERS,
+        "quark", GoodQuarkDriver,
+    )
+    respx_mock.get("https://cdn.example.net/html-403.mp4").respond(403, headers={"Content-Type": "text/html"}, text="<html>expired</html>")
+    respx_mock.get("https://cdn.example.net/fresh-video.mp4").respond(200, content=b"mp4data")
+    html403 = await api.post("/api/tasks", json={
+        "title": "重解析视频.mp4",
+        "category": "cloud",
+        "provider": "quark",
+        "engine": "http_tree",
+        "payload": {
+            "share_url": _QUARK,
+            "account_id": acc_quark["id"],
+            "files": [{"id": "q1", "path": "重解析视频.mp4", "url": "https://cdn.example.net/html-403.mp4"}],
+        },
+    })
+    assert html403.is_success
+    done_html = await _wait_task(api, html403.json()["id"])
+    assert done_html["status"] == "completed", done_html
+    assert tid
+
+    # share_url 内含 ?pwd=、带签名下载链接与 options.passcode / options.subtitle.download_url 均加密落盘
+    signed_resp = await api.post("/api/tasks", json={
+        "title": "签名直链.bin",
+        "category": "cloud",
+        "provider": "quark",
+        "engine": "http_tree",
+        "payload": {
+            "share_url": f"{_QUARK}?pwd=4321",
+            "files": [{"id": "s1", "path": "签名直链.bin", "url": "https://cdn.example.net/f.bin?x-oss-signature=OSSSIG9&X-Amz-Signature=SIGSECRET9"}],
+        },
+        "options": {"passcode": "7788", "subtitle": {"download_url": "https://sub.example/s.ass?token=SUBTOK5"}},
+    })
+    assert signed_resp.is_success
+    if sys.platform == "win32":
+        db_bytes = config.db_path.read_bytes()
+        for leak in (b"pwd=4321", b"OSSSIG9", b"SIGSECRET9", b"7788", b"SUBTOK5"):
+            assert leak not in db_bytes
+
+    # 账号平台错配（夸克任务绑定百度账号 ID）必须拒绝重解析，不得以空凭证继续调用夸克驱动
+    acc_baidu = (await api.post("/api/cloud/accounts", json={
+        "platform": "baidu", "name": "百度账号", "credential": "baidu-cred", "is_default": True,
+    })).raise_for_status().json()
+    quark_driver_called = False
+
+    class GuardedQuarkDriver:
+        def __init__(self, client, cred):
+            nonlocal quark_driver_called
+            quark_driver_called = True
+
+    monkeypatch.setitem(
+        __import__("app.engines.http_tree_engine", fromlist=["_CLOUD_DRIVERS"])._CLOUD_DRIVERS,
+        "quark", GuardedQuarkDriver,
+    )
+    respx_mock.get("https://cdn.example.net/mismatch-acct.mp4").respond(403, headers={"Content-Type": "text/html"}, text="<html>403</html>")
+    mismatch = await api.post("/api/tasks", json={
+        "title": "账号错配.mp4",
+        "category": "cloud",
+        "provider": "quark",
+        "engine": "http_tree",
+        "payload": {
+            "share_url": _QUARK,
+            "account_id": acc_baidu["id"],
+            "files": [{"id": "m1", "path": "账号错配.mp4", "url": "https://cdn.example.net/mismatch-acct.mp4"}],
+        },
+    })
+    assert mismatch.is_success
+    failed_mismatch = await _wait_task(api, mismatch.json()["id"])
+    assert failed_mismatch["status"] == "failed" and not quark_driver_called

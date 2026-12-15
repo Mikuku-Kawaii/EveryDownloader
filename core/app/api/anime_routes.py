@@ -96,7 +96,7 @@ async def list_bangumi(
     bangumi_provider = getattr(services.providers, "bangumi_provider", None)
     if source == "bangumi" and not season and bangumi_provider is not None:
         wall = await bangumi_provider.list_bangumi(day, query, settings)
-        return _wrap_bangumi_covers(request, services, wall)
+        return _wrap_bangumi_covers(request, services, wall.model_copy(update={"source": "bangumi"}))
 
     provider = _mikan(services)
     key = api_cache_key(settings, id(provider), query)
@@ -120,8 +120,8 @@ async def list_bangumi(
     if source == "auto" and wall.is_fallback and not season and bangumi_provider is not None:
         bgm_wall = await bangumi_provider.list_bangumi(day, query, settings)
         if not bgm_wall.is_fallback and bgm_wall.items:
-            return _wrap_bangumi_covers(request, services, bgm_wall)
-    return _wrap_bangumi_covers(request, services, wall.for_day(day))
+            return _wrap_bangumi_covers(request, services, bgm_wall.model_copy(update={"source": "bangumi"}))
+    return _wrap_bangumi_covers(request, services, wall.for_day(day).model_copy(update={"source": wall.source or "mikan"}))
 
 
 @anime_router.get("/bangumi/{bangumi_id}")
@@ -140,13 +140,9 @@ async def get_bangumi_detail(
             """获取详情并按是否降级选择缓存时长。"""
             if source == "bangumi" and bangumi_provider is not None:
                 detail = await bangumi_provider.get_bangumi_detail(bangumi_id, settings, mikan_provider=provider)
-                return detail, 30 if detail.is_fallback else 300
+                return detail.model_copy(update={"source": "bangumi"}), 30 if detail.is_fallback else 300
             detail = await provider.get_bangumi_detail(bangumi_id, settings)
-            if source == "auto" and detail.is_fallback and bangumi_provider is not None:
-                bgm_detail = await bangumi_provider.get_bangumi_detail(bangumi_id, settings, mikan_provider=provider)
-                if not bgm_detail.is_fallback:
-                    return bgm_detail, 300
-            return detail, 30 if detail.is_fallback else 300
+            return detail.model_copy(update={"source": detail.source or "mikan"}), 30 if detail.is_fallback else 300
 
         result = await asyncio.shield(services.api_cache.refresh("bangumi_detail", key, fetch))
     torrents = [

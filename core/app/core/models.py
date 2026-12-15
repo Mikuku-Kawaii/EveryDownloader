@@ -18,6 +18,12 @@ SENSITIVE_SETTING_FIELDS: tuple[str, ...] = (
     "bilibili_cookie",
     "subhd_cookie",
 )
+CREDENTIAL_URL_FIELDS: tuple[str, ...] = (
+    "proxy_url",
+    "aria2_rpc_url",
+    "qbit_url",
+    "slskd_url",
+)
 
 RecoveryAction = Literal[
     "retry",
@@ -525,6 +531,7 @@ class AppSettings(BaseModel):
     has_tmdb_api_key: bool = False
     has_bilibili_cookie: bool = False
     has_subhd_cookie: bool = False
+    has_proxy_credentials: bool = False
 
     @model_validator(mode="after")
     def _sync_has_flags(self) -> "AppSettings":
@@ -532,15 +539,23 @@ class AppSettings(BaseModel):
         for field_name in SENSITIVE_SETTING_FIELDS:
             if getattr(self, field_name):
                 setattr(self, f"has_{field_name}", True)
+        if proxy.has_credentials(self.proxy_url):
+            self.has_proxy_credentials = True
         return self
 
     def redacted(self) -> "AppSettings":
-        """返回敏感字段脱敏为空串且保留真实 has_* 状态的对外模型。"""
+        """返回敏感字段脱敏为空串（含凭证的 URL 密码掩码）且保留真实 has_* 状态的对外模型。"""
         updates: dict[str, Any] = {}
         for field_name in SENSITIVE_SETTING_FIELDS:
             value = getattr(self, field_name)
             updates[f"has_{field_name}"] = bool(value) or bool(getattr(self, f"has_{field_name}"))
             updates[field_name] = ""
+        has_proxy_creds = proxy.has_credentials(self.proxy_url) or self.has_proxy_credentials
+        updates["has_proxy_credentials"] = has_proxy_creds
+        for url_field in CREDENTIAL_URL_FIELDS:
+            url_value = getattr(self, url_field)
+            if proxy.has_credentials(url_value):
+                updates[url_field] = proxy.mask_url(url_value)
         return self.model_copy(update=updates)
 
     @cached_property
@@ -590,6 +605,7 @@ class AppSettingsPatch(BaseModel):
     has_tmdb_api_key: bool | None = None
     has_bilibili_cookie: bool | None = None
     has_subhd_cookie: bool | None = None
+    has_proxy_credentials: bool | None = None
 
 
 class CloudPlatformInfo(BaseModel):
@@ -851,6 +867,7 @@ class BangumiCard(BaseModel):
 
 
 class BangumiListResponse(BaseModel):
+    source: str = "mikan"
     items: list[BangumiCard] = Field(default_factory=list)
     total: int = 0
     is_fallback: bool = False
@@ -877,6 +894,7 @@ class BangumiSubgroup(BaseModel):
 
 class BangumiDetailResponse(BaseModel):
     bangumi_id: str
+    source: str = "mikan"
     title: str
     cover_url: str | None = None
     day_of_week: str = "all"

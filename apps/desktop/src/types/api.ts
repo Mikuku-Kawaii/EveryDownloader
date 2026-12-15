@@ -96,7 +96,7 @@ export interface UnifiedSearchResponse {
     anime: MediaItem[];
     movie: MediaItem[];
     audio: MediaItem[];
-    public_library: CloudResourceHit[];
+    public_library: Array<MediaItem | CloudResourceHit>;
   };
   provider_status: Record<string, ProviderHealth>;
 }
@@ -353,6 +353,7 @@ export interface AppSettings {
   has_tmdb_api_key: boolean;
   has_bilibili_cookie: boolean;
   has_subhd_cookie: boolean;
+  has_proxy_credentials?: boolean;
 }
 
 type SecretKey = 'aria2_rpc_secret' | 'qbit_password' | 'slskd_api_key' | 'tmdb_api_key' | 'bilibili_cookie' | 'subhd_cookie';
@@ -466,6 +467,7 @@ export interface BangumiCard {
 }
 
 export interface BangumiListResponse {
+  source?: 'mikan' | 'bangumi' | string;
   season?: string | null;
   seasons?: string[];
   items: BangumiCard[];
@@ -484,6 +486,7 @@ export interface BangumiSubgroup {
 
 export interface BangumiDetailResponse {
   bangumi_id: string;
+  source?: 'mikan' | 'bangumi' | string;
   title: string;
   cover_url: string | null;
   day_of_week: string;
@@ -507,7 +510,8 @@ export type WsMessage =
   | { type: 'snapshot'; tasks: DownloadTask[]; summary: TaskSummary }
   | { type: 'task_update'; task: DownloadTask; summary: TaskSummary }
   | { type: 'task_deleted'; task_id: string; summary: TaskSummary }
-  | { type: 'toast'; level: 'info' | 'success' | 'warn' | 'error'; message: string };
+  | { type: 'toast'; level: 'info' | 'success' | 'warn' | 'error'; message: string }
+  | { type: 'ping'; ts?: number };
 
 /* =========================================================================
    网盘解析、公开资源搜索与多账号管理契约

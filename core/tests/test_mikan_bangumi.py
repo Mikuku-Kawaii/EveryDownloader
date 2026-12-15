@@ -263,3 +263,36 @@ async def test_standalone_router_auth_and_contract(tmp_path):
         assert detail.status_code == 200 and detail.json()["torrents"][0]["metadata"]["subgroup_id"] == "615"
         assert (await client.get(path, params={"day": "unknown"})).status_code == 422
         assert (await client.get(path + "/wrong")).status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_anime_routes_preserve_source_and_block_cross_id_fallback(tmp_path):
+    """P2-03：番剧列表带回实际来源标签，且显式指定 source=mikan 时不跨源按 Mikan ID 查 Bangumi.tv。"""
+    from unittest.mock import AsyncMock
+    from app.core.models import BangumiListResponse
+    from app.providers.anime.bangumi import BangumiProvider
+
+    app = create_app(Settings(data_dir=tmp_path, db_path=tmp_path / "core.sqlite", bin_dir=tmp_path, session_token="abc"))
+    app.include_router(anime_router)
+    bgm = BangumiProvider()
+    bgm.list_bangumi = AsyncMock(return_value=BangumiListResponse(source="bangumi", items=[], total=0, is_fallback=False))
+    bgm.get_bangumi_detail = AsyncMock()
+
+    async with app.router.lifespan_context(app), httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver", headers={"X-ED-Token": "abc"},
+    ) as client:
+        app.state.services.providers.bangumi_provider = bgm
+        with respx.mock(base_url=SITE) as mock:
+            mock.get("/Home/Bangumi/90").respond(404)
+            mock.get("/RSS/Bangumi", params={"bangumiId": "90"}).respond(404)
+            detail = (await client.get("/api/anime/bangumi/90", params={"source": "mikan"})).raise_for_status().json()
+        assert detail["source"] == "mikan" and detail["is_fallback"] is True
+        bgm.get_bangumi_detail.assert_not_awaited()
+
+        bgm_wall = (await client.get("/api/anime/bangumi", params={"source": "bangumi"})).raise_for_status().json()
+        assert bgm_wall["source"] == "bangumi"
+
+        # source=auto 下缺失的 Mikan ID 也不再跨源按数字 ID 回落到 Bangumi.tv
+        auto_detail = (await client.get("/api/anime/bangumi/90", params={"source": "auto"})).raise_for_status().json()
+        assert auto_detail["source"] == "mikan" and auto_detail["is_fallback"] is True
+        bgm.get_bangumi_detail.assert_not_awaited()

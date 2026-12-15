@@ -361,9 +361,12 @@ export const api = {
     return request<BangumiListResponse>(`/api/anime/bangumi?${qs.toString()}`);
   },
 
-  bangumiDetail: (bangumiId: string, refresh = false) => {
-    const qs = refresh ? '?refresh=true' : '';
-    return request<BangumiDetailResponse>(`/api/anime/bangumi/${encodeURIComponent(bangumiId)}${qs}`);
+  bangumiDetail: (bangumiId: string, refresh = false, source?: string) => {
+    const qs = new URLSearchParams();
+    if (refresh) qs.set('refresh', 'true');
+    if (source) qs.set('source', source);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return request<BangumiDetailResponse>(`/api/anime/bangumi/${encodeURIComponent(bangumiId)}${suffix}`);
   },
 
   listEngines: () => loadView('engines', () => request<EngineListResponse>('/api/engines'), false, 0),
@@ -585,6 +588,12 @@ export function connectTaskWebSocket(
       ws.onmessage = (ev) => {
         try {
           const parsed = JSON.parse(ev.data) as WsMessage;
+          if (parsed.type === 'ping') {
+            if (ws && ws.readyState === WebSocket.OPEN) {
+              ws.send(JSON.stringify({ type: 'pong', ts: Date.now() }));
+            }
+            return;
+          }
           onMessage(parsed);
         } catch {
           // 忽略格式异常帧
@@ -684,13 +693,4 @@ export async function loadBangumiWeek(
   if (!first.refresh_pending) return first;
   showSnapshot(first);
   return api.listBangumi({ ...params, wait_for_refresh: true });
-}
-
-export async function openPathInExplorer(path: string): Promise<boolean> {
-  if (!window.__TAURI_INTERNALS__?.invoke) return false;
-  try {
-    return Boolean(await window.__TAURI_INTERNALS__.invoke('open_path_in_explorer', { path }));
-  } catch {
-    return false;
-  }
 }

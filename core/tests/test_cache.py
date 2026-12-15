@@ -263,6 +263,8 @@ def test_response_cache_namespace_capacity_and_expiry(monkeypatch):
 async def cache_api(tmp_path, monkeypatch):
     """用真实数据库和路由测试缓存，用可计数的数据源替身隔离上游。"""
     providers = ProviderRegistry()
+    # 缓存 TTL 单元测试需在 30s 降级窗口后连续重查失败上游，关闭 90s 熔断器隔离干扰
+    providers.runtime = None
     mikan = MikanProvider()
     providers.register(mikan)
     providers.movie_meta_provider = SimpleNamespace(get_meta=AsyncMock())

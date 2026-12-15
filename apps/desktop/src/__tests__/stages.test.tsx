@@ -63,6 +63,43 @@ it('旧服务缺少融合搜索时并行搜索，单一来源失败不影响其�
   expect(useAppStore.getState().enqueueTask).toHaveBeenCalledWith(expect.objectContaining({ category: 'movie' }));
 });
 
+it('P1-08：首页融合搜索返回后端云盘 MediaItem 时可正常跳转到网盘详情解析页', async () => {
+  const cloudMedia: MediaItem = {
+    id: 'cl-1',
+    provider: 'quark',
+    category: 'cloud',
+    subtype: null,
+    title: '剧场版全集（120GB）',
+    subtitle: '夸克网盘',
+    cover_url: null,
+    cover_theme: 'slate',
+    cover_word: null,
+    size_bytes: null,
+    size_text: '',
+    seeders: null,
+    quality_tags: [],
+    day_of_week: null,
+    published_at: null,
+    preferred_engine: 'http_tree',
+    metadata: { platform: 'quark', platform_label: '夸克网盘', validity: '有效' },
+    download_payload: { url: 'https://pan.quark.cn/s/demo123', passcode: 'abcd' },
+  };
+  vi.spyOn(api, 'unifiedSearch').mockResolvedValue({
+    query: '剧场版',
+    elapsed_ms: 12,
+    total_count: 1,
+    groups: { anime: [], movie: [], audio: [], public_library: [cloudMedia] },
+    provider_status: {},
+  });
+  initial.submitStageSearch('home', '剧场版');
+  render(<HomeStage active />);
+  expect(await screen.findByText('剧场版全集（120GB）')).toBeVisible();
+  click('查看详情');
+  const state = useAppStore.getState();
+  expect(state.activeStage).toBe('sniffer');
+  expect(state.pendingCloudShare).toEqual({ url: 'https://pan.quark.cn/s/demo123', passcode: 'abcd' });
+});
+
 it('删除 RSS 必须二次确认，取消后保留订阅', () => {
   const remove = vi.fn();
   useAppStore.setState({
@@ -477,9 +514,12 @@ it('从资源库进入网盘目录自动携带提取码，批量解析只提交�
         engine: 'http_tree',
         category: 'cloud',
         options: { selected_files: ['一.pdf', '三.pdf'] },
-        payload: {
+        payload: expect.objectContaining({
+          share_url: url,
+          passcode,
+          account_id: null,
           files: [expect.objectContaining({ url: url + '/一' }), expect.objectContaining({ url: url + '/三' })],
-        },
+        }),
       }),
     ),
   );

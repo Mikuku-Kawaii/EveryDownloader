@@ -2,6 +2,7 @@
 
 import os
 import re
+import stat
 from pathlib import Path, PureWindowsPath
 
 from pydantic import Field, ValidationInfo, field_validator
@@ -67,3 +68,31 @@ def safe_join(base_dir: Path, *parts: str) -> Path:
     if not target.is_relative_to(root):
         raise ValueError("下载路径超出下载根目录")
     return target
+
+
+_MAX_QBIT_EXE_BYTES = 256 * 1024**2
+
+
+def validate_qbit_path(value: str, *, require_exists: bool = False) -> Path:
+    """校验 qBittorrent 程序路径（拒绝 UNC/路径穿越，检查 qbittorrent.exe 命名与 PE 文件头）。"""
+    stripped = value.strip()
+    if not stripped or "\x00" in value or stripped.startswith(("\\\\", "//")):
+        raise ValueError("qBittorrent 路径无效，不支持空路径或网络共享路径")
+    win_path = PureWindowsPath(stripped)
+    if win_path.drive.startswith("\\\\") or ".." in win_path.parts:
+        raise ValueError("qBittorrent 路径包含非法目录跳转或 UNC 路径")
+    resolved = Path(stripped).resolve()
+    if str(resolved).startswith("\\\\"):
+        raise ValueError("不支持通过 UNC 或网络共享路径启动 qBittorrent")
+    if resolved.name.casefold() != "qbittorrent.exe":
+        raise ValueError("请选择 qBittorrent 的 qbittorrent.exe 程序")
+    if resolved.exists():
+        info = resolved.stat()
+        if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= _MAX_QBIT_EXE_BYTES:
+            raise ValueError("所选 qbittorrent.exe 不是有效文件或体积超出限制")
+        with resolved.open("rb") as file:
+            if file.read(2) != b"MZ":
+                raise ValueError("所选 qbittorrent.exe 缺少 Windows PE 文件头")
+    elif require_exists:
+        raise FileNotFoundError("未找到有效的 qbittorrent.exe 程序文件")
+    return resolved

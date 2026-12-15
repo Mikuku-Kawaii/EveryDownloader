@@ -75,23 +75,52 @@ async function unified(q: string, refresh: boolean): Promise<UnifiedSearchRespon
   }
 }
 
+function extractCloudTarget(item: MediaItem | CloudResourceHit) {
+  if ('platform' in item) {
+    return {
+      url: item.url,
+      passcode: item.passcode,
+      platformLabel: item.platform_label,
+      tag: item.category,
+    };
+  }
+  if (item.category === 'cloud') {
+    const meta = (item.metadata || {}) as Record<string, unknown>;
+    const payload = (item.download_payload || {}) as Record<string, unknown>;
+    return {
+      url: typeof payload.url === 'string' ? payload.url : '',
+      passcode: typeof payload.passcode === 'string' ? payload.passcode : '',
+      platformLabel:
+        (typeof meta.platform_label === 'string' && meta.platform_label) ||
+        item.subtitle ||
+        SOURCE_NAMES[item.provider] ||
+        item.provider,
+      tag: (typeof meta.validity === 'string' && meta.validity) || item.quality_tags[0] || '',
+    };
+  }
+  return null;
+}
+
 function ResultRow({ item }: { item: MediaItem | CloudResourceHit }) {
-  const cloud = 'platform' in item;
+  const cloud = extractCloudTarget(item);
+  const media = 'platform' in item ? null : item;
   const open = () => {
-    if (cloud) openShare(item.url, item.passcode);
-    else if (item.provider === 'asmr_one') downloadMedia(item);
-    else if (item.category === 'movie' || item.category === 'anime' || item.category === 'audio')
-      openCategory(item.category, item.title);
+    if (cloud && cloud.url) openShare(cloud.url, cloud.passcode);
+    else if (media && media.provider === 'asmr_one') downloadMedia(media);
+    else if (media && (media.category === 'movie' || media.category === 'anime' || media.category === 'audio'))
+      openCategory(media.category, media.title);
   };
   const label =
-    cloud || item.provider === 'asmr_one'
+    cloud || media?.provider === 'asmr_one'
       ? '查看详情'
-      : accessLabel(item) === '可直下'
+      : media && accessLabel(media) === '可直下'
         ? '下载'
-        : accessLabel(item);
-  const act = () => (cloud ? open() : downloadMedia(item));
-  const link = cloud ? item.url : mediaLink(item);
-  const tag = cloud ? item.category : item.quality_tags[0] || item.metadata.formats?.[0];
+        : media
+          ? accessLabel(media)
+          : '查看详情';
+  const act = () => (cloud ? open() : media ? downloadMedia(media) : undefined);
+  const link = cloud ? cloud.url : media ? mediaLink(media) : '';
+  const tag = cloud ? cloud.tag : media?.quality_tags[0] || media?.metadata.formats?.[0];
   return (
     <div
       className="result-row"
@@ -110,11 +139,11 @@ function ResultRow({ item }: { item: MediaItem | CloudResourceHit }) {
         <strong className="ellipsis">{item.title}</strong>
         <span className="line">
           <span className="mini-tag">
-            {cloud ? item.platform_label : SOURCE_NAMES[item.provider] || item.provider}
+            {cloud ? cloud.platformLabel : media ? SOURCE_NAMES[media.provider] || media.provider : ''}
           </span>
           {tag && <span className="mini-tag">{tag}</span>}
-          {!cloud && (
-            <small className="ellipsis">{[item.subtitle, item.size_text].filter(Boolean).join(' · ')}</small>
+          {!cloud && media && (
+            <small className="ellipsis">{[media.subtitle, media.size_text].filter(Boolean).join(' · ')}</small>
           )}
         </span>
       </button>

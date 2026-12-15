@@ -1,7 +1,7 @@
 """读取系统当前启用的显式代理服务器地址。"""
 
 import sys
-from urllib.parse import urlsplit
+from urllib.parse import SplitResult, urlsplit
 from urllib.request import getproxies
 
 
@@ -56,3 +56,41 @@ def display_address(url: str) -> str:
         return ""
     parts = urlsplit(url)
     return f"{parts.scheme}://{parts.netloc.rsplit('@', 1)[-1]}"
+
+
+def _split_url(url: str) -> tuple[SplitResult, bool] | None:
+    """解析带协议或省略协议（user:pass@host:port）的 URL，返回解析结果与原串是否含协议。"""
+    stripped = url.strip()
+    if not stripped:
+        return None
+    has_scheme = "://" in stripped
+    candidate = stripped if has_scheme else f"http://{stripped}"
+    try:
+        return urlsplit(candidate), has_scheme
+    except ValueError:
+        return None
+
+
+def has_credentials(url: str) -> bool:
+    """判断代理或引擎服务 URL 是否包含用户名或密码凭证（兼容省略协议写法）。"""
+    parsed = _split_url(url)
+    if parsed is None:
+        return False
+    parts, _ = parsed
+    return bool(parts.username or parts.password)
+
+
+def mask_url(url: str) -> str:
+    """对含凭证的 URL 进行密码掩码展示，保留原始协议（或无协议）与主机端口。"""
+    parsed = _split_url(url)
+    if parsed is None:
+        return url
+    parts, has_scheme = parsed
+    if not (parts.username or parts.password):
+        return url
+    host_port = parts.netloc.rsplit("@", 1)[-1]
+    masked_auth = f"{parts.username}:***" if parts.password is not None and parts.username else "***"
+    path = parts.path or ""
+    query = f"?{parts.query}" if parts.query else ""
+    prefix = f"{parts.scheme}://" if has_scheme else ""
+    return f"{prefix}{masked_auth}@{host_port}{path}{query}"

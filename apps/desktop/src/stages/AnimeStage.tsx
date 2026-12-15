@@ -180,7 +180,7 @@ export function AnimeStage({ active = true }: { active?: boolean }) {
                   >
                     <span className="tile-art">
                       <CoverImage alt={card.title} src={card.cover_url} withScrim={false} />
-                      <span className="overlay-label">Mikan</span>
+                      <span className="overlay-label">{week.data?.source === 'bangumi' ? 'Bangumi' : 'Mikan'}</span>
                       {card.updated_today && <span className="overlay-label bottom">今日更新</span>}
                     </span>
                     <span className="tile-caption">
@@ -197,7 +197,13 @@ export function AnimeStage({ active = true }: { active?: boolean }) {
             )}
           </div>
           {picked ? (
-            <AnimeDetails id={selected} key={selected} active={enabled} close={() => select('')} />
+            <AnimeDetails
+              id={selected}
+              key={`${week.data?.source || 'auto'}:${selected}`}
+              source={week.data?.source}
+              active={enabled}
+              close={() => select('')}
+            />
           ) : (
             <InspectorPanel title="番剧详情">
               <EmptyState icon={Tv} title="选择一部番剧" description="筛选字幕组、下载分集或订阅 RSS。" />
