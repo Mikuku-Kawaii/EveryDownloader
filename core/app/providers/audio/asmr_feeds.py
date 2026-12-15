@@ -1,4 +1,4 @@
-"""ASMR 创作者频道和播客发布者的公开订阅。"""
+"""ASMR 创作者频道、动态 iTunes 播客搜索与公开订阅。"""
 
 from itertools import zip_longest
 
@@ -23,6 +23,7 @@ PODCASTS = {
     "1459683796": "https://www.spreaker.com/show/5347561/episodes/feed",
     "1496315862": "https://www.carnation.jp/archives/category/forsleep/feed/podcast",
 }
+_ITUNES_SEARCH = "https://itunes.apple.com/search"
 
 
 class AsmrFeedProvider(CatalogProvider):
@@ -30,25 +31,57 @@ class AsmrFeedProvider(CatalogProvider):
     audio_subtypes = (AudioSubtype.ASMR,)
 
     def __init__(self, name, cache=None):
-        """分别注册视频频道和能直接下载的播客音频。"""
+        """分别注册视频频道和可动态检索的全网播客音频。"""
         super().__init__(cache)
         self.name = name
         self.video = name == "youtube_channels"
-        self.display_name = "YouTube 频道" if self.video else "ASMR 播客"
+        self.display_name = "YouTube 频道" if self.video else "播客发现"
         self.preferred_engine = EngineType.YTDLP if self.video else EngineType.HTTP_TREE
 
     async def fetch(self, reader, query, filters, page):
-        """合并不同作者的发布，同一集在翻页和刷新时保留稳定的编号。"""
+        """视频频道读公开订阅；播客在有关键词时通过 iTunes Podcasts API 动态搜全网 feedUrl。"""
         if self.video:
             feeds = await reader.gather(self._channel(reader, key) for key in CHANNELS)
+            words = [w for w in query.casefold().split() if w != "asmr"]
+            items = [
+                item
+                for group in zip_longest(*feeds)
+                for item in group
+                if item and all(word in (item.title + " " + item.subtitle).casefold() for word in words)
+            ]
         else:
-            feeds = await reader.gather(self._podcast(reader, key, url) for key, url in PODCASTS.items())
-        words = [w for w in query.casefold().split() if w != "asmr"]
-        items = [item for group in zip_longest(*feeds) for item in group if item and
-                 all(word in (item.title + " " + item.subtitle).casefold() for word in words)]
+            dynamic_feeds = await self._discover_podcasts(reader, query) if query else {}
+            target_feeds = dynamic_feeds or PODCASTS
+            feeds = await reader.gather(self._podcast(reader, key, url) for key, url in target_feeds.items())
+            if dynamic_feeds:
+                items = [item for group in zip_longest(*feeds) for item in group if item]
+            else:
+                words = [w for w in query.casefold().split() if w != "asmr"]
+                items = [
+                    item
+                    for group in zip_longest(*feeds)
+                    for item in group
+                    if item and all(word in (item.title + " " + item.subtitle).casefold() for word in words)
+                ]
         if filters.get("sort") in ("最新发布时间", "最新发布", "最新上架", "published_at"):
             items.sort(key=lambda item: item.published_at.timestamp() if item.published_at else 0, reverse=True)
         return page_items(items, page)
+
+    async def _discover_podcasts(self, reader, query: str) -> dict[str, str]:
+        """调用 iTunes Podcasts Search API 动态获取匹配播客的 RSS feedUrl。"""
+        resp = await reader.get(_ITUNES_SEARCH, {"term": query, "entity": "podcast", "limit": 8})
+        rows = resp.json().get("results") or []
+        discovered: dict[str, str] = {}
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            feed_url = http_url(_ITUNES_SEARCH, row.get("feedUrl"))
+            cid = str(row.get("collectionId") or row.get("trackId") or "").strip()
+            if feed_url and cid and cid not in discovered:
+                discovered[cid] = feed_url
+            if len(discovered) >= 5:
+                break
+        return discovered
 
     async def _channel(self, reader, key):
         """按频道 ID 核验视频来源，只采信作品和频道元数据中的 ASMR 线索。"""
@@ -65,10 +98,12 @@ class AsmrFeedProvider(CatalogProvider):
             description = entry.findtext("{*}group/{*}description") or ""
             if not has_asmr_hint({"title": title, "channel": creator, "description": description}):
                 continue
-            items.append(MediaItem(id=item_id("youtube", vid), provider=self.name, category=MediaCategory.AUDIO,
-                                   subtype=AudioSubtype.ASMR, title=title, subtitle=creator, metadata={"artist": creator},
-                                   cover_url=f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg", published_at=_published_at(_text(entry, "published")),
-                                   preferred_engine=self.preferred_engine, download_payload={"url": f"https://www.youtube.com/watch?v={vid}"}))
+            items.append(MediaItem(
+                id=item_id("youtube", vid), provider=self.name, category=MediaCategory.AUDIO,
+                subtype=AudioSubtype.ASMR, title=title, subtitle=creator, metadata={"artist": creator},
+                cover_url=f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg", published_at=_published_at(_text(entry, "published")),
+                preferred_engine=self.preferred_engine, download_payload={"url": f"https://www.youtube.com/watch?v={vid}"},
+            ))
         return items
 
     async def _podcast(self, reader, key, url):
@@ -80,10 +115,12 @@ class AsmrFeedProvider(CatalogProvider):
         show = _text(channel, "title")
         img = channel.find("{http://www.itunes.com/dtds/podcast-1.0.dtd}image")
         cover = http_url(url, img.get("href") if img is not None else channel.findtext("image/url"))
-        formats = {"audio/mpeg": "mp3", "audio/mp3": "mp3", "audio/mp4": "m4a", "audio/x-m4a": "m4a",
-                   "audio/ogg": "ogg", "audio/flac": "flac", "audio/aac": "aac"}
+        formats = {
+            "audio/mpeg": "mp3", "audio/mp3": "mp3", "audio/mp4": "m4a", "audio/x-m4a": "m4a",
+            "audio/ogg": "ogg", "audio/flac": "flac", "audio/aac": "aac",
+        }
         items = []
-        for row in channel.findall("{*}item"):
+        for row in channel.findall("{*}item")[:15]:
             enc = row.find("{*}enclosure")
             title = _text(row, "title")
             if enc is None or not title:
@@ -93,8 +130,10 @@ class AsmrFeedProvider(CatalogProvider):
             if not ext or not media:
                 continue
             identity = item_id(self.name, key + "/" + (_text(row, "guid") or media))
-            items.append(MediaItem(id=identity, provider=self.name, category=MediaCategory.AUDIO, subtype=AudioSubtype.ASMR,
-                                   title=title, subtitle=show, cover_url=cover, published_at=_published_at(_text(row, "pubDate")),
-                                   metadata={"artist": show, "formats": [ext.upper()]}, preferred_engine=self.preferred_engine,
-                                   download_payload={"url": media, "filename": sanitize_filename(title) + "." + ext}))
+            items.append(MediaItem(
+                id=identity, provider=self.name, category=MediaCategory.AUDIO, subtype=AudioSubtype.ASMR,
+                title=title, subtitle=show, cover_url=cover, published_at=_published_at(_text(row, "pubDate")),
+                metadata={"artist": show, "formats": [ext.upper()]}, preferred_engine=self.preferred_engine,
+                download_payload={"url": media, "filename": sanitize_filename(title) + "." + ext},
+            ))
         return items

@@ -1,4 +1,4 @@
-"""网盘的平台标识、域名和账号引导。"""
+"""网盘与公开资源库的平台标识、域名和账号引导。"""
 
 import re
 from dataclasses import dataclass
@@ -19,7 +19,18 @@ class CloudPlatform:
 
 _PLATFORMS = (
     CloudPlatform("internet_archive", "Internet Archive", "Archive", ("archive.org",), "可匿名浏览公开馆藏文件。", True, False),
-    CloudPlatform("huggingface", "Hugging Face 数据集", "Hugging Face", ("huggingface.co",), "可匿名浏览公开数据集。", True, False),
+    CloudPlatform("archive_texts", "Internet Archive 电子书", "Archive 图书", (), "可匿名浏览公开电子书与文档馆藏。", False, False),
+    CloudPlatform("archive_software", "Internet Archive 开源软件", "Archive 软件", (), "可匿名浏览公开软件与系统镜像。", False, False),
+    CloudPlatform("huggingface", "Hugging Face 模型与数据集", "Hugging Face", ("huggingface.co",), "可匿名浏览公开数据集与 AI 模型。", True, False),
+    CloudPlatform("modelscope", "ModelScope 魔搭模型", "魔搭", ("modelscope.cn", "www.modelscope.cn"), "国内高速直连，可匿名浏览与下载公开 AI 模型。", True, False),
+    CloudPlatform("github_search", "GitHub 开源仓库", "GitHub 仓库", ("api.github.com",), "可匿名搜索开源仓库并打开 Releases 下载。", False, False),
+    CloudPlatform("gutendex", "Project Gutenberg 电子书", "Gutenberg", ("gutendex.com", "gutenberg.org"), "公版电子书 EPUB/TXT 免登录直下。", False, False),
+    CloudPlatform("openlibrary", "Open Library 图书目录", "Open Library", ("openlibrary.org",), "开源图书目录，支持联动 Internet Archive 馆藏。", False, False),
+    CloudPlatform("standard_ebooks", "Standard Ebooks 精品电子书", "Standard Ebooks", ("standardebooks.org",), "精排公版电子书 Atom 订阅。", False, False),
+    CloudPlatform("arxiv", "arXiv 学术论文", "arXiv", ("arxiv.org", "export.arxiv.org"), "科研论文 PDF 免登录直下。", False, False),
+    CloudPlatform("wikimedia", "Wikimedia Commons 公开素材", "Wikimedia", ("commons.wikimedia.org", "upload.wikimedia.org"), "海量无版权高清图片、音视频原文件直下。", False, False),
+    CloudPlatform("openverse", "Openverse CC 图库", "Openverse", ("api.openverse.org",), "Creative Commons 免版权高清图库直下。", False, False),
+    CloudPlatform("fdroid", "F-Droid 开源应用", "F-Droid", ("search.f-droid.org", "f-droid.org"), "开源 Android APK 应用目录。", False, False),
     CloudPlatform("quark", "夸克网盘", "夸克", ("quark.cn",),
                   "在夸克网盘网页登录后，复制请求中的 Cookie。", True),
     CloudPlatform("uc", "UC 网盘", "UC", ("uc.cn",),
@@ -64,7 +75,7 @@ _SUBDOMAINS = r"(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)*"
 _LANZOU = r"(?:lanzou[a-z0-9-]*|lan[zs]o[ux])\.(?:com|net|org|cn)"
 _PAN123 = r"123\d+\.(?:com|cn)"
 SHARE_HOST_PATTERN = _SUBDOMAINS + "(?:" + "|".join((
-    _LANZOU, _PAN123, *(re.escape(host) for platform in _PLATFORMS for host in platform.hosts),
+    _LANZOU, _PAN123, *(re.escape(host) for platform in _PLATFORMS for host in platform.hosts if host),
 )) + ")"
 _ALIASES = {
     name.casefold().replace(" ", ""): platform.key
@@ -76,7 +87,7 @@ _ALIASES.update({
     "123网盘": "pan123", "123pan": "pan123", "天翼网盘": "tianyi", "蓝奏网盘": "lanzou",
     "lanzous": "lanzou", "迅雷云盘": "xunlei", "115网盘": "pan115",
     "yidong": "c139", "移动云盘": "c139", "和彩云": "c139", "联通云盘": "wopan",
-    "光鸭网盘": "guangya", "腾讯微云": "weiyun",
+    "光鸭网盘": "guangya", "腾讯微云": "weiyun", "魔搭": "modelscope",
 })
 
 

@@ -129,9 +129,9 @@ async def test_archive_files_and_blender_download_permission(respx_mock):
 
 
 async def test_yts_verification_stops_and_hash_normalization(respx_mock):
-    """站点要求验证时上报状态，磁链编码不同仍能识别同一种子。"""
-    respx_mock.get("https://yts.pw/api/v2/list_movies.json").respond(403)
-    backup = respx_mock.get("https://yts.bz/api/v2/list_movies.json")
+    """新官方端点要求验证时上报状态（不重复请求备镜），磁链编码不同仍能识别同一种子。"""
+    respx_mock.get("https://movies-api.accel.li/api/v2/list_movies.json").respond(403)
+    backup = respx_mock.get("https://yts.rs/api/v2/list_movies.json")
     items, health = await YtsProvider().search("影片", {}, 1, SETTINGS)
     assert not items and not health.ok and "403" in health.message and not backup.called
     digest = bytes.fromhex("ab" * 20)

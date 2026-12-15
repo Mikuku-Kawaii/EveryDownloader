@@ -195,13 +195,10 @@ def _reason(exc: Exception) -> str:
 
 
 async def _fetch_mikan(
-    path: str, settings: AppSettings, *, params: dict[str, Any] | None = None, timeout: float = 12.0,
+    path: str, settings: AppSettings, *, params: dict[str, Any] | None = None, timeout: float = 10.0,
 ) -> httpx.Response:
-    """依次尝试主站与官方镜像；代理超时或连接失败时自动降级直连兜底。"""
+    """依次尝试主站与官方镜像；尊重用户显式代理配置，绝不静默改走直连。"""
     candidates: list[tuple[str, AppSettings]] = [(site, settings) for site in _SITES]
-    if settings.active_proxy_url:
-        direct_settings = settings.model_copy(update={"proxy_enabled": False})
-        candidates.extend((site, direct_settings) for site in _SITES)
 
     last_exc: Exception | None = None
     for site, cfg in candidates:
@@ -271,13 +268,10 @@ def _home_cards(page: BeautifulSoup, site: str = _SITE) -> list[BangumiCard]:
 
 
 async def _read_page_with_fallback(
-    path: str, settings: AppSettings, *, params: dict[str, Any] | None = None, timeout: float = 12.0,
+    path: str, settings: AppSettings, *, params: dict[str, Any] | None = None, timeout: float = 10.0,
 ) -> tuple[BeautifulSoup, str, AppSettings]:
-    """带主备镜像切换与代理失败自动直连兜底的页面读取。"""
+    """带主备镜像切换的页面读取；严格遵守用户代理设置。"""
     candidates: list[tuple[str, AppSettings]] = [(site, settings) for site in _SITES]
-    if settings.active_proxy_url:
-        direct_settings = settings.model_copy(update={"proxy_enabled": False})
-        candidates.extend((site, direct_settings) for site in _SITES)
 
     last_exc: Exception | None = None
     for site, cfg in candidates:
