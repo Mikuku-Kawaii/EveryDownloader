@@ -1,0 +1,109 @@
+/* 传输中心 */
+.transfer-overview {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.28fr) minmax(0, 1.22fr);
+  padding: 18px 0;
+  align-items: center;
+}
+.transfer-overview > * {
+  min-width: 0;
+  padding-inline: 20px;
+}
+.transfer-overview > * + * {
+  border-left: 1px solid var(--line);
+}
+.transfer-overview .line strong {
+  color: var(--accent-text);
+  font-size: 22px;
+}
+.speed-graph {
+  width: 100%;
+  height: 48px;
+}
+.transfer-counts {
+  display: flex;
+  justify-content: space-between;
+}
+.transfer-counts > div {
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+}
+.transfer-counts strong {
+  font-size: 18px;
+  color: var(--accent-text);
+}
+.transfer-counts > :nth-child(2) strong {
+  color: var(--amber);
+}
+.transfer-counts > :nth-child(3) strong {
+  color: var(--emerald);
+}
+.transfer-counts > :nth-child(4) strong {
+  color: var(--coral);
+}
+.transfer-batch {
+  display: grid;
+  gap: 8px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.transfer-batch .ml-button {
+  padding: 0 4px;
+}
+.transfer-batch small {
+  grid-column: span 2;
+}
+.transfer-controls input {
+  width: 20%;
+  max-width: 238px;
+}
+.transfer-controls .segments {
+  overflow: auto;
+  scrollbar-width: none;
+}
+.transfer-row header .transfer-status + .numeric {
+  color: inherit;
+}
+.transfer-row:is([data-status='paused'], [data-status='postprocessing']) .progress-track > span {
+  background: var(--amber);
+}
+.transfer-row[data-status='completed'] .progress-track > span,
+.transfer-details[data-status='completed'] .progress-track > span {
+  background: var(--emerald);
+}
+.transfer-row[data-status='failed'] .progress-track > span {
+  background: var(--coral);
+}
+.transfer-row[data-status='paused'] .transfer-status {
+  color: var(--amber);
+}
+.archive-path {
+  padding-top: 8px;
+  overflow-wrap: anywhere;
+}
+@media (width < 1150px) {
+  .transfer-overview > * {
+    padding-inline: 10px;
+  }
+  .transfer-overview .line strong {
+    font-size: 17px;
+  }
+  .transfer-overview .stack:first-child small {
+    display: none;
+  }
+  .transfer-controls .segments button {
+    padding-inline: 4px;
+  }
+  .transfer-controls input {
+    width: 140px;
+  }
+  .transfer-controls {
+    gap: 5px;
+  }
+  .transfer-row > header {
+    gap: 6px;
+  }
+  .transfer-details {
+    flex-wrap: wrap;
+  }
+}

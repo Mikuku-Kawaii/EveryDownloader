@@ -3,7 +3,7 @@ import { ExternalLink, Eye, EyeOff, KeyRound, LogIn } from 'lucide-react';
 import { api } from '@/api/client';
 import type { CloudPlatformInfo } from '@/types/api';
 import sites from '../../src-tauri/cloud-login-sites.json';
-import { SettingsSection } from './SettingsSection';
+
 
 const loginSites: Record<string, { url: string; session?: unknown }> = sites;
 
@@ -75,7 +75,7 @@ export function CloudAccountForm({ platform, platforms, onPlatformChange, onCanc
       } else {
         savedName = (await api.createCloudAccount({ ...body, name: body.name || `${platform.label}账号` })).name;
       }
-      onSaved(savedName, mode !== 'manual');
+      if (active.current) onSaved(savedName, mode !== 'manual');
       if (active.current) onCancel();
     } catch (cause) {
       if (active.current) setError(cause instanceof Error ? cause.message : '登录失败，请重试。');
@@ -115,7 +115,7 @@ export function CloudAccountForm({ platform, platforms, onPlatformChange, onCanc
           <LogIn /><span>{busy === 'login' ? '正在验证…' : '一键登录'}</span>
         </button>}
       </div>
-      <SettingsSection title={native ? '手动填写凭证' : '登录凭证'} initiallyOpen={!native}>
+      <div className="stack-sm"><strong>{native ? '手动填写凭证' : '登录凭证'}</strong>
         <p className="settings-hint">{platform.auth_hint}</p>
         <div className="ml-field">
           <label htmlFor="cloud-login-credential">Cookie / Token 凭证</label>
@@ -134,7 +134,7 @@ export function CloudAccountForm({ platform, platforms, onPlatformChange, onCanc
             <KeyRound /><span>{busy === 'saving' ? '保存中…' : '仅保存凭证'}</span>
           </button>
         </div>
-      </SettingsSection>
+      </div>
       {error && <p className="settings-error" role="alert">{error}</p>}
       <div className="settings-actions">
         <button type="button" className="ml-button ghost sm" onClick={onCancel} disabled={!!busy}>取消添加</button>
