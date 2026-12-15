@@ -1,0 +1,140 @@
+:root {
+  font: var(--size-body)/1.5 var(--sans);
+  color: var(--ink);
+  background: var(--l0);
+  text-spacing-trim: trim-start;
+  accent-color: var(--accent);
+}
+[hidden] { display: none !important; }
+::selection { background: var(--active); color: var(--accent-text); }
+::placeholder { opacity: 1; color: var(--mute); }
+button { padding: 0; border: 0; background: transparent; }
+button, input, select, textarea { -webkit-app-region: no-drag; }
+input, textarea { caret-color: var(--accent); }
+button svg { flex-shrink: 0; }
+h1, h2 { font-size: var(--size-section); font-weight: 600; }
+h3 { font-size: var(--size-body); }
+.numeric { font-family: var(--digits); font-variant-numeric: tabular-nums; }
+.ellipsis { display: block; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* 无箭头细滚动条 */
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-button { display: none; width: 0; height: 0; }
+::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
+::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+  background-color: color-mix(in srgb, var(--ed-scrollbar-thumb) 65%, transparent);
+}
+::-webkit-scrollbar-thumb:hover { border-width: 1.5px; background-color: var(--ed-scrollbar-thumb); }
+@supports not selector(::-webkit-scrollbar) {
+  :root { scrollbar-width: thin; scrollbar-color: var(--ed-scrollbar-thumb) transparent; }
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html, body, #root { height: 100%; margin: 0; overflow: hidden; }
+button, input, select, textarea { font: inherit; color: inherit; }
+button { cursor: pointer; }
+button:disabled { cursor: not-allowed; opacity: 0.48; }
+h1, h2, h3, p { margin: 0; }
+h1, h2, h3 { text-wrap: balance; }
+.mono, td, kbd, time, output { font-variant-numeric: tabular-nums; }
+.mono { font-family: var(--ed-font-mono); }
+
+/* 统一清晰焦点环（绝不改写按钮自身底色） */
+:focus-visible {
+  outline: 2px solid var(--ed-border-focus);
+  outline-offset: 1px;
+}
+
+.spin, .cloud-spin {
+  animation: ed-spin 0.9s linear infinite;
+}
+@keyframes ed-spin {
+  to { transform: rotate(360deg); }
+}
+
+/* =========================================================================
+   全站克制切换动效体系（舞台切换 / 详情钻取 / 子视图切换 / 弹窗与弹层入场）
+   ========================================================================= */
+@keyframes ed-view-enter {
+  from {
+    opacity: 0;
+    transform: translateY(7px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes ed-detail-enter {
+  from {
+    opacity: 0;
+    transform: translateX(12px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes ed-expand-enter {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.stage-pane.is-active {
+  animation: ed-view-enter 210ms var(--ease) backwards;
+}
+
+.view-swap-enter {
+  animation: ed-view-enter 190ms var(--ease) backwards;
+}
+
+.view-detail-enter {
+  animation: ed-detail-enter 220ms var(--ease) backwards;
+}
+
+.engine-config-box {
+  animation: ed-expand-enter 170ms var(--ease) backwards;
+}
+
+.dropdown-popover:is(:popover-open, [data-open]) {
+  transition: opacity 150ms var(--ed-dock-ease), transform 170ms var(--ed-dock-ease);
+  opacity: 1;
+  transform: translateY(0) scale(1);
+}
+@starting-style {
+  .dropdown-popover:is(:popover-open, [data-open]) {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.98);
+  }
+}
+
+.ml-dialog[open] {
+  transition: opacity 170ms var(--ed-dock-ease), transform 200ms var(--ed-dock-ease);
+  opacity: 1;
+  transform: translateY(0) scale(1);
+}
+@starting-style {
+  .ml-dialog[open] {
+    opacity: 0;
+    transform: translateY(8px) scale(0.975);
+  }
+}
+.ml-dialog::backdrop {
+  transition: opacity 170ms ease;
+}
+@starting-style {
+  .ml-dialog[open]::backdrop {
+    opacity: 0;
+  }
+}

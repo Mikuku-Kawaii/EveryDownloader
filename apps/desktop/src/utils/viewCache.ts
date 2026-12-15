@@ -2,6 +2,7 @@ interface ViewEntry<T> {
   data?: T;
   updatedAt?: number;
   request?: Promise<T>;
+  refreshing?: boolean;
   error?: Error;
 }
 
@@ -13,6 +14,7 @@ const empty: ViewEntry<never> = {};
 const MAX_ENTRIES = 120;
 export const VIEW_TTL = 5 * 60_000;
 let generation = 0;
+const revisions = new Map<string, number>();
 
 /** 缓存键按参数分段编码，搜索词中的标点不会与其他筛选条件冲突。 */
 export function viewKey(...parts: (string | number | boolean | null | undefined)[]): string {
@@ -23,8 +25,8 @@ export function viewSnapshot<T>(key: string | null): ViewEntry<T> {
   return (key === null ? undefined : entries.get(key) as ViewEntry<T> | undefined) ?? empty;
 }
 
-export function viewGeneration(): number {
-  return generation;
+export function viewGeneration(key?: string | null): number {
+  return generation + (key ? revisions.get(key) ?? 0 : 0);
 }
 
 export function subscribeView(key: string | null, notify: () => void): () => void {
@@ -34,7 +36,10 @@ export function subscribeView(key: string | null, notify: () => void): () => voi
   group.add(notify);
   return () => {
     group.delete(notify);
-    if (!group.size) listeners.delete(key);
+    if (!group.size) {
+      listeners.delete(key);
+      revisions.delete(key);
+    }
   };
 }
 
@@ -68,7 +73,8 @@ export function loadView<T>(
   key: string, load: ViewLoader<T>, refresh = false, maxAgeMs = VIEW_TTL,
 ): Promise<T> {
   const current = viewSnapshot<T>(key);
-  if (current.request) return current.request;
+  // 强制刷新可以取代普通请求，旧响应由下方的请求身份检查拦截。
+  if (current.request && (!refresh || current.refreshing)) return current.request;
   const cached = getViewCache<T>(key, maxAgeMs);
   if (!refresh && cached && !cached.stale) {
     entries.delete(key);
@@ -77,9 +83,10 @@ export function loadView<T>(
   }
   const request: Promise<T> = Promise.resolve().then(() => load(refresh, (data) => {
     // 先展示磁盘快照，在同一请求取得最终数据前仍保持刷新状态。
-    if (entries.get(key)?.request === request) publish(key, { data, request });
+    const latest = viewSnapshot<T>(key);
+    if (latest.request === request) publish(key, { ...latest, data });
   }));
-  publish(key, { ...current, error: undefined, request });
+  publish(key, { ...current, error: undefined, request, refreshing: refresh });
   request.then((data) => {
     if (entries.get(key)?.request === request) setViewCache(key, data);
   }, (cause: unknown) => {
@@ -93,6 +100,7 @@ export function loadView<T>(
 
 export function deleteViewCache(key: string): void {
   entries.delete(key);
+  if (listeners.has(key)) revisions.set(key, (revisions.get(key) ?? 0) + 1);
   listeners.get(key)?.forEach((notify) => notify());
 }
 
@@ -104,7 +112,6 @@ export function clearAllViewCache(): void {
 
 /** 登录变化只重取包含该音乐平台的结果，其余平台与封面继续复用。 */
 export function invalidateMusicSource(source: string): void {
-  generation++;
   for (const key of Array.from(entries.keys())) {
     if (!key.startsWith('["media-search",')) continue;
     const sources = JSON.parse(key)[3] as string;

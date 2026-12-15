@@ -1,35 +1,65 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { lazy, Suspense, useEffect, useState, type ReactNode } from 'react';
 import { api, connectTaskWebSocket, initApiConnection } from '@/api/client';
-import { AsmrTreeDialog } from '@/components/AsmrTreeDialog';
-import { ClipboardSniffBar } from '@/components/ClipboardSniffBar';
-import { OmniBar } from '@/components/OmniBar';
 import { RssAddDialog } from '@/components/RssAddDialog';
-import { SettingsDialog } from '@/components/SettingsDialog';
-import { TabBar } from '@/components/TabBar';
 import { TorrentDownloadDialog } from '@/components/TorrentDownloadDialog';
-import { TransferDock } from '@/components/TransferDock';
-import { AnimeStage } from '@/stages/AnimeStage';
-import { AudioStage } from '@/stages/AudioStage';
-import { CloudStage } from '@/stages/CloudStage';
-import { MovieStage } from '@/stages/MovieStage';
-import { StreamingStage } from '@/stages/StreamingStage';
+import { AppSidebar } from '@/components/shell/AppSidebar';
+import { AppTopbar } from '@/components/shell/AppTopbar';
+import { ClipboardSniffCard } from '@/components/shell/ClipboardSniffCard';
+import { useDesktop } from '@/components/shell/useDesktop';
+import { stageOrder } from '@/components/shell/navigation';
+import { ContextMenu } from '@/components/ui/ContextMenu';
+import { StatusToast } from '@/components/ui/StatusToast';
 import { useAppStore } from '@/store/useAppStore';
+
+const views = {
+  home: lazy(() => import('@/stages/HomeStage').then((m) => ({ default: m.HomeStage }))),
+  anime: lazy(() => import('@/stages/AnimeStage').then((m) => ({ default: m.AnimeStage }))),
+  movie: lazy(() => import('@/stages/MovieStage').then((m) => ({ default: m.MovieStage }))),
+  audio: lazy(() => import('@/stages/AudioStage').then((m) => ({ default: m.AudioStage }))),
+  sniffer: lazy(() => import('@/stages/LinkSnifferStage').then((m) => ({ default: m.LinkSnifferStage }))),
+  archives: lazy(() => import('@/stages/PublicArchivesStage').then((m) => ({ default: m.PublicArchivesStage }))),
+  transfers: lazy(() => import('@/stages/TransferCenterStage').then((m) => ({ default: m.TransferCenterStage }))),
+  settings: lazy(() => import('@/stages/SettingsStage').then((m) => ({ default: m.SettingsStage }))),
+};
 
 /** 首次进入才挂载页面，之后保留已经渲染的列表和用户选择。 */
 function StagePane({ active, children }: { active: boolean; children: ReactNode }) {
   const [visited, setVisited] = useState(active);
-  useEffect(() => { if (active) setVisited(true); }, [active]);
-  return <div className={active ? 'stage-pane is-active' : 'stage-pane'} hidden={!active}>
-    {(active || visited) && children}
-  </div>;
+  useEffect(() => {
+    if (active) setVisited(true);
+  }, [active]);
+  return (
+    <div className={active ? 'stage-pane is-active' : 'stage-pane'} hidden={!active} inert={!active}>
+      <div className="ed-scroll">
+        {(active || visited) && (
+          <Suspense
+            fallback={
+              <div className="stage-loading" role="status" aria-label="正在加载页面">
+                <div className="sk-box" />
+                <div className="sk-box" />
+                <div className="sk-box" />
+              </div>
+            }
+          >
+            {children}
+          </Suspense>
+        )}
+      </div>
+    </div>
+  );
 }
 
 export function App() {
+  useDesktop();
+  const collapsed = useAppStore((s) => s.sidebarCollapsed);
   const backendOnline = useAppStore((s) => s.backendOnline);
-  const watchSystemProxy = useAppStore((s) => s.backendOnline && (s.settingsDialogOpen || (s.settings.proxy_enabled && s.settings.proxy_follow_system)));
+  const watchSystemProxy = useAppStore(
+    (s) =>
+      s.backendOnline &&
+      (s.activeStage === 'settings' || (s.settings.proxy_enabled && s.settings.proxy_follow_system)),
+  );
   const setSystemProxyAddress = useAppStore((s) => s.setSystemProxyAddress);
   const activeStage = useAppStore((s) => s.activeStage);
-  const toast = useAppStore((s) => s.toast);
   const loadInitialData = useAppStore((s) => s.loadInitialData);
   const applyTasksSnapshot = useAppStore((s) => s.applyTasksSnapshot);
   const upsertTask = useAppStore((s) => s.upsertTask);
@@ -37,8 +67,6 @@ export function App() {
   const setWsConnected = useAppStore((s) => s.setWsConnected);
   const showToast = useAppStore((s) => s.showToast);
   const syncSystemTheme = useAppStore((s) => s.syncSystemTheme);
-
-  const [maximized, setMaximized] = useState(false);
 
   useEffect(() => {
     if (!watchSystemProxy) return;
@@ -138,48 +166,24 @@ export function App() {
   }, [backendOnline, applyTasksSnapshot, upsertTask, removeTaskFromState, setWsConnected, showToast]);
 
   return (
-    <div className="ed-shell" data-maximized={maximized ? 'true' : 'false'}>
-      <TabBar maximized={maximized} onMaximizedChange={setMaximized} />
-
-      <main className="ed-stage-sheet">
-        <div className="ed-scroll">
-          <div className="stage-inner">
-            <ClipboardSniffBar />
-            <OmniBar />
-
-            <StagePane active={activeStage === 'anime'}><AnimeStage active={activeStage === 'anime'} /></StagePane>
-            <StagePane active={activeStage === 'movie'}><MovieStage active={activeStage === 'movie'} /></StagePane>
-            <StagePane active={activeStage === 'audio'}><AudioStage active={activeStage === 'audio'} /></StagePane>
-            <StagePane active={activeStage === 'streaming'}><StreamingStage active={activeStage === 'streaming'} /></StagePane>
-            <StagePane active={activeStage === 'cloud'}><CloudStage active={activeStage === 'cloud'} /></StagePane>
-          </div>
-        </div>
-
-        <TransferDock />
+    <div className="app-shell" data-collapsed={collapsed}>
+      <AppSidebar />
+      <AppTopbar />
+      <main className="app-workspace">
+        {stageOrder.map((key) => {
+          const View = views[key];
+          return (
+            <StagePane key={key} active={activeStage === key}>
+              <View active={activeStage === key} />
+            </StagePane>
+          );
+        })}
       </main>
-
-      <AsmrTreeDialog />
-      <SettingsDialog />
+      <ClipboardSniffCard />
       <RssAddDialog />
       <TorrentDownloadDialog />
-
-      <div
-        className={`ml-toast ${toast.visible ? 'show' : ''}`}
-        role="status"
-        aria-live="polite"
-      >
-        {toast.level !== 'info' && (
-          <span
-            className={`badge dot ${
-              toast.level === 'success' ? 'success' : toast.level === 'warn' ? 'warn' : 'danger'
-            }`}
-            style={{ padding: '2px 6px' }}
-          >
-            {toast.level === 'success' ? '完成' : toast.level === 'warn' ? '提示' : '异常'}
-          </span>
-        )}
-        <span>{toast.message}</span>
-      </div>
+      <ContextMenu />
+      <StatusToast />
     </div>
   );
 }

@@ -27,6 +27,12 @@ import type {
   ExtractedCloudLink,
   HealthResponse,
   MovieMeta,
+  ProviderProbeResponse,
+  ProvidersHealthResponse,
+  SettingsPatch,
+  StreamingDiscoverResponse,
+  StreamParseRequest,
+  UnifiedSearchResponse,
   RssListResponse,
   RssSubscription,
   SearchResponse,
@@ -50,6 +56,8 @@ declare global {
   interface Window {
     __ED_SIDECAR__?: SidecarRuntime;
     __TAURI_INTERNALS__?: {
+      transformCallback?: (handler: (event: { payload: unknown }) => void) => number;
+      unregisterCallback?: (id: number) => void;
       invoke?: (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
     };
   }
@@ -129,6 +137,13 @@ function buildHeaders(extra?: HeadersInit): HeadersInit {
   return headers;
 }
 
+export class ApiError extends Error {
+  constructor(message: string, readonly status: number, readonly code: string | null = null) {
+    super(message);
+    this.name = 'ApiError';
+  }
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const url = `${cachedBaseUrl}${path}`;
   const resp = await fetch(url, {
@@ -137,13 +152,15 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   });
   if (!resp.ok) {
     let detail = `请求失败 (${resp.status})`;
+    let code: string | null = null;
     try {
-      const errJson = (await resp.json()) as { detail?: string };
-      if (errJson.detail) detail = errJson.detail;
+      const errJson = (await resp.json()) as { detail?: string; code?: string };
+      if (typeof errJson.detail === 'string' && errJson.detail) detail = errJson.detail;
+      if (typeof errJson.code === 'string') code = errJson.code;
     } catch {
       // 忽略非 JSON 错误体
     }
-    throw new Error(detail);
+    throw new ApiError(detail, resp.status, code);
   }
   return (await resp.json()) as T;
 }
@@ -151,6 +168,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 const sourceSettings = [
   'proxy_enabled', 'proxy_url', 'proxy_follow_system', 'slskd_url', 'slskd_api_key', 'tmdb_api_key',
   'bilibili_cookie', 'subhd_cookie', 'cloud_search_endpoint',
+  'has_bilibili_cookie', 'has_subhd_cookie', 'has_slskd_api_key', 'has_tmdb_api_key',
 ] as const;
 let lastSettings: AppSettings | undefined;
 
@@ -191,7 +209,23 @@ export interface MusicAccount {
 export interface MusicLoginCode { id: string; qr_image: string; expires_in: number }
 const neteaseAccount = '/api/music/accounts/netease';
 
+function query(params: Record<string, string | number | boolean | undefined | null>) {
+  const qs = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) {
+    if (value !== undefined && value !== null && value !== '') qs.set(key, String(value));
+  }
+  return qs.size ? '?' + qs.toString() : '';
+}
+
 export const api = {
+  shutdown: () => request<{ ok: boolean }>('/api/system/shutdown', { method: 'POST' }),
+  providersHealth: () => request<ProvidersHealthResponse>('/api/providers/health'),
+  probeProvider: (providerId: string) =>
+    request<ProviderProbeResponse>(`/api/providers/${encodeURIComponent(providerId)}/probe`, { method: 'POST' }),
+  unifiedSearch: (params: { q: string; limit_per_category?: number; refresh?: boolean }) =>
+    request<UnifiedSearchResponse>('/api/search/unified' + query(params)),
+  discoverStreaming: (params: { source?: StreamingDiscoverResponse['source']; q?: string; page?: number; refresh?: boolean } = {}) =>
+    request<StreamingDiscoverResponse>('/api/streaming/discover' + query(params)),
   musicAccount: () => request<MusicAccount>(neteaseAccount),
   verifyMusicAccount: () => request<MusicAccount>(neteaseAccount + '/verify', { method: 'POST' }),
   disconnectMusic: () => request<MusicAccount>(neteaseAccount, { method: 'DELETE' }),
@@ -207,15 +241,7 @@ export const api = {
       body: JSON.stringify({ text }),
     }),
 
-  search: (params: Record<string, string | number | boolean | undefined | null>) => {
-    const qs = new URLSearchParams();
-    for (const [k, v] of Object.entries(params)) {
-      if (v !== undefined && v !== null && v !== '') {
-        qs.set(k, String(v));
-      }
-    }
-    return request<SearchResponse>(`/api/search?${qs.toString()}`);
-  },
+  search: (params: Parameters<typeof query>[0]) => request<SearchResponse>('/api/search' + query(params)),
 
   movieMeta: (q: string, refresh = false) => {
     const qs = new URLSearchParams({ q });
@@ -235,12 +261,7 @@ export const api = {
   asmrTracks: (workId: string) =>
     request<AsmrWorkDetail>(`/api/asmr/${encodeURIComponent(workId)}/tracks`),
 
-  parseStreaming: (payload: {
-    url: string;
-    prefer_codec?: string;
-    prefer_audio?: string;
-    proxy_policy?: string;
-  }) =>
+  parseStreaming: (payload: StreamParseRequest) =>
     request<StreamParseResult>('/api/streaming/parse', {
       method: 'POST',
       body: JSON.stringify(payload),
@@ -317,6 +338,12 @@ export const api = {
   getSettings: (signal?: AbortSignal) => request<AppSettings>('/api/settings', { signal }).then(rememberSettings),
 
   systemProxy: (signal: AbortSignal) => request<{ address: string }>('/api/settings/system-proxy', { signal }),
+
+  patchSettings: (patch: SettingsPatch) =>
+    request<AppSettings>('/api/settings', {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }).then(rememberSettings),
 
   saveSettings: (settings: Partial<AppSettings>) =>
     request<AppSettings>('/api/settings', {
@@ -414,7 +441,7 @@ export const api = {
 
   clearCache: () => request<CacheClearResponse>('/api/cache/clear', { method: 'POST' }),
 
-  /* ===== 文析助手（Wenxi / Cloud）网盘解析、资源搜索与多账号管理 ===== */
+  /* ===== 网盘网盘解析、资源搜索与多账号管理 ===== */
   listCloudPlatforms: (refresh = false) => loadView('cloud:platforms',
     () => request<{ platforms: CloudPlatformInfo[] }>('/api/cloud/platforms'), refresh, 60_000),
 
@@ -586,6 +613,38 @@ export function connectTaskWebSocket(
     if (timer) window.clearTimeout(timer);
     ws?.close();
   };
+}
+
+/** 桌面事件桥。取消订阅可能早于原生监听注册完成。 */
+export function listenDesktopEvent(event: string, handler: (payload: unknown) => void): () => void {
+  const bridge = typeof window !== 'undefined' ? window.__TAURI_INTERNALS__ : undefined;
+  if (!bridge?.invoke || !bridge.transformCallback) return () => {};
+  let disposed = false;
+  const invoke = bridge.invoke;
+  const callback = bridge.transformCallback((message) => { if (!disposed) handler(message?.payload); });
+  const listening = Promise.resolve()
+    .then(() => invoke('plugin:event|listen', { event, target: { kind: 'Any' }, handler: callback }))
+    .catch(() => { bridge.unregisterCallback?.(callback); });
+  return () => {
+    if (disposed) return;
+    disposed = true;
+    void listening.then(async (eventId) => {
+      if (typeof eventId !== 'number') return;
+      bridge.unregisterCallback?.(callback);
+      await invoke('plugin:event|unlisten', { event, eventId });
+    }).catch(() => {});
+  };
+}
+
+export async function updateTrayTooltip(tooltip: string): Promise<boolean> {
+  try {
+    const invoke = window.__TAURI_INTERNALS__?.invoke;
+    if (!invoke) return false;
+    await invoke('update_tray_tooltip', { tooltip });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** Tauri 原生窗口控制封装（浏览器模式下提供静默反馈） */

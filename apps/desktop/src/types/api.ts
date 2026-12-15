@@ -3,6 +3,7 @@
  * 严格与 docs/api-contract.md 保持 1:1 契约一致
  */
 
+export type NavStageKey = 'home' | 'anime' | 'movie' | 'audio' | 'sniffer' | 'archives' | 'transfers' | 'settings';
 export type MediaCategory = 'anime' | 'movie' | 'audio' | 'streaming' | 'cloud';
 export type AudioSubtype = 'album' | 'ost' | 'single' | 'asmr';
 export type EngineType = 'aria2' | 'qbit' | 'http_tree' | 'ytdlp' | 'bbdown' | 'slskd';
@@ -17,7 +18,7 @@ export type TaskStatus =
   | 'cancelled';
 export type AsmrNodeKind = 'wav' | 'flac' | 'mp3' | 'lrc' | 'img' | 'other';
 export type ThemePreference = 'system' | 'light' | 'dark';
-export type AccentName = 'mono' | 'cobalt' | 'emerald' | 'amber' | 'violet' | 'crimson' | 'slate';
+export type AccentName = 'sakura' | 'mono' | 'cobalt' | 'emerald' | 'amber' | 'violet' | 'slate';
 
 export interface MediaItemMetadata {
   source_url?: string;
@@ -59,8 +60,52 @@ export interface ProviderHealth {
   ok: boolean;
   count: number;
   message: string | null;
-  cached?: boolean;
-  is_fallback?: boolean;
+  status: 'healthy' | 'degraded' | 'proxy_required' | 'auth_required' | 'blocked' | 'offline' | 'circuit_open';
+  error_code: string | null;
+  latency_ms: number | null;
+  cached: boolean;
+  is_fallback: boolean;
+  cooldown_until: string | null;
+}
+
+export interface ProviderDiagnosticItem extends ProviderHealth {
+  id: string;
+  name: string;
+  category: string;
+  access_mode: string;
+  channel: string;
+  fallback_alternatives: string[];
+}
+
+export interface ProvidersHealthResponse {
+  ok: boolean;
+  summary: Record<'online' | 'degraded' | 'proxy_required' | 'auth_required' | 'blocked' | 'offline' | 'total', number>;
+  providers: ProviderDiagnosticItem[];
+}
+
+export interface ProviderProbeResponse {
+  ok: boolean;
+  provider: ProviderDiagnosticItem;
+}
+
+export interface UnifiedSearchResponse {
+  query: string;
+  elapsed_ms: number;
+  total_count: number;
+  groups: {
+    anime: MediaItem[];
+    movie: MediaItem[];
+    audio: MediaItem[];
+    public_library: CloudResourceHit[];
+  };
+  provider_status: Record<string, ProviderHealth>;
+}
+
+export interface StreamingDiscoverResponse {
+  source: 'bilibili' | 'niconico' | 'peertube';
+  items: MediaItem[];
+  total: number;
+  provider_status: Record<string, ProviderHealth>;
 }
 
 export interface SearchResponse {
@@ -91,6 +136,8 @@ export interface SubtitleItem {
   format: string;
   match_score: number;
   download_url: string | null;
+  direct_download: boolean;
+  external_url: string | null;
   requires_manual_verify: boolean;
 }
 
@@ -129,6 +176,8 @@ export interface AsmrWorkDetail {
   has_lrc: boolean;
   cover_url: string | null;
   archive_target: string;
+  is_fallback: boolean;
+  message: string | null;
   groups: AsmrTrackGroup[];
 }
 
@@ -148,6 +197,14 @@ export interface StreamQualityOption {
   est_size_text: string;
   est_size_bytes: number;
   audio_only: boolean;
+}
+
+export interface StreamParseRequest {
+  url: string;
+  prefer_codec?: 'auto' | 'av1' | 'hevc' | 'h264' | 'vp9';
+  prefer_audio?: 'auto' | 'flac' | 'opus' | 'aac' | 'dolby';
+  proxy_policy?: 'auto' | 'proxy' | 'direct';
+  refresh?: boolean;
 }
 
 export interface StreamParseResult {
@@ -203,6 +260,16 @@ export interface DownloadTask {
   detail_text: string;
   save_path: string | null;
   error_message: string | null;
+  error_code: string | null;
+  recovery_action: 'retry' | 'open_settings:engines' | 'open_settings:proxy' | 'relogin:bilibili'
+    | 'relogin:cloud' | 'relogin:music' | 'manual_verify' | null;
+  sub_files: {
+    name: string;
+    total_bytes: number | null;
+    downloaded_bytes: number;
+    progress: number;
+    status: TaskStatus;
+  }[];
   created_at: string;
   updated_at: string;
 }
@@ -228,7 +295,12 @@ export interface CreateTaskRequest {
   engine: EngineType;
   engine_badge: string;
   payload?: Record<string, unknown>;
-  options?: Record<string, unknown>;
+  options?: {
+    subtitle_url?: string | null;
+    selected_files?: string[];
+    selected_groups?: string[];
+    [key: string]: unknown;
+  };
 }
 
 export interface RssSubscription {
@@ -265,17 +337,26 @@ export interface AppSettings {
   qbit_url: string;
   qbit_username: string;
   qbit_password: string;
-  qbit_path?: string;
+  qbit_path: string;
   slskd_url: string;
   slskd_api_key: string;
   tmdb_api_key: string;
   bilibili_cookie: string;
   subhd_cookie: string;
   rss_interval_minutes: number;
-  cloud_search_endpoint?: string;
-  cloud_github_mirror?: string;
-  cloud_auto_sniff?: boolean;
+  cloud_search_endpoint: string;
+  cloud_github_mirror: string;
+  cloud_auto_sniff: boolean;
+  has_aria2_rpc_secret: boolean;
+  has_qbit_password: boolean;
+  has_slskd_api_key: boolean;
+  has_tmdb_api_key: boolean;
+  has_bilibili_cookie: boolean;
+  has_subhd_cookie: boolean;
 }
+
+type SecretKey = 'aria2_rpc_secret' | 'qbit_password' | 'slskd_api_key' | 'tmdb_api_key' | 'bilibili_cookie' | 'subhd_cookie';
+export type SettingsPatch = Partial<Omit<AppSettings, SecretKey | `has_${SecretKey}`> & Record<SecretKey, string | null>>;
 
 export interface EngineStatus {
   name: string;
@@ -429,7 +510,7 @@ export type WsMessage =
   | { type: 'toast'; level: 'info' | 'success' | 'warn' | 'error'; message: string };
 
 /* =========================================================================
-   文析助手（Wenxi / Cloud）网盘解析、公开资源搜索与多账号管理契约
+   网盘解析、公开资源搜索与多账号管理契约
    ========================================================================= */
 
 export interface CloudPlatformInfo {
@@ -503,7 +584,7 @@ export interface CloudResourceHit {
   category: string;
   cover_url: string | null;
   updated_at: string | null;
-  validity: 'valid' | 'unknown' | 'invalid' | string;
+  validity: 'valid' | 'unknown' | 'invalid';
 }
 
 export interface CloudResourceCategory {

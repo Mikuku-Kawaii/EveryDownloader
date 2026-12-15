@@ -1,0 +1,84 @@
+import { act, fireEvent, render, renderHook, screen, within } from '@testing-library/react';
+import { beforeEach, expect, it, vi } from 'vitest';
+import { App } from '@/App';
+import { api } from '@/api/client';
+import icon from '@/assets/app-icon.svg';
+import { useDesktop } from '@/components/shell/useDesktop';
+import { InlineAlert } from '@/components/ui/InlineAlert';
+import { StatusToast } from '@/components/ui/StatusToast';
+import { DEFAULT_SETTINGS, useAppStore } from '@/store/useAppStore';
+import { clearAllViewCache } from '@/utils/viewCache';
+
+const initial = useAppStore.getInitialState();
+beforeEach(() => {
+  clearAllViewCache();
+  useAppStore.setState(initial, true);
+  vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('禁止访问网络')));
+});
+
+it('默认深色樱粉，品牌使用应用图标，活动卡只在其他页面有任务时出现', () => {
+  vi.spyOn(api, 'health').mockImplementation(() => new Promise(() => {}));
+  const { container } = render(<App />);
+  expect(DEFAULT_SETTINGS).toMatchObject({ theme: 'dark', accent: 'sakura' });
+  expect(container.querySelector('.brand img')).toHaveAttribute('src', icon);
+  expect(container.querySelector('.app-shell > footer, .mini-transfer-bar, .transfer-dock')).toBeNull();
+  const snapshot = (count: number) =>
+    act(() => initial.applyTasksSnapshot([], { ...initial.taskSummary, active_count: count }));
+  snapshot(1);
+  expect(screen.getByLabelText('查看活动传输')).toBeVisible();
+  snapshot(0);
+  expect(screen.queryByLabelText('查看活动传输')).toBeNull();
+  snapshot(2);
+  act(() => initial.setActiveStage('transfers'));
+  expect(screen.queryByLabelText('查看活动传输')).toBeNull();
+});
+
+it('模态框内的通知进入顶层，悬停可以暂停并手动关闭，内联提示可以恢复', () => {
+  vi.useFakeTimers();
+  const recover = vi.fn();
+  render(
+    <>
+      <dialog>
+        <InlineAlert level="danger" actions={[{ label: '复测', onClick: recover }]}>
+          来源异常
+        </InlineAlert>
+      </dialog>
+      <StatusToast />
+    </>,
+  );
+  const dialog = document.querySelector('dialog')!;
+  dialog.showModal();
+  act(() => initial.showToast('操作已完成'));
+  const item = within(dialog).getByRole('status');
+  expect(item.parentElement).toHaveAttribute('popover', 'manual');
+  expect(item.parentElement).toHaveAttribute('data-open');
+  fireEvent.mouseEnter(item);
+  act(() => vi.advanceTimersByTime(9000));
+  fireEvent.click(within(item).getByLabelText('关闭通知'));
+  expect(item).not.toBeInTheDocument();
+  fireEvent.click(screen.getByText('复测'));
+  expect(recover).toHaveBeenCalledOnce();
+});
+
+it('同步原生托盘的五个事件，快速变速时仅提交最终提示', async () => {
+  vi.useFakeTimers();
+  const invoke = vi.fn().mockResolvedValue(1);
+  vi.stubGlobal('__TAURI_INTERNALS__', { invoke, transformCallback: vi.fn(() => 1) });
+  renderHook(useDesktop);
+  await act(async () => {
+    await Promise.resolve();
+  });
+  expect(invoke.mock.calls.map(([, args]) => args.event).sort()).toEqual([
+    'tray://minimized-to-tray',
+    'tray://pause-all',
+    'tray://resume-all',
+    'tray://show-main',
+    'tray://toggle-clipboard-sniff',
+  ]);
+  for (const speed of [100, 2048])
+    act(() => initial.applyTasksSnapshot([], { ...initial.taskSummary, active_count: 3, total_speed_bps: speed }));
+  act(() => vi.advanceTimersByTime(500));
+  expect(invoke.mock.calls.filter(([command]) => command === 'update_tray_tooltip')).toEqual([
+    ['update_tray_tooltip', { tooltip: 'Every Downloader · 3 项传输 · 2 KB/s' }],
+  ]);
+});
