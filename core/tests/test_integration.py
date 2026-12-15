@@ -32,14 +32,22 @@ async def test_default_video_search(default_app, respx_mock):
     """默认目录聚合动画和电影，在多个站点收录同一种子时保留各站回执。"""
     app, _ = default_app
     respx_mock.get("https://share.dmhy.org/topics/rss/sort_id/2/rss.xml").respond(text="<rss><channel/></rss>")
+    respx_mock.get("https://dmhy.anoneko.com/topics/rss/sort_id/2/rss.xml").respond(text="<rss><channel/></rss>")
+    respx_mock.get("https://dmhy.anoneko.com/topics/rss/rss.xml").respond(text="<rss><channel/></rss>")
     respx_mock.get("https://bangumi.moe/rss/latest").respond(text="<rss><channel/></rss>")
     respx_mock.get("https://acg.rip/.xml").respond(text="<rss><channel/></rss>")
     respx_mock.get("https://www.tokyotosho.info/rss.php").respond(text="<rss><channel/></rss>")
+    respx_mock.get("https://subsplease.org/api/").respond(json={})
+    respx_mock.get("https://share.acgnx.se/rss.xml").respond(text="<rss><channel/></rss>")
+    respx_mock.get("https://kisssub.org/rss.xml").respond(text="<rss><channel/></rss>")
+    respx_mock.get("https://comicat.org/rss.xml").respond(text="<rss><channel/></rss>")
     respx_mock.get("https://nyaa.si/", params={"page": "rss", "c": "4_0", "q": _DUNE}).respond(text="<rss><channel/></rss>")
     respx_mock.get("https://images-api.nasa.gov/search").respond(json={"collection": {"items": []}})
-    respx_mock.get("https://yts.pw/api/v2/list_movies.json").respond(json={"status": "ok", "data": {"movies": [{
+    respx_mock.get("https://movies-api.accel.li/api/v2/list_movies.json").respond(json={"status": "ok", "data": {"movies": [{
         "title_long": "Dune: Part Two (2024)", "torrents": [{"hash": "AB" * 20, "quality": "2160p"}],
     }]}})
+    respx_mock.get("https://eztvx.to/api/get-torrents").respond(json={"torrents": []})
+    respx_mock.get("https://torrents-csv.com/service/search").respond(json={"torrents": []})
     respx_mock.post("https://api.knaben.org/v1").respond(json={"hits": []})
     respx_mock.get("https://archive.org/advancedsearch.php").respond(json={"response": {"docs": []}})
     respx_mock.get("https://video.blender.org/api/v1/search/videos").respond(json={"data": []})
@@ -66,12 +74,18 @@ async def test_default_video_search(default_app, respx_mock):
         })).raise_for_status().json()
 
     assert anime["total"] == 2 and not anime["is_fallback"]
-    assert set(anime["provider_status"]) == {"nyaa", "mikan", "dmhy", "bangumi_moe", "acgrip", "tokyotosho"}
+    assert set(anime["provider_status"]) == {
+        "nyaa", "mikan", "subsplease", "dmhy", "bangumi_moe", "acgrip", "tokyotosho",
+        "acgnx", "kisssub", "comicat", "knaben_anime",
+    }
     assert {item["download_payload"]["torrent_url"] for item in anime["items"]} == {
         "https://nyaa.si/download/42.torrent", "https://mikanani.me/Download/42.torrent",
     }
     assert movie["total"] == 1 and not movie["is_fallback"]
-    assert set(movie["provider_status"]) == {"tpb", "yts", "archive_movies", "blender", "knaben", "nyaa_live", "nasa"}
+    assert set(movie["provider_status"]) == {
+        "tpb", "yts", "knaben", "eztv", "torrents_csv", "knaben_tv",
+        "archive_movies", "blender", "nyaa_live", "nasa",
+    }
     assert movie["provider_status"]["yts"]["count"] == 1 and movie["provider_status"]["tpb"]["count"] == 1
     assert movie["items"][0]["download_payload"]["magnet"].startswith(f"magnet:?xt=urn:btih:{'ab' * 20}")
 
@@ -97,20 +111,15 @@ async def test_default_audio_channels(default_app, respx_mock, monkeypatch):
         </item></channel></rss>
     """)
     respx_mock.get("https://itunes.apple.com/search").respond(json={"results": []})
-    khinsider = "https://downloads.khinsider.com"
-    album_path = "/game-soundtracks/album/rain"
-    respx_mock.get(khinsider + "/search", params={"search": "雨"}).respond(
-        text=f'<a href="{album_path}">雨声原声</a>',
-    )
-    respx_mock.get(khinsider + album_path).respond(
-        text=f'<table id="songlist"><tr><td><a href="{album_path}/rain.mp3">雨声</a></td></tr></table>',
-    )
-    respx_mock.get(khinsider + album_path + "/rain.mp3").respond(
-        text='<a href="https://media.example.org/rain.flac">FLAC</a>',
-    )
-    respx_mock.get("https://bandcamp.com/search", params={"q": "雨", "item_type": "a"}).respond(
-        text='<li class="searchresult"><div class="heading"><a href="https://rain.bandcamp.com/album/sky">雨</a></div></li>',
-    )
+    respx_mock.get("https://api.deezer.com/search/album").respond(json={"data": []})
+    respx_mock.get("https://api.openverse.org/v1/audio/").respond(json={"results": []})
+    respx_mock.get("https://api-v2.hearthis.at/search/").respond(json=[])
+    respx_mock.post("https://api.knaben.org/v1").respond(json={"hits": []})
+    respx_mock.get("https://librivox.org/api/feed/audiobooks").respond(json={"books": []})
+    respx_mock.post("https://bandcamp.com/api/discover/1/discover_web").respond(json={
+        "results": [{"title": "雨夜电台", "band_name": "青石", "item_url": "https://rain.bandcamp.com/album/sky"}],
+        "cursor": None,
+    })
     slskd = "http://127.0.0.1:5030/api/v0/searches"
     respx_mock.post(slskd).respond(201)
     respx_mock.get(url__regex=rf"^{slskd}/[0-9a-f-]+$").respond(json={"isComplete": True})
@@ -158,8 +167,9 @@ async def test_default_audio_channels(default_app, respx_mock, monkeypatch):
 
     assert not albums["is_fallback"] and nyaa_audio.call_count == 1
     assert {(item["provider"], item["subtype"]) for item in albums["items"]} == {
-        ("nyaa_audio", "album"), ("khinsider", "ost"), ("bandcamp", "album"), ("slskd", "album"),
+        ("nyaa_audio", "album"), ("bandcamp", "album"), ("slskd", "album"),
     }
+    assert albums["provider_status"]["khinsider"]["status"] == "blocked"
     for response, sources in [(all_asmr, {"asmr_one", "youtube"}), (one_asmr, {"asmr_one"}), (youtube, {"youtube"})]:
         assert not response["is_fallback"] and response["total"] == len(sources) + int("youtube" in sources)
         assert {item["provider"] for item in response["items"]} == sources
@@ -168,7 +178,7 @@ async def test_default_audio_channels(default_app, respx_mock, monkeypatch):
     assert youtube["provider_status"]["youtube"]["ok"]
     assert item["title"] == "耳かき" and item["download_payload"]["url"] == selected_url
     video_search.assert_awaited_once()
-    assert video_search.await_args.args[0] == "ytsearch12:ASMR 雨"
+    assert video_search.await_args.args[0] == "ytsearch8:ASMR 雨"
     assert video_search.await_args.args[2] == config.bin_dir and video_search.await_args.kwargs["flat_playlist"]
 
 
@@ -180,13 +190,19 @@ async def test_default_metadata_subtitles_and_streaming(default_app, respx_mock)
         json={"results": [{"id": 693134, "title": "沙丘 2", "original_title": _DUNE, "release_date": "2024-02-27"}]},
     )
     respx_mock.get(tmdb + "/movie/693134/external_ids", params={"api_key": "test-key"}).respond(json={"imdb_id": _IMDB})
-    primary = respx_mock.get("https://subhd.tv/search/Dune%3A%20Part%20Two").mock(side_effect=[
-        httpx.Response(200, text='<main><div><a href="/a/dune2">Dune.Part.Two.简英双语.ass</a><a download href="/files/dune.ass">下载</a></div></main>'),
-        httpx.Response(403, text='<html><form id="challenge-form">请输入验证码</form></html>'),
+    respx_mock.get(f"https://opensubtitles-v3.strem.io/subtitles/movie/{_IMDB}.json").mock(side_effect=[
+        httpx.Response(200, json={"subtitles": []}),
+        httpx.Response(503),
     ])
-    secondary = respx_mock.get("https://zimuku.org/search", params={"q": _DUNE}).respond(text="""
-        <table><tr><td><a href="/detail/145.html">Dune.Part.Two.繁英双语.ass</a></td><td>繁体 英语 ASS</td><td><a download href="/files/dune.ass">下载</a></td></tr></table>
-    """)
+    respx_mock.get("https://yifysubtitles.ch/movie-imdb/" + _IMDB).respond(503)
+    xunlei = respx_mock.get("https://api-shoulei-ssl.xunlei.com/oracle/subtitle").mock(side_effect=[
+        httpx.Response(200, json={"code": 0, "data": [{
+            "name": "Dune.Part.Two.简英双语.ass", "ext": "ass", "url": "https://sub.xunlei.example/dune.ass",
+            "languages": ["简体中文", "英语"],
+        }]}),
+        httpx.Response(503),
+    ])
+    primary = respx_mock.get("https://subhd.tv/search/Dune%3A%20Part%20Two").respond(403, text='<html><form id="challenge-form">请输入验证码</form></html>')
     bvid = "BV1xx411c7mD"
     bili_url = f"https://www.bilibili.com/video/{bvid}"
     respx_mock.get("https://api.bilibili.com/x/web-interface/view", params={"bvid": bvid}).respond(json={
@@ -200,11 +216,12 @@ async def test_default_metadata_subtitles_and_streaming(default_app, respx_mock)
         assert meta["imdb_id"] == _IMDB and meta["year"] == 2024 and not meta["is_fallback"]
         params = {"q": _DUNE, "imdb_id": meta["imdb_id"], "source": "all", "lang": "zh_en"}
         direct = (await client.get("/api/subtitles/search", params=params)).raise_for_status().json()
-        assert direct["primary_source"] == "SubHD" and not direct["is_fallback"] and not secondary.called
+        assert direct["primary_source"] == "迅雷公开字幕" and not direct["is_fallback"]
+        assert direct["items"][0]["direct_download"] is True and not direct["provider_status"]["subhd"]["ok"]
+        assert "人机验证" in direct["provider_status"]["subhd"]["message"]
         fallback = (await client.get("/api/subtitles/search", params=params)).raise_for_status().json()
-        assert fallback["primary_source"] == "Zimuku" and fallback["is_fallback"]
-        assert not fallback["provider_status"]["subhd"]["ok"] and "人机验证" in fallback["provider_status"]["subhd"]["message"]
-        assert fallback["items"][0]["provider"] == "zimuku" and primary.call_count == 2 and secondary.call_count == 1
+        assert fallback["is_fallback"] and xunlei.call_count == 2 and primary.call_count == 2
+        assert fallback["provider_status"]["zimuku"]["status"] == "blocked"
         sniff = (await client.post("/api/sniff", json={"text": f"链接 {bili_url}"})).raise_for_status().json()
         assert sniff["matched"] and sniff["engine"] == "bbdown" and sniff["normalized_url"] == bili_url
         parsed = (await client.post("/api/streaming/parse", json={"url": sniff["normalized_url"]})).raise_for_status().json()

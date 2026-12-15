@@ -518,11 +518,29 @@ class ProviderRuntime:
         }
 
     def health_snapshot(self, registry: Any, settings: AppSettings) -> dict[str, Any]:
-        """输出与契约 GET /api/providers/health 一致的全部数据源健康快照与汇总。"""
-        known_ids = list(self._specs.keys())
-        for registered in list(getattr(registry, "_providers", {}).keys()) + list(getattr(registry, "subtitle_providers", {}).keys()):
-            if registered not in self._specs:
-                known_ids.append(registered)
+        """输出与契约 GET /api/providers/health 一致的当前已注册数据源健康快照与汇总。"""
+        known_ids: list[str] = []
+        seen: set[str] = set()
+
+        def _add(pid: str) -> None:
+            k = pid.casefold()
+            if k not in seen:
+                seen.add(k)
+                known_ids.append(k)
+
+        for registered in getattr(registry, "_providers", {}).keys():
+            _add(registered)
+        for registered in getattr(registry, "subtitle_providers", {}).keys():
+            _add(registered)
+        if getattr(registry, "movie_meta_provider", None) is not None:
+            _add("tmdb")
+        if getattr(registry, "bangumi_provider", None) is not None:
+            _add("bangumi")
+        if getattr(registry, "anilist_provider", None) is not None:
+            _add("anilist")
+        if getattr(registry, "bangumi_provider", None) is not None and getattr(registry, "stream_sniffer", None) is not None:
+            for pid in ("bilibili_discover", "niconico_discover", "peertube_discover"):
+                _add(pid)
 
         providers: list[dict[str, Any]] = []
         summary = {
@@ -564,6 +582,19 @@ class ProviderRuntime:
 
         provider = registry.get(key)
         subtitle = getattr(registry, "subtitle_providers", {}).get(key)
+        discover_registered = (
+            key in ("bilibili_discover", "niconico_discover", "peertube_discover")
+            and getattr(registry, "bangumi_provider", None) is not None
+            and getattr(registry, "stream_sniffer", None) is not None
+        )
+        has_special = (
+            (key == "tmdb" and getattr(registry, "movie_meta_provider", None) is not None)
+            or (key == "bangumi" and getattr(registry, "bangumi_provider", None) is not None)
+            or (key == "anilist" and getattr(registry, "anilist_provider", None) is not None)
+            or discover_registered
+        )
+        if provider is None and subtitle is None and not has_special:
+            raise KeyError(provider_id)
         probe_fn = getattr(provider or subtitle, "probe", None)
 
         if callable(probe_fn):

@@ -283,6 +283,8 @@ async def test_movie_uses_imdb_suggestion(respx_mock, api_key):
         {"id": "tt0084787", "l": "The Thing", "y": 1982, "qid": "movie",
          "i": {"imageUrl": "https://m.media-amazon.com/images/M/cover._V1_.jpg"}},
     ]})
+    respx_mock.get(url__regex=r"^https://v3-cinemeta\.strem\.io/.*").respond(404)
+    respx_mock.get(url__regex=r"^https://api\.tvmaze\.com/.*").respond(404)
     meta = await TmdbProvider().get_meta(" The Thing (1982) ", AppSettings(tmdb_api_key=api_key))
     assert not meta.is_fallback and meta.title == "The Thing (1982)"
     assert meta.imdb_id == "tt0084787" and meta.original_title == "The Thing" and meta.year == 1982
@@ -291,13 +293,28 @@ async def test_movie_uses_imdb_suggestion(respx_mock, api_key):
 
 @pytest.mark.parametrize("attribute", ["src", "data-src", "data-original"])
 async def test_bandcamp_cover_attributes(respx_mock, attribute):
-    """各图片属性及缺图时使用的封面文字均可提取。"""
-    respx_mock.get("https://bandcamp.com/search").respond(text=f"""
+    """HTML 辅助解析支持多图片属性，且 Discover JSON API 返回真实封面与主题词。"""
+    from bs4 import BeautifulSoup
+
+    html = f"""
         <div class="searchresult"><div class="heading"><a href="https://rain.bandcamp.com/album/sky">天空</a></div>
         <div class="subhead">by 青石</div><img {attribute}="//f4.bcbits.com/img/cover.jpg"></div>
-    """)
-    items, status = await BandcampProvider().search("rain", {}, 1, AppSettings())
-    assert status.ok and items[0].cover_url == "https://f4.bcbits.com/img/cover.jpg"
+    """
+    parsed = BandcampProvider()._parse_search_html(BeautifulSoup(html, "html.parser"), "https://bandcamp.com")
+    assert parsed[0].cover_url == "https://f4.bcbits.com/img/cover.jpg"
+    assert parsed[0].cover_theme and parsed[0].cover_word == "青石"
+
+    respx_mock.post("https://bandcamp.com/api/discover/1/discover_web").respond(json={
+        "results": [{
+            "title": "天空",
+            "bandName": "青石",
+            "itemUrl": "https://rain.bandcamp.com/album/sky",
+            "primaryImage": {"imageId": 123456},
+        }],
+        "cursor": None,
+    })
+    items, status = await BandcampProvider().search("electronic", {}, 1, AppSettings())
+    assert status.ok and items[0].cover_url == "https://f4.bcbits.com/img/a123456_16.jpg"
     assert items[0].cover_theme and items[0].cover_word == "青石"
 
 
@@ -415,6 +432,16 @@ async def test_anime_and_cloud_library_routes_proxy_covers(desktop_api, respx_mo
     )
     respx_mock.get("https://archive.org/advancedsearch.php").respond(json={"response": {"docs": []}})
     respx_mock.get("https://huggingface.co/api/datasets").respond(json=[])
+    respx_mock.get("https://huggingface.co/api/models").respond(json=[])
+    respx_mock.put("https://modelscope.cn/api/v1/dolphin/models").respond(json={"Data": {"Model": {"Models": []}}})
+    respx_mock.get("https://api.github.com/search/repositories").respond(json={"items": []})
+    respx_mock.get("https://gutendex.com/books/").respond(json={"results": []})
+    respx_mock.get("https://openlibrary.org/search.json").respond(json={"docs": []})
+    respx_mock.get("https://standardebooks.org/feeds/atom/new-releases").respond(text="<feed xmlns='http://www.w3.org/2005/Atom'/>")
+    respx_mock.get("https://export.arxiv.org/api/query").respond(text="<feed xmlns='http://www.w3.org/2005/Atom'/>")
+    respx_mock.get("https://commons.wikimedia.org/w/api.php").respond(json={"query": {"pages": {}}})
+    respx_mock.get("https://api.openverse.org/v1/images/").respond(json={"results": []})
+    respx_mock.get("https://search.f-droid.org/api/search_apps").respond(json={"apps": []})
 
     wall = (await desktop_api.get("/api/anime/bangumi", headers=headers)).raise_for_status().json()
     assert "/api/proxy/image" in wall["items"][0]["cover_url"]

@@ -86,13 +86,19 @@ def _wrap_bangumi_covers(request: Request, services: ApiServices, wall: BangumiL
 async def list_bangumi(
     request: Request, services: Services, day: DayFilter = "all", q: str = "", refresh: bool = False, wait_for_refresh: bool = False,
     season: Annotated[str | None, Query(pattern=r"^[0-9]{4}-Q[1-4]$")] = None,
+    source: Literal["auto", "mikan", "bangumi"] = "auto",
 ) -> BangumiListResponse:
-    """按星期或关键词查询番剧卡片，支持实时刷新。"""
-    provider = _mikan(services)
+    """按星期或关键词查询番剧卡片，支持 Bangumi.tv 主源与 Mikan 联动实时刷新。"""
     settings = await services.db.get_settings()
     query = q.strip()
     if season and query:
         raise ApiError(422, "INCOMPATIBLE_FILTERS", "关键词搜索覆盖所有季度，请移除季度筛选。")
+    bangumi_provider = getattr(services.providers, "bangumi_provider", None)
+    if source == "bangumi" and not season and bangumi_provider is not None:
+        wall = await bangumi_provider.list_bangumi(day, query, settings)
+        return _wrap_bangumi_covers(request, services, wall)
+
+    provider = _mikan(services)
     key = api_cache_key(settings, id(provider), query)
     if season:
         key = (*key, season)
@@ -111,22 +117,35 @@ async def list_bangumi(
         if snapshot is not None and not pending.done():
             return _wrap_bangumi_covers(request, services, snapshot.model_copy(update={"refresh_pending": True}).for_day(day))
     wall = await asyncio.shield(pending)
+    if source == "auto" and wall.is_fallback and not season and bangumi_provider is not None:
+        bgm_wall = await bangumi_provider.list_bangumi(day, query, settings)
+        if not bgm_wall.is_fallback and bgm_wall.items:
+            return _wrap_bangumi_covers(request, services, bgm_wall)
     return _wrap_bangumi_covers(request, services, wall.for_day(day))
 
 
 @anime_router.get("/bangumi/{bangumi_id}")
 async def get_bangumi_detail(
     request: Request, services: Services, bangumi_id: Annotated[str, Path(pattern=r"^[0-9]+$")], refresh: bool = False,
+    source: Literal["auto", "mikan", "bangumi"] = "auto",
 ) -> BangumiDetailResponse:
-    """查询番剧海报、字幕组订阅地址及其发行条目，支持实时刷新。"""
+    """查询番剧海报、字幕组订阅地址及其发行条目，支持 Bangumi.tv 与 Mikan 自动回退。"""
     provider = _mikan(services)
+    bangumi_provider = getattr(services.providers, "bangumi_provider", None)
     settings = await services.db.get_settings()
-    key = api_cache_key(settings, id(provider), bangumi_id)
+    key = api_cache_key(settings, id(provider), source, bangumi_id)
     result = None if refresh else services.api_cache.get("bangumi_detail", key)
     if not isinstance(result, BangumiDetailResponse):
         async def fetch() -> tuple[BangumiDetailResponse, int]:
             """获取详情并按是否降级选择缓存时长。"""
+            if source == "bangumi" and bangumi_provider is not None:
+                detail = await bangumi_provider.get_bangumi_detail(bangumi_id, settings, mikan_provider=provider)
+                return detail, 30 if detail.is_fallback else 300
             detail = await provider.get_bangumi_detail(bangumi_id, settings)
+            if source == "auto" and detail.is_fallback and bangumi_provider is not None:
+                bgm_detail = await bangumi_provider.get_bangumi_detail(bangumi_id, settings, mikan_provider=provider)
+                if not bgm_detail.is_fallback:
+                    return bgm_detail, 300
             return detail, 30 if detail.is_fallback else 300
 
         result = await asyncio.shield(services.api_cache.refresh("bangumi_detail", key, fetch))
