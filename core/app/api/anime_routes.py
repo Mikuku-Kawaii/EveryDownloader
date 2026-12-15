@@ -3,9 +3,9 @@
 import asyncio
 from typing import Annotated, Literal, cast
 
-from fastapi import APIRouter, Depends, Path, Query
+from fastapi import APIRouter, Depends, Path, Query, Request
 
-from app.api.router import ApiError, ApiServices, Services, require_token
+from app.api.router import ApiError, ApiServices, Services, _proxied_cover, require_token
 from app.core.cache import api_cache_key
 from app.core.models import AppSettings, BangumiDay, BangumiDetailResponse, BangumiListResponse
 from app.providers.anime.mikan import MikanProvider
@@ -72,9 +72,19 @@ async def preload_bangumi(services: ApiServices) -> None:
         _start_wall_refresh(services, provider, settings, "")
 
 
+def _wrap_bangumi_covers(request: Request, services: ApiServices, wall: BangumiListResponse) -> BangumiListResponse:
+    """将番剧卡片封面统一包装为本地安全图片代理地址。"""
+    items = [
+        card.model_copy(update={"cover_url": _proxied_cover(request, services, card.cover_url)})
+        if card.cover_url else card
+        for card in wall.items
+    ]
+    return wall.model_copy(update={"items": items})
+
+
 @anime_router.get("/bangumi")
 async def list_bangumi(
-    services: Services, day: DayFilter = "all", q: str = "", refresh: bool = False, wait_for_refresh: bool = False,
+    request: Request, services: Services, day: DayFilter = "all", q: str = "", refresh: bool = False, wait_for_refresh: bool = False,
     season: Annotated[str | None, Query(pattern=r"^[0-9]{4}-Q[1-4]$")] = None,
 ) -> BangumiListResponse:
     """按星期或关键词查询番剧卡片，支持实时刷新。"""
@@ -91,22 +101,22 @@ async def list_bangumi(
         services.startup_bangumi_key = None
     if wait_for_refresh and (updating := services.api_cache.pending("bangumi_list", key)):
         wall = cast(BangumiListResponse, await asyncio.shield(updating))
-        return wall.for_day(day)
+        return _wrap_bangumi_covers(request, services, wall.for_day(day))
     cached = services.api_cache.get("bangumi_list", key) if just_started or not refresh else None
     if isinstance(cached, BangumiListResponse):
-        return cached.for_day(day)
+        return _wrap_bangumi_covers(request, services, cached.for_day(day))
     pending, disk_key = _start_wall_refresh(services, provider, settings, query, season or "")
     if disk_key and not refresh and not wait_for_refresh:
         snapshot = await _saved_home(services, disk_key)
         if snapshot is not None and not pending.done():
-            return snapshot.model_copy(update={"refresh_pending": True}).for_day(day)
+            return _wrap_bangumi_covers(request, services, snapshot.model_copy(update={"refresh_pending": True}).for_day(day))
     wall = await asyncio.shield(pending)
-    return wall.for_day(day)
+    return _wrap_bangumi_covers(request, services, wall.for_day(day))
 
 
 @anime_router.get("/bangumi/{bangumi_id}")
 async def get_bangumi_detail(
-    services: Services, bangumi_id: Annotated[str, Path(pattern=r"^[0-9]+$")], refresh: bool = False,
+    request: Request, services: Services, bangumi_id: Annotated[str, Path(pattern=r"^[0-9]+$")], refresh: bool = False,
 ) -> BangumiDetailResponse:
     """查询番剧海报、字幕组订阅地址及其发行条目，支持实时刷新。"""
     provider = _mikan(services)
@@ -120,4 +130,10 @@ async def get_bangumi_detail(
             return detail, 30 if detail.is_fallback else 300
 
         result = await asyncio.shield(services.api_cache.refresh("bangumi_detail", key, fetch))
-    return result
+    torrents = [
+        item.model_copy(update={"cover_url": _proxied_cover(request, services, item.cover_url)})
+        if item.cover_url else item
+        for item in result.torrents
+    ]
+    cover = _proxied_cover(request, services, result.cover_url) if result.cover_url else None
+    return result.model_copy(update={"cover_url": cover, "torrents": torrents})

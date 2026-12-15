@@ -226,13 +226,24 @@ async def _stop_process(process: asyncio.subprocess.Process, kill_job: Callable[
 
 
 @asynccontextmanager
-async def process_scope(args: list[str], *, cwd: Path | None = None):
-    """执行参数列表，并在启动竞争、超时或取消时回收进程。"""
+async def process_scope(
+    args: list[str],
+    *,
+    cwd: Path | None = None,
+    separate_stderr: bool = False,
+    env: dict[str, str] | None = None,
+):
+    """执行参数列表，并在启动竞争、超时或取消时回收进程；可选分离 stderr 以免污染 stdout。"""
     async def start() -> tuple[asyncio.subprocess.Process, Callable[[], None] | None]:
         """启动后立即登记 Windows 作业。"""
         child = await asyncio.create_subprocess_exec(
-            *args, cwd=cwd, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.STDOUT, **_CREATE_FLAGS,
+            *args,
+            cwd=cwd,
+            env=env,
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE if separate_stderr else asyncio.subprocess.STDOUT,
+            **_CREATE_FLAGS,
         )
         return child, _windows_job(child.pid) if os.name == "nt" else None
 
@@ -248,19 +259,28 @@ async def process_scope(args: list[str], *, cwd: Path | None = None):
             if isinstance(results[0], tuple):
                 process, kill_job = results[0]
         if process is not None:
-            if process.returncode is None or (process.stdout is not None and not process.stdout.at_eof()):
+            if (
+                process.returncode is None
+                or (process.stdout is not None and not process.stdout.at_eof())
+                or (process.stderr is not None and not process.stderr.at_eof())
+            ):
                 await finish(_stop_process(process, kill_job))
             elif kill_job is not None:
                 kill_job()
 
 
 async def run_cli(
-    args: list[str], output: Path, name: str, consume: Callable[[str], Awaitable[None]],
+    args: list[str],
+    output: Path,
+    name: str,
+    consume: Callable[[str], Awaitable[None]],
+    *,
+    env: dict[str, str] | None = None,
 ) -> None:
     """逐行读取下载器输出，同时处理用回车刷新的一行进度。"""
     try:
         output.mkdir(parents=True, exist_ok=True)
-        async with process_scope(args, cwd=output) as process:
+        async with process_scope(args, cwd=output, env=env) as process:
             assert process.stdout is not None
             tail = b""
             while data := await process.stdout.read(8192):
@@ -648,14 +668,14 @@ class EngineManager:
 
         if not test_connection:
             status = await self.binary_status(name, probe_version=False)
-            return True, False, status, settings, f"{name} 设置已保存，未运行连通性测试"
+            return True, False, status, settings.redacted(), f"{name} 设置已保存，未运行连通性测试"
         status, connected, message = await self._test_connection(name, settings)
         if name == "BBDown" and "bilibili_cookie" in settings_patch:
             saved = "已保存" if settings.bilibili_cookie else "已清除"
             message = f"BBDown Cookie {saved}，{message}"
         elif not connected:
             message = f"设置已保存，{message}"
-        return True, connected, status, settings, message
+        return True, connected, status, settings.redacted(), message
 
     async def _test_connection(self, name: str, settings: AppSettings) -> tuple[EngineStatus, bool, str]:
         """读取服务连通性，或确认本地程序能执行版本命令。"""
@@ -760,7 +780,9 @@ class ManagedEngine(BaseEngine):
         return binary
 
 
-def register_default_engines(registry: EngineRegistry, manager: EngineManager) -> None:
+def register_default_engines(
+    registry: EngineRegistry, manager: EngineManager, *, db: Database | None = None
+) -> None:
     """注册六种任务引擎，并用增强版本替换原有的内置 HTTP 引擎。"""
     from app.engines.aria2_engine import Aria2Engine
     from app.engines.bbdown_engine import BBDownEngine
@@ -769,6 +791,6 @@ def register_default_engines(registry: EngineRegistry, manager: EngineManager) -
     from app.engines.slskd_engine import SlskdEngine
     from app.engines.ytdlp_engine import YtDlpEngine
 
-    registry.register(HttpTreeEngine())
+    registry.register(HttpTreeEngine(db=db))
     for engine in (Aria2Engine, QbitEngine, YtDlpEngine, BBDownEngine, SlskdEngine):
         registry.register(engine(manager))

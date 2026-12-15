@@ -149,23 +149,33 @@ class MediaOrganizer:
             return target
         raise FileExistsError(f"归档目录已有不同内容的文件：{target}")
 
-    def organize(self, task: DownloadTask, downloaded_path: Path, options: dict, settings: AppSettings,
-                 *, companions: dict[Path, Path] | None = None) -> Path:
-        """归档单文件或目录树，配套文件可指定转换后的副本。"""
+    def organize_with_artifacts(
+        self, task: DownloadTask, downloaded_path: Path, options: dict, settings: AppSettings,
+        *, companions: dict[Path, Path] | None = None,
+    ) -> tuple[Path, list[Path]]:
+        """归档单文件或目录树，返回归档主路径及本次归档生成的全部独占文件路径。"""
         source = checked_source(Path(settings.download_dir), downloaded_path)
         directory = self.directory(task, source, options, settings)
         if source.is_dir() and directory.is_relative_to(source):
             if directory == source:
-                return directory
+                return directory, list(media_files(source))
             raise ValueError("归档目录不能位于源目录之内")
         root = source if source.is_dir() else source.parent
         directory.mkdir(parents=True, exist_ok=True)
         companions = companions or {}
+        archived: list[Path] = []
         for file in media_files(source):
             if file not in companions:
                 target = safe_join(directory, *(sanitize_filename(p) for p in file.relative_to(root).parts))
-                self.archive_file(file, target)
+                archived.append(self.archive_file(file, target))
         for name, prepared in companions.items():
             target = safe_join(directory, *(sanitize_filename(p) for p in name.relative_to(root).parts))
-            self.archive_file(prepared, target)
-        return directory if source.is_dir() else safe_join(directory, sanitize_filename(source.name))
+            archived.append(self.archive_file(prepared, target))
+        result = directory if source.is_dir() else safe_join(directory, sanitize_filename(source.name))
+        return result, archived
+
+    def organize(self, task: DownloadTask, downloaded_path: Path, options: dict, settings: AppSettings,
+                 *, companions: dict[Path, Path] | None = None) -> Path:
+        """归档单文件或目录树，配套文件可指定转换后的副本。"""
+        result, _ = self.organize_with_artifacts(task, downloaded_path, options, settings, companions=companions)
+        return result

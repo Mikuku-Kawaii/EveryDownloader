@@ -7,11 +7,13 @@ from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from time import monotonic
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 
+from app.config import sanitize_filename
 from app.core.models import AppSettings, DownloadTask, EngineStatus, EngineType, TaskStatus
-from app.engines.base import EngineError, ProgressCallback, ProgressUpdate
+from app.engines.base import EngineError, ProgressCallback, ProgressUpdate, fetch_torrent_bytes, is_torrent_url
 from app.engines.manager import ManagedEngine, download_url, finish, result_path, task_directory
 
 _POLL_SECONDS = 1.0
@@ -189,8 +191,21 @@ class QbitEngine(ManagedEngine):
                     ))
                 else:
                     assert url is not None
-                    form_data["urls"] = url
-                    response = await finish(client.post("torrents/add", data=form_data))
+                    prefetched: bytes | None = None
+                    if settings is not None and is_torrent_url(url):
+                        prefetched = await fetch_torrent_bytes(url, settings)
+                    if prefetched is not None:
+                        fname = sanitize_filename(Path(urlsplit(url).path).name or "download.torrent")
+                        if not fname.lower().endswith(".torrent"):
+                            fname += ".torrent"
+                        response = await finish(client.post(
+                            "torrents/add",
+                            data=form_data,
+                            files={"torrents": (fname, prefetched, "application/x-bittorrent")},
+                        ))
+                    else:
+                        form_data["urls"] = url
+                        response = await finish(client.post("torrents/add", data=form_data))
                 response.raise_for_status()
                 if response.text.strip() != "Ok.":
                     raise EngineError("qBittorrent 未接受种子，请检查 Magnet 或种子文件")
@@ -215,8 +230,9 @@ class QbitEngine(ManagedEngine):
                     if state in {"error", "missingFiles", "unknown"}:
                         raise EngineError("qBittorrent 下载失败，请检查种子状态和保存位置")
                     progress = max(0.0, min(1.0, float(torrent.get("progress", 0))))
-                    total = int(torrent.get("total_size", torrent.get("size", 0)))
-                    downloaded = int(torrent.get("completed", round(total * progress)))
+                    raw_total = int(torrent.get("total_size", torrent.get("size", 0)))
+                    total = raw_total if raw_total > 0 else None
+                    downloaded = int(torrent.get("completed", round((total or 0) * progress)))
                     speed = max(0, int(torrent.get("dlspeed", 0)))
                     eta = int(torrent.get("eta", -1))
                     save_path = result_path(output, torrent.get("save_path") or str(output))
@@ -226,7 +242,7 @@ class QbitEngine(ManagedEngine):
                         resume_deadline = 0.0
                     paused = state in _STOPPED_DOWNLOAD and monotonic() >= resume_deadline
                     await on_progress(ProgressUpdate(
-                        progress=progress * 100, downloaded_bytes=max(downloaded, 0), total_bytes=total or None,
+                        progress=progress * 100, downloaded_bytes=max(downloaded, 0), total_bytes=total,
                         speed_bps=0 if paused else speed, eta_seconds=eta if not paused and 0 <= eta < 8640000 else None,
                         detail_text="已在 qBittorrent 中暂停" if paused else f"做种数 {torrent.get('num_seeds', 0)} · 保存位置 {save_path}",
                         status_hint=TaskStatus.PAUSED if paused else None,

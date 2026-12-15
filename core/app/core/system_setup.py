@@ -27,6 +27,7 @@ _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 _NEW_CONSOLE = getattr(subprocess, "CREATE_NEW_CONSOLE", 0)
 _PROXY_PORTS = (7897, 7890, 10809, 10808, 20171, 7891)
 _MAX_EXE_BYTES = 256 * 1024**2
+_FORBIDDEN_OPEN_SUFFIXES = frozenset({".exe", ".bat", ".cmd", ".ps1", ".lnk", ".vbs", ".msi"})
 _ARIA_MISSING = "未找到 aria2c.exe，请一键下载基础引擎或导入本地程序"
 _QBIT_MISSING = "未找到 qBittorrent，请选择 qbittorrent.exe 或前往官网下载"
 _QBIT_ONLINE = "qBittorrent WebUI 已连接"
@@ -205,10 +206,17 @@ async def _configure_proxy(settings: AppSettings) -> AutoConfigAction:
 
 
 def _resolve_path(value: str) -> Path:
-    """归一化本机路径，并拒绝无效字符和父级跳转。"""
-    if not value.strip() or "\x00" in value or ".." in PureWindowsPath(value).parts:
+    """归一化本机路径，并拒绝空路径、UNC 路径、无效字符和父级跳转。"""
+    stripped = value.strip()
+    if not stripped or "\x00" in value or stripped.startswith(("\\\\", "//")):
         raise ValueError("本机路径无效")
-    return Path(value).resolve()
+    win_path = PureWindowsPath(stripped)
+    if win_path.drive.startswith("\\\\") or ".." in win_path.parts:
+        raise ValueError("本机路径无效")
+    resolved = Path(stripped).resolve()
+    if str(resolved).startswith("\\\\"):
+        raise ValueError("不支持打开网络共享或 UNC 路径")
+    return resolved
 
 
 def _download_directory(settings: AppSettings, *, check_write: bool = False) -> Path:
@@ -462,7 +470,7 @@ async def auto_configure(
         actions.append(slskd_action)
     warnings = sum(action.status == "warn" for action in actions)
     message = f"一键自动配置完成，{warnings} 项需要检查" if warnings else "一键自动配置完成"
-    return AutoConfigureResponse(ok=True, actions=actions, settings=settings, engines=engines, message=message)
+    return AutoConfigureResponse(ok=True, actions=actions, settings=settings.redacted(), engines=engines, message=message)
 
 
 def _explore(path: Path, *, select: bool = False) -> None:
@@ -472,13 +480,13 @@ def _explore(path: Path, *, select: bool = False) -> None:
 
 
 def _export_settings(directory: Path, settings: AppSettings) -> Path:
-    """在数据库同目录原子更新包含完整设置的 UTF-8 JSON。"""
+    """在数据库同目录原子更新脱敏设置的 UTF-8 JSON，绝不写出明文凭证。"""
     path = directory / "settings.json"
     file = tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=directory, delete=False)
     temp = Path(file.name)
     try:
         with file:
-            file.write(settings.model_dump_json(indent=2) + "\n")
+            file.write(settings.redacted().model_dump_json(indent=2) + "\n")
         temp.replace(path)
     finally:
         temp.unlink(missing_ok=True)
@@ -563,10 +571,10 @@ async def open_target(body: SystemOpenRequest, db: Database, manager: EngineMana
                 path = await asyncio.to_thread(_export_settings, db.path.parent.resolve(), await db.get_settings())
                 try:
                     os.startfile(str(path))
-                    message = "已导出并打开设置文件，其中包含密码、密钥和 Cookie，请妥善保管"
+                    message = "已导出并打开脱敏设置文件（已隐藏密码、密钥和 Cookie）"
                 except (AttributeError, OSError):
                     _explore(path, select=True)
-                    message = "已导出并定位设置文件，其中包含密码、密钥和 Cookie，请妥善保管"
+                    message = "已导出并定位脱敏设置文件（已隐藏密码、密钥和 Cookie）"
                 return SystemOpenResponse(ok=True, opened_path=str(path), message=message)
             case "bin_dir" | "engine_dir" | "engine_file":
                 if manager is None:
@@ -583,9 +591,17 @@ async def open_target(body: SystemOpenRequest, db: Database, manager: EngineMana
                 path.mkdir(parents=True, exist_ok=True)
             case "path":
                 path = _resolve_path(body.target)
+                settings = await db.get_settings()
+                download_value = settings.download_dir.strip() or str(Path.home() / "Downloads" / "EveryDownloader")
+                download_root = _resolve_path(download_value)
+                data_root = db.path.parent.resolve()
+                if not (path.is_relative_to(download_root) or path.is_relative_to(data_root)):
+                    return SystemOpenResponse(ok=False, message="仅允许打开下载目录或数据目录内的路径")
+                if path.suffix.casefold() in _FORBIDDEN_OPEN_SUFFIXES:
+                    return SystemOpenResponse(ok=False, message="出于安全考虑，禁止直接打开可执行或脚本文件")
                 if path.is_file():
-                    os.startfile(str(path))
-                    return SystemOpenResponse(ok=True, opened_path=str(path), message="已请求系统打开文件")
+                    _explore(path, select=True)
+                    return SystemOpenResponse(ok=True, opened_path=str(path), message="已在资源管理器中定位文件")
                 if not path.is_dir():
                     return SystemOpenResponse(ok=False, message="路径不存在或无法打开")
         _explore(path)

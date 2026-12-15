@@ -21,7 +21,7 @@ from app.providers.movie.tmdb import TmdbProvider
 from app.providers.streaming import StreamSniffer, sniffer
 
 pytestmark = pytest.mark.asyncio
-_ROUTER = import_module("app.api.router")
+_ROUTER = import_module("app.api.proxy_routes")
 _TOKEN = "cover-test-token"
 _PROXY_PATH = "/api/proxy/image"
 _PUBLIC_IP = "93.184.215.14"
@@ -197,7 +197,7 @@ async def test_mikan_static_cover_pins_usable_ipv4_with_unusable_aaaa(desktop_ap
 
 @pytest.mark.parametrize("scheme", ["http", "https", "socks5"])
 async def test_image_pins_proxy_target_and_preserves_tls(desktop_api, dns, monkeypatch, scheme):
-    """通过真实 HTTPX 代理传输层验证公网 IP 与原始 TLS 名称。"""
+    """启用显式 HTTP/SOCKS5 代理且未命中 Fake-IP 时，做完 SSRF 校验后保留原域名交给代理远端解析并校验 TLS。"""
     wire = AsyncMock()
     tls = []
 
@@ -227,10 +227,20 @@ async def test_image_pins_proxy_target_and_preserves_tls(desktop_api, dns, monke
     assert tls == (["proxy.example", "cdn.example"] if scheme == "https" else ["cdn.example"])
     packets = [call.args[0] for call in wire.write.call_args_list]
     if scheme == "socks5":
-        assert any(socket.inet_aton(_PUBLIC_IP) in packet or _PUBLIC_IP.encode() in packet for packet in packets)
+        assert any(b"cdn.example" in packet for packet in packets)
+        assert not any(socket.inet_aton(_PUBLIC_IP) in packet for packet in packets)
     else:
-        assert packets[0].startswith(f"CONNECT {_PUBLIC_IP}:443 ".encode())
+        assert packets[0].startswith(b"CONNECT cdn.example:443 ")
     assert any(b"Host: cdn.example" in packet for packet in packets)
+
+
+async def test_image_tolerates_malformed_content_length(desktop_api, dns, respx_mock):
+    """上游返回非数字 Content-Length 时容错继续按真实流体积校验，不误报 400。"""
+    respx_mock.get(f"https://{_PUBLIC_IP}/cover").respond(
+        content=b"PNG", headers={"Content-Type": "image/png", "Content-Length": "invalid-number"},
+    )
+    response = await desktop_api.get(_PROXY_PATH, params={"url": "https://cdn.example/cover", "token": _TOKEN})
+    assert response.status_code == 200 and response.content == b"PNG"
 
 
 async def test_asmr_covers_use_work_mirror_and_fallback(desktop_api, respx_mock, dns):
@@ -380,3 +390,35 @@ async def test_image_proxy_supports_tun_fake_ip_for_public_domains_only(desktop_
 
     mixed_resp = await desktop_api.get(_PROXY_PATH, params={"url": "https://poison.example/img.jpg", "token": _TOKEN})
     assert mixed_resp.status_code == 403
+
+
+async def test_anime_and_cloud_library_routes_proxy_covers(desktop_api, respx_mock):
+    """P1-3：番剧墙、番剧详情与网盘资源广场封面统一经过 /api/proxy/image。"""
+    headers = {"X-ED-Token": _TOKEN}
+    (await desktop_api.patch(
+        "/api/settings", json={"cloud_search_endpoint": "https://wenxi.example"}, headers=headers
+    )).raise_for_status()
+    respx_mock.get("https://mikanani.me/").respond(
+        text='<div class="sk-bangumi" data-dayofweek="1"><ul class="an-ul"><li>'
+        '<span class="js-expand_bangumi b-lazy" data-bangumiid="11" data-src="/images/Bangumi/mon.jpg"></span>'
+        '<a class="an-text" href="/Home/Bangumi/11">新番</a></li></ul></div>'
+    )
+    respx_mock.get("https://mikanani.me/Home/Bangumi/11").respond(
+        text='<div class="bangumi-poster" style="background-image: url(\'/images/Bangumi/poster.jpg\');"></div>'
+        '<p class="bangumi-title">新番 <a class="mikan-rss" href="/RSS/Bangumi?bangumiId=11">RSS</a></p>'
+    )
+    respx_mock.get("https://wenxi.example/api/v1/resources/catalog").respond(
+        json={
+            "popular": [{"title": "网盘合集", "url": "https://pan.quark.cn/s/abc", "cover_url": "https://cdn.example/c.jpg"}],
+            "categories": [],
+        }
+    )
+    respx_mock.get("https://archive.org/advancedsearch.php").respond(json={"response": {"docs": []}})
+    respx_mock.get("https://huggingface.co/api/datasets").respond(json=[])
+
+    wall = (await desktop_api.get("/api/anime/bangumi", headers=headers)).raise_for_status().json()
+    assert "/api/proxy/image" in wall["items"][0]["cover_url"]
+    detail = (await desktop_api.get("/api/anime/bangumi/11", headers=headers)).raise_for_status().json()
+    assert "/api/proxy/image" in detail["cover_url"]
+    catalog = (await desktop_api.get("/api/cloud/resources/catalog", headers=headers)).raise_for_status().json()
+    assert "/api/proxy/image" in catalog["popular"][0]["cover_url"]

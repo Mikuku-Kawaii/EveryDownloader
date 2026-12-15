@@ -14,9 +14,8 @@ import httpx
 
 from app.core.models import AppSettings, DownloadTask, EngineStatus, EngineType, TaskStatus
 from app.core.organizer import media_files
-from app.engines.base import EngineError, ProgressCallback, ProgressUpdate
+from app.engines.base import EngineError, ProgressCallback, ProgressUpdate, fetch_torrent_bytes, is_torrent_url
 from app.engines.manager import ManagedEngine, download_url, finish, result_path, run_cli, task_directory
-from app.providers.base import build_http_client
 
 _POLL_SECONDS = 1.0
 _STATUS_FIELDS = [
@@ -56,25 +55,21 @@ class Aria2Engine(ManagedEngine):
         return httpx.AsyncClient(timeout=10, trust_env=False)
 
     @staticmethod
+    def _http_proxy_only(proxy_url: str) -> str:
+        """aria2c 仅支持 HTTP/HTTPS 代理，绝不透传 socks5:// 等不受支持的协议。"""
+        if not proxy_url:
+            return ""
+        return proxy_url if urlsplit(proxy_url).scheme.lower() in {"http", "https"} else ""
+
+    @staticmethod
     def _is_torrent_url(url: str) -> bool:
         """判断链接是否指向 HTTP(S) .torrent 种子文件。"""
-        parts = urlsplit(url)
-        return parts.scheme in {"http", "https"} and parts.path.lower().endswith(".torrent")
+        return is_torrent_url(url)
 
     @staticmethod
     async def _fetch_torrent_bytes(url: str, settings: AppSettings) -> bytes | None:
-        """使用应用内 httpx（完整支持代理与 HTTPS）预取 .torrent 文件内容。"""
-        try:
-            async with build_http_client(settings, timeout=12) as client:
-                resp = await client.get(url)
-                resp.raise_for_status()
-                content = resp.content
-                # 合法 bencode 种子文件以 'd' 开头且至少包含基础元数据
-                if len(content) >= 16 and content[:1] == b"d":
-                    return content
-        except (httpx.HTTPError, ValueError, TimeoutError):
-            pass
-        return None
+        """使用应用内 httpx（完整支持 HTTP/SOCKS5 代理）预取 .torrent 文件内容。"""
+        return await fetch_torrent_bytes(url, settings)
 
     @staticmethod
     def _gid(task_id: str) -> str:
@@ -197,7 +192,7 @@ class Aria2Engine(ManagedEngine):
                     "gid": root_gid, "dir": str(output), "continue": "true",
                     "seed-time": "0", "follow-metalink": "false", "auto-file-renaming": "false",
                 }
-                if proxy := settings.active_proxy_url:
+                if proxy := self._http_proxy_only(settings.active_proxy_url):
                     args["all-proxy"] = proxy
                 submitted = True
                 if torrent_b64:
@@ -287,7 +282,7 @@ class Aria2Engine(ManagedEngine):
             "--human-readable=false", "--truncate-console-readout=false",
             "--auto-file-renaming=false", "--follow-metalink=false", "--file-allocation=none", "--auto-save-interval=1",
         ]
-        if proxy := settings.active_proxy_url:
+        if proxy := self._http_proxy_only(settings.active_proxy_url):
             args.append(f"--all-proxy={proxy}")
         temp_torrent: Path | None = None
         if torrent_b64:
@@ -297,7 +292,18 @@ class Aria2Engine(ManagedEngine):
             args += ["--", str(temp_torrent)]
         else:
             assert url is not None
-            args += ["--", url]
+            torrent_bytes = (
+                await self._fetch_torrent_bytes(url, settings)
+                if self._is_torrent_url(url)
+                else None
+            )
+            if torrent_bytes is not None:
+                output.mkdir(parents=True, exist_ok=True)
+                temp_torrent = result_path(output, ".ed-upload.torrent")
+                temp_torrent.write_bytes(torrent_bytes)
+                args += ["--", str(temp_torrent)]
+            else:
+                args += ["--", url]
 
         last_total = 0
         magnet = (url or "").startswith("magnet:")

@@ -8,7 +8,7 @@ from pathlib import Path
 from time import monotonic
 from typing import Any
 
-from app.core.models import AppSettings, DownloadTask, EngineType
+from app.core.models import AppSettings, DownloadTask, EngineType, normalize_prefer_codec, normalize_proxy_policy
 from app.engines.base import EngineError, ProgressCallback, ProgressUpdate
 from app.engines.manager import ManagedEngine, download_url, parse_speed, result_path, run_cli, task_directory
 
@@ -54,17 +54,19 @@ class BBDownEngine(ManagedEngine):
             args += ["-p", str(pages)]
 
         quality = str(options.get("quality") or payload.get("quality_id") or "")
-        quality = _QUALITY_NAMES.get(quality, quality)
-        if quality and quality.casefold() not in {"auto", "best", "default", "audio", "audio_only"}:
-            if quality.startswith("-"):
+        quality_name = _QUALITY_NAMES.get(quality, quality)
+        is_audio_only = bool(options.get("audio_only")) or quality.casefold() in {"audio", "audio_only"}
+        if quality_name and quality_name.casefold() not in {"auto", "best", "default", "audio", "audio_only"}:
+            if quality_name.startswith("-"):
                 raise EngineError("BBDown 画质优先级无效")
-            args += ["-q", quality]
-        codec = str(options.get("prefer_codec", "")).lower()
+            args += ["-q", quality_name]
+        raw_codec = normalize_prefer_codec(options.get("prefer_codec") or payload.get("prefer_codec")) or ""
+        codec = "avc" if raw_codec == "h264" else raw_codec
         if codec in {"hevc", "avc", "av1"}:
             args += ["-e", codec]
         if options.get("danmaku_to_ass") or options.get("download_danmaku"):
             args.append("-dd")
-        if options.get("audio_only"):
+        if is_audio_only:
             args.append("--audio-only")
         if options.get("download_cover") is False:
             args.append("--skip-cover")
@@ -73,6 +75,24 @@ class BBDownEngine(ManagedEngine):
         if ffmpeg := self.manager.find_binary("ffmpeg"):
             args += ["--ffmpeg-path", str(ffmpeg)]
         return args
+
+    @staticmethod
+    def build_env(payload: dict[str, Any], options: dict[str, Any], settings: AppSettings) -> dict[str, str]:
+        """按代理策略为 BBDown 进程设置或清除 HTTP/HTTPS 代理环境变量。"""
+        env = dict(os.environ)
+        policy = normalize_proxy_policy(options.get("proxy_policy", payload.get("proxy_policy", "auto")))
+        proxy_url = "" if policy == "direct" else (
+            settings.active_proxy_url or (settings.proxy_url.strip() if policy == "proxy" else "")
+        )
+        for key in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
+            if proxy_url:
+                env[key] = proxy_url
+            else:
+                env.pop(key, None)
+        if policy == "direct":
+            env["NO_PROXY"] = "*"
+            env["no_proxy"] = "*"
+        return env
 
     @staticmethod
     def _file_sizes(output: Path, *, include_partial: bool) -> dict[Path, int]:
@@ -100,6 +120,7 @@ class BBDownEngine(ManagedEngine):
         async def execute() -> Path:
             """读取进度行，并为关闭了进度条的版本采样文件大小。"""
             args = self.build_command(self.require_binary(), url, output, payload, options, settings)
+            env = self.build_env(payload, options, settings)
             has_progress = False
             estimate = payload.get("est_size_bytes")
             total = estimate if type(estimate) is int and estimate > 0 else None
@@ -132,7 +153,7 @@ class BBDownEngine(ManagedEngine):
 
             sampler = asyncio.create_task(sample())
             try:
-                await run_cli(args, output, self.name, consume)
+                await run_cli(args, output, self.name, consume, env=env)
             finally:
                 sampler.cancel()
                 await asyncio.gather(sampler, return_exceptions=True)

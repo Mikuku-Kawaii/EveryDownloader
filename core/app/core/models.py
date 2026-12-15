@@ -6,9 +6,86 @@ from functools import cached_property
 from typing import Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, SecretStr
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, SecretStr, field_validator, model_validator
 
 from app.core import proxy
+
+SENSITIVE_SETTING_FIELDS: tuple[str, ...] = (
+    "aria2_rpc_secret",
+    "qbit_password",
+    "slskd_api_key",
+    "tmdb_api_key",
+    "bilibili_cookie",
+    "subhd_cookie",
+)
+
+RecoveryAction = Literal[
+    "retry",
+    "open_settings:engines",
+    "open_settings:proxy",
+    "relogin:bilibili",
+    "relogin:cloud",
+    "relogin:music",
+    "manual_verify",
+]
+
+ProviderStatusKind = Literal[
+    "healthy",
+    "degraded",
+    "proxy_required",
+    "auth_required",
+    "blocked",
+    "offline",
+    "circuit_open",
+]
+
+
+def normalize_prefer_codec(value: str | None) -> str | None:
+    """将界面或历史中文视频编码偏好归一化为契约英文枚举。"""
+    if value is None:
+        return None
+    low = str(value).strip().casefold()
+    if not low or low in {"auto", "default", "自动", "默认", "自动选择"}:
+        return "auto"
+    if "av1" in low:
+        return "av1"
+    if "hevc" in low or "h.265" in low or "h265" in low or "265" in low:
+        return "hevc"
+    if "vp9" in low:
+        return "vp9"
+    if "h264" in low or "h.264" in low or "avc" in low or "264" in low:
+        return "h264"
+    return low
+
+
+def normalize_prefer_audio(value: str | None) -> str | None:
+    """将界面或历史中文音频偏好归一化为契约英文枚举。"""
+    if value is None:
+        return None
+    low = str(value).strip().casefold()
+    if not low or low in {"auto", "default", "自动", "默认", "自动选择"}:
+        return "auto"
+    if "dolby" in low or "eac3" in low or "杜比" in low:
+        return "dolby"
+    if "flac" in low or "无损" in low:
+        return "flac"
+    if "opus" in low or "hi-res" in low or "最高音质" in low:
+        return "opus"
+    if "aac" in low or "标准" in low:
+        return "aac"
+    return low
+
+
+def normalize_proxy_policy(value: str | None) -> str:
+    """将流媒体代理策略归一化为 auto | proxy | direct。"""
+    if value is None:
+        return "auto"
+    low = str(value).strip().casefold()
+    if low in {"direct", "off", "强制直连", "直连"} or "直连" in low:
+        return "direct"
+    if low in {"proxy", "force", "强制代理", "强制走本地代理", "走代理", "代理"} or "代理" in low:
+        return "proxy"
+    return "auto"
 
 
 class MediaCategory(StrEnum):
@@ -111,6 +188,8 @@ class SubtitleItem(BaseModel):
     format: str
     match_score: int
     download_url: str | None = None
+    direct_download: bool = True
+    external_url: str | None = None
     requires_manual_verify: bool = False
 
 
@@ -153,6 +232,8 @@ class AsmrWorkDetail(BaseModel):
     has_lrc: bool = False
     cover_url: str | None = None
     archive_target: str = "Audio/ASMR/"
+    is_fallback: bool = False
+    message: str | None = None
     groups: list[AsmrTrackGroup] = Field(default_factory=list)
 
 
@@ -200,6 +281,30 @@ class StreamParseRequest(BaseModel):
     prefer_codec: str | None = None
     prefer_audio: str | None = None
     proxy_policy: str = "auto"
+    refresh: bool = False
+
+    @field_validator("prefer_codec", mode="before")
+    @classmethod
+    def _norm_codec(cls, value: str | None) -> str | None:
+        return normalize_prefer_codec(value)
+
+    @field_validator("prefer_audio", mode="before")
+    @classmethod
+    def _norm_audio(cls, value: str | None) -> str | None:
+        return normalize_prefer_audio(value)
+
+    @field_validator("proxy_policy", mode="before")
+    @classmethod
+    def _norm_proxy_policy(cls, value: str | None) -> str:
+        return normalize_proxy_policy(value)
+
+
+class TaskSubFile(BaseModel):
+    name: str
+    total_bytes: int | None = None
+    downloaded_bytes: int = 0
+    progress: float = Field(default=0, ge=0, le=100)
+    status: str = "queued"
 
 
 class DownloadTask(BaseModel):
@@ -222,6 +327,9 @@ class DownloadTask(BaseModel):
     detail_text: str = ""
     save_path: str | None = None
     error_message: str | None = None
+    error_code: str | None = None
+    recovery_action: RecoveryAction | None = None
+    sub_files: list[TaskSubFile] = Field(default_factory=list)
     created_at: datetime
     updated_at: datetime
 
@@ -269,7 +377,65 @@ class SniffResponse(BaseModel):
 class ProviderHealth(BaseModel):
     ok: bool
     count: int = 0
+    status: ProviderStatusKind = "healthy"
+    error_code: str | None = None
     message: str | None = None
+    latency_ms: int | None = None
+    cached: bool = False
+    is_fallback: bool = False
+    cooldown_until: datetime | None = None
+
+    @model_validator(mode="after")
+    def _sync_default_status(self) -> "ProviderHealth":
+        """当调用方仅传 ok=False 时自动补齐降级状态。"""
+        if "status" not in self.model_fields_set and not self.ok:
+            self.status = "degraded"
+        return self
+
+
+class ProviderHealthItem(ProviderHealth):
+    id: str
+    name: str
+    category: str
+    access_mode: str = "direct"
+    channel: str = "proxy_or_direct"
+    fallback_alternatives: list[str] = Field(default_factory=list)
+
+
+class ProviderHealthSummary(BaseModel):
+    online: int = 0
+    degraded: int = 0
+    proxy_required: int = 0
+    auth_required: int = 0
+    blocked: int = 0
+    offline: int = 0
+    total: int = 0
+
+
+class ProviderHealthListResponse(BaseModel):
+    ok: bool = True
+    summary: ProviderHealthSummary
+    providers: list[ProviderHealthItem] = Field(default_factory=list)
+
+
+class ProviderProbeResponse(BaseModel):
+    ok: bool = True
+    provider: ProviderHealthItem
+
+
+class UnifiedSearchResponse(BaseModel):
+    query: str
+    elapsed_ms: int = 0
+    total_count: int = 0
+    groups: dict[str, list[MediaItem]] = Field(default_factory=dict)
+    provider_status: dict[str, ProviderHealth] = Field(default_factory=dict)
+
+
+class StreamingDiscoverResponse(BaseModel):
+    source: str
+    items: list[MediaItem] = Field(default_factory=list)
+    total: int = 0
+    provider_status: dict[str, ProviderHealth] = Field(default_factory=dict)
 
 
 class SearchResponse(BaseModel):
@@ -330,12 +496,12 @@ class AppSettings(BaseModel):
     _netease_session: SecretStr | None = PrivateAttr(default=None)
     _music_revision: str = PrivateAttr(default="")
     theme: str = "dark"
-    accent: str = "mono"
+    accent: str = "sakura"
     proxy_enabled: bool = False
     proxy_url: str = ""
     proxy_follow_system: bool = False
     download_dir: str = Field(default="Downloads", min_length=1)
-    max_concurrent_tasks: int = Field(default=3, ge=1)
+    max_concurrent_tasks: int = Field(default=3, ge=1, le=16)
     clipboard_sniff_enabled: bool = True
     bt_engine: Literal[EngineType.ARIA2, EngineType.QBIT] = EngineType.ARIA2
     aria2_rpc_url: str = "http://127.0.0.1:6800/jsonrpc"
@@ -349,10 +515,33 @@ class AppSettings(BaseModel):
     tmdb_api_key: str = ""
     bilibili_cookie: str = ""
     subhd_cookie: str = ""
-    rss_interval_minutes: int = Field(default=30, ge=1)
+    rss_interval_minutes: int = Field(default=30, ge=1, le=1440)
     cloud_search_endpoint: str = "https://pan.dr7786.top"
     cloud_github_mirror: str = ""
     cloud_auto_sniff: bool = True
+    has_aria2_rpc_secret: bool = False
+    has_qbit_password: bool = False
+    has_slskd_api_key: bool = False
+    has_tmdb_api_key: bool = False
+    has_bilibili_cookie: bool = False
+    has_subhd_cookie: bool = False
+
+    @model_validator(mode="after")
+    def _sync_has_flags(self) -> "AppSettings":
+        """当存在明文凭证时同步更新对应的 has_* 布尔状态。"""
+        for field_name in SENSITIVE_SETTING_FIELDS:
+            if getattr(self, field_name):
+                setattr(self, f"has_{field_name}", True)
+        return self
+
+    def redacted(self) -> "AppSettings":
+        """返回敏感字段脱敏为空串且保留真实 has_* 状态的对外模型。"""
+        updates: dict[str, Any] = {}
+        for field_name in SENSITIVE_SETTING_FIELDS:
+            value = getattr(self, field_name)
+            updates[f"has_{field_name}"] = bool(value) or bool(getattr(self, f"has_{field_name}"))
+            updates[field_name] = ""
+        return self.model_copy(update=updates)
 
     @cached_property
     def _system_proxy(self) -> str:
@@ -365,6 +554,42 @@ class AppSettings(BaseModel):
         if not self.proxy_enabled:
             return ""
         return self._system_proxy if self.proxy_follow_system else self.proxy_url.strip()
+
+
+class AppSettingsPatch(BaseModel):
+    """支持局部更新设置，并允许显式传入 null 清空敏感密钥。"""
+
+    theme: str | None = None
+    accent: str | None = None
+    proxy_enabled: bool | None = None
+    proxy_url: str | None = None
+    proxy_follow_system: bool | None = None
+    download_dir: str | None = Field(default=None, min_length=1)
+    max_concurrent_tasks: int | None = Field(default=None, ge=1, le=16)
+    clipboard_sniff_enabled: bool | None = None
+    bt_engine: Literal[EngineType.ARIA2, EngineType.QBIT] | None = None
+    aria2_rpc_url: str | None = None
+    aria2_rpc_secret: str | None = None
+    qbit_url: str | None = None
+    qbit_username: str | None = None
+    qbit_password: str | None = None
+    qbit_path: str | None = None
+    slskd_url: str | None = None
+    slskd_api_key: str | None = None
+    tmdb_api_key: str | None = None
+    bilibili_cookie: str | None = None
+    subhd_cookie: str | None = None
+    rss_interval_minutes: int | None = Field(default=None, ge=1, le=1440)
+    cloud_search_endpoint: str | None = None
+    cloud_github_mirror: str | None = None
+    cloud_auto_sniff: bool | None = None
+    clear_secrets: list[str] | None = None
+    has_aria2_rpc_secret: bool | None = None
+    has_qbit_password: bool | None = None
+    has_slskd_api_key: bool | None = None
+    has_tmdb_api_key: bool | None = None
+    has_bilibili_cookie: bool | None = None
+    has_subhd_cookie: bool | None = None
 
 
 class CloudPlatformInfo(BaseModel):

@@ -13,7 +13,7 @@ from urllib.parse import unquote, urlsplit
 import httpx
 
 from app.config import safe_join, sanitize_filename
-from app.core.models import AppSettings, DownloadTask, EngineStatus, EngineType, TaskStatus
+from app.core.models import AppSettings, DownloadTask, EngineStatus, EngineType, RecoveryAction, TaskStatus
 from app.providers import build_http_client
 
 logger = logging.getLogger(__name__)
@@ -57,6 +57,37 @@ ProgressCallback = Callable[[ProgressUpdate], Awaitable[None]]
 
 class EngineError(RuntimeError):
     """可直接显示给用户并用于指导恢复的下载错误。"""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        error_code: str | None = None,
+        recovery_action: RecoveryAction | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.error_code = error_code
+        self.recovery_action = recovery_action
+
+
+def is_torrent_url(url: str) -> bool:
+    """判断链接是否指向 HTTP(S) .torrent 种子文件。"""
+    parts = urlsplit(url)
+    return parts.scheme in {"http", "https"} and parts.path.lower().endswith(".torrent")
+
+
+async def fetch_torrent_bytes(url: str, settings: AppSettings) -> bytes | None:
+    """使用应用内 httpx（完整支持 HTTP/SOCKS5 代理）预取 .torrent 种子内容。"""
+    try:
+        async with build_http_client(settings, timeout=12) as client:
+            resp = await client.get(url)
+            resp.raise_for_status()
+            content = resp.content
+            if len(content) >= 16 and content[:1] == b"d":
+                return content
+    except (httpx.HTTPError, ValueError, TimeoutError):
+        pass
+    return None
 
 
 def validate_download_response(response: httpx.Response, target: Path, url: str) -> None:

@@ -6,7 +6,14 @@ from pathlib import Path, PureWindowsPath
 from typing import Any
 
 from app.config import safe_join, sanitize_filename
-from app.core.models import AppSettings, DownloadTask, EngineType
+from app.core.models import (
+    AppSettings,
+    DownloadTask,
+    EngineType,
+    normalize_prefer_audio,
+    normalize_prefer_codec,
+    normalize_proxy_policy,
+)
 from app.engines.base import EngineError, ProgressCallback, ProgressUpdate
 from app.engines.manager import ManagedEngine, download_url, parse_speed, result_path, run_cli, task_directory
 
@@ -72,8 +79,11 @@ class YtDlpEngine(ManagedEngine):
             "--windows-filenames", "--no-simulate", "--print", "after_move:ED_FILE:%(filepath)s",
             "-P", ".", "-o", self._template(output, options.get("output_template")),
         ]
-        policy = options.get("proxy_policy", payload.get("proxy_policy", "auto"))
-        args += ["--proxy", "" if policy == "direct" else settings.active_proxy_url]
+        policy = normalize_proxy_policy(options.get("proxy_policy", payload.get("proxy_policy", "auto")))
+        proxy_arg = "" if policy == "direct" else (
+            settings.active_proxy_url or (settings.proxy_url.strip() if policy == "proxy" else "")
+        )
+        args += ["--proxy", proxy_arg]
         if ffmpeg := self.manager.find_binary("ffmpeg"):
             args += ["--ffmpeg-location", str(ffmpeg)]
 
@@ -104,9 +114,11 @@ class YtDlpEngine(ManagedEngine):
                   and not (audio_only and preset in _FORMATS)):
                 selected = quality
         order = []
-        if codec := _VIDEO_CODECS.get(str(options.get("prefer_codec", "")).lower()):
+        norm_vcodec = normalize_prefer_codec(options.get("prefer_codec") or payload.get("prefer_codec")) or ""
+        if codec := _VIDEO_CODECS.get(norm_vcodec):
             order.append(f"vcodec:{codec}")
-        if codec := _AUDIO_CODECS.get(str(options.get("prefer_audio", "")).lower()):
+        norm_acodec = normalize_prefer_audio(options.get("prefer_audio") or payload.get("prefer_audio")) or ""
+        if codec := _AUDIO_CODECS.get(norm_acodec):
             order.append(f"acodec:{codec}")
         if order:
             args += ["-S", ",".join(order)]

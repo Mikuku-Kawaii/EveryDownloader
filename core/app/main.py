@@ -1,11 +1,14 @@
 """FastAPI 应用装配与 Tauri Sidecar 启动入口。"""
 
 import argparse
+import importlib
 import logging
 import os
 import socket
 from collections.abc import AsyncIterator, Callable
 from contextlib import AsyncExitStack, asynccontextmanager
+from logging.handlers import RotatingFileHandler
+from pathlib import Path
 from threading import Thread
 from time import monotonic
 
@@ -48,6 +51,51 @@ from app.providers.streaming import StreamSniffer
 
 logger = logging.getLogger(__name__)
 
+_CACHE_LIMITS = {
+    "search": 256,
+    "unified_search": 64,
+    "movie_meta": 128,
+    "bangumi_list": 64,
+    "bangumi_detail": 128,
+    "cloud-folders": 128,
+    "cloud-resources": 128,
+    "cloud-resource-fallback": 128,
+    "streaming_parse": 64,
+    "streaming_discover": 64,
+}
+
+
+def _configure_logging(data_dir: Path) -> RotatingFileHandler | None:
+    """初始化滚动文件日志至 <data_dir>/logs/sidecar.log（保留 5×5 MiB）。"""
+    log_dir = data_dir / "logs"
+    try:
+        log_dir.mkdir(parents=True, exist_ok=True)
+        log_file = (log_dir / "sidecar.log").resolve()
+    except OSError:
+        return None
+    root_logger = logging.getLogger()
+    for existing in root_logger.handlers:
+        if isinstance(existing, RotatingFileHandler) and Path(existing.baseFilename).resolve() == log_file:
+            return None
+    handler = RotatingFileHandler(
+        log_file, maxBytes=5 * 1024 * 1024, backupCount=5, encoding="utf-8", delay=True,
+    )
+    handler.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s"))
+    root_logger.addHandler(handler)
+    if root_logger.level == logging.NOTSET or root_logger.level > logging.INFO:
+        root_logger.setLevel(logging.INFO)
+    return handler
+
+
+def _close_log_handler(handler: RotatingFileHandler | None) -> None:
+    """移除并关闭滚动日志句柄，避免 Windows 下临时目录占用。"""
+    if handler is None:
+        return
+    root_logger = logging.getLogger()
+    if handler in root_logger.handlers:
+        root_logger.removeHandler(handler)
+    handler.close()
+
 
 def _error(status_code: int, code: str, detail: str, headers: dict[str, str] | None = None) -> JSONResponse:
     """生成统一错误响应。"""
@@ -55,8 +103,17 @@ def _error(status_code: int, code: str, detail: str, headers: dict[str, str] | N
 
 
 def _default_providers(config: Settings, cache: ApiResponseCache[BaseModel]) -> ProviderRegistry:
-    """注册默认的媒体搜索、字幕和解析数据源。"""
+    """注册默认的媒体搜索、字幕和解析数据源（自动兼容扩展注册入口）。"""
     registry = ProviderRegistry()
+    try:
+        providers_pkg = importlib.import_module("app.providers")
+        register_all = getattr(providers_pkg, "register_all_providers", None)
+        if callable(register_all):
+            register_all(registry, bin_dir=config.bin_dir, cache=cache)
+            return registry
+    except Exception:
+        logger.debug("跳过扩展数据源总装入口，回退默认装配", exc_info=True)
+
     for source in (
         NyaaProvider(), MikanProvider(),
         AnimeFeedProvider("dmhy", "动漫花园", "https://share.dmhy.org/topics/rss/sort_id/2/rss.xml", MediaCategory.ANIME, cache),
@@ -91,18 +148,23 @@ def create_app(
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         """初始化并在服务退出时依次释放调度器和数据库。"""
-        cache = ApiResponseCache[BaseModel]()
+        log_handler = _configure_logging(config.data_dir)
+        cache = ApiResponseCache[BaseModel](namespace_limits=_CACHE_LIMITS)
         provider_registry = providers if providers is not None else _default_providers(config, cache)
         db = Database(config.db_path)
         engine_manager = None
         engine_registry = engines if engines is not None else EngineRegistry()
         if engines is None:
             engine_manager = EngineManager(bin_dir=config.bin_dir, settings_loader=db.get_settings)
-            register_default_engines(engine_registry, engine_manager)
+            register_default_engines(engine_registry, engine_manager, db=db)
         elif engine_registry.get(EngineType.HTTP_TREE) is None:
-            engine_registry.register(HttpTreeEngine())
+            engine_registry.register(HttpTreeEngine(db=db))
 
-        processor = postprocessor if postprocessor is not None else PostProcessorPipeline(db).run
+        processor = (
+            postprocessor
+            if postprocessor is not None
+            else PostProcessorPipeline(db, engine_manager=engine_manager).run
+        )
         orchestrator = TaskOrchestrator(db, engine_registry, EventBroadcaster(), postprocessor=processor)
         scheduler = RssScheduler(db, orchestrator) if rss_sync is None else None
         app.state.services = ApiServices(
@@ -113,6 +175,7 @@ def create_app(
         )
         await db.open()
         async with AsyncExitStack() as cleanup:
+            cleanup.callback(_close_log_handler, log_handler)
             cleanup.push_async_callback(db.close)
             cleanup.push_async_callback(orchestrator.shutdown)
             await orchestrator.start()
@@ -186,15 +249,22 @@ class _SidecarServer(uvicorn.Server):
 
 
 def main() -> None:
-    """运行 FastAPI Sidecar，可由 Tauri 注入监听端口和会话 Token。"""
+    """运行 FastAPI Sidecar，优先读取 ED_SESSION_TOKEN 环境变量，也兼容命令行参数注入。"""
     parser = argparse.ArgumentParser(description="启动 Every Downloader 本地控制面")
     parser.add_argument("--port", type=int, help="HTTP 监听端口")
-    parser.add_argument("--token", help="本次会话使用的 Token")
+    parser.add_argument("--token", help="本次会话使用的 Token（优先使用 ED_SESSION_TOKEN 环境变量）")
     parser.add_argument("--exit-with-parent", action="store_true", help="桌面进程关闭输入管道时退出")
     args = parser.parse_args()
-    settings = Settings(**{
-        key: value for key, value in {"port": args.port, "session_token": args.token}.items() if value is not None
-    })
+    overrides: dict[str, object] = {}
+    if args.port is not None:
+        overrides["port"] = args.port
+    env_token = os.environ.get("ED_SESSION_TOKEN")
+    if env_token is not None:
+        overrides["session_token"] = env_token
+    elif args.token is not None:
+        overrides["session_token"] = args.token
+    settings = Settings(**overrides)
+    _configure_logging(settings.data_dir)
 
     def stop_server() -> None:
         """触发 Uvicorn 正常关闭。"""
