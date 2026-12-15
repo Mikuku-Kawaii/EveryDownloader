@@ -1,18 +1,19 @@
 mod cloud_login;
 
 use serde::{Deserialize, Serialize};
-use std::fs;
-use std::io::{BufRead, BufReader};
+use std::fs::{self, OpenOptions};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{
-    menu::{Menu, MenuItem},
+    menu::{Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    AppHandle, Manager, PhysicalPosition, PhysicalSize, State, WebviewWindow, WindowEvent,
+    AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, RunEvent, State, WebviewWindow,
+    WindowEvent,
 };
 
 #[cfg(windows)]
@@ -21,15 +22,24 @@ use std::os::windows::process::CommandExt;
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+const MAIN_TRAY_ID: &str = "main-tray";
+const DEFAULT_TRAY_TOOLTIP: &str = "Every Downloader";
+const FIRST_HIDE_TRAY_TOOLTIP: &str = "Every Downloader（已在系统托盘运行，点击恢复窗口）";
+const BOUNDS_DEBOUNCE_DELAY: Duration = Duration::from_millis(500);
+const SIDECAR_READY_TIMEOUT: Duration = Duration::from_secs(18);
+const SIDECAR_WAIT_TIMEOUT: Duration = Duration::from_secs(19);
+const MAX_STDERR_LOG_BYTES: u64 = 5 * 1024 * 1024;
+const MAX_TRAY_TOOLTIP_CHARS: usize = 120;
+
 /// 暴露给前端 WebView 的 Sidecar 运行时连接信息
-#[derive(Clone, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct SidecarInfo {
     pub port: u16,
     pub token: String,
 }
 
 /// 持久化窗口几何状态（大小、坐标、最大化）
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct WindowBounds {
     width: u32,
     height: u32,
@@ -38,15 +48,194 @@ struct WindowBounds {
     maximized: bool,
 }
 
-struct WindowBoundsState(Mutex<WindowBounds>);
+struct DebounceControl {
+    dirty: Option<(WindowBounds, Instant)>,
+    shutdown: bool,
+}
 
-fn window_state_path() -> Option<PathBuf> {
-    if let Ok(appdata) = std::env::var("APPDATA") {
-        if !appdata.trim().is_empty() {
-            return Some(PathBuf::from(appdata).join("EveryDownloader").join("window-state.json"));
+type BoundsWriterFn = Arc<dyn Fn(&WindowBounds) + Send + Sync>;
+
+/// 带 500ms 防抖与关闭刷盘的窗口几何状态管理器
+struct WindowBoundsState {
+    bounds: Mutex<WindowBounds>,
+    pending: Arc<(Mutex<DebounceControl>, Condvar)>,
+    write_lock: Arc<Mutex<()>>,
+    writer: BoundsWriterFn,
+    worker: Mutex<Option<std::thread::JoinHandle<()>>>,
+}
+
+impl WindowBoundsState {
+    fn new(initial: WindowBounds) -> Self {
+        Self::with_writer(initial, Arc::new(save_window_bounds))
+    }
+
+    fn with_writer(initial: WindowBounds, writer: BoundsWriterFn) -> Self {
+        let pending = Arc::new((
+            Mutex::new(DebounceControl {
+                dirty: None,
+                shutdown: false,
+            }),
+            Condvar::new(),
+        ));
+        let write_lock = Arc::new(Mutex::new(()));
+        let thread_pending = Arc::clone(&pending);
+        let thread_lock = Arc::clone(&write_lock);
+        let thread_writer = Arc::clone(&writer);
+
+        let handle = std::thread::Builder::new()
+            .name("ed-bounds-writer".into())
+            .spawn(move || {
+                let (lock, cvar) = &*thread_pending;
+                let Ok(mut guard) = lock.lock() else {
+                    return;
+                };
+                loop {
+                    match guard.dirty.clone() {
+                        None => {
+                            if guard.shutdown {
+                                break;
+                            }
+                            let Ok(next) = cvar.wait(guard) else {
+                                break;
+                            };
+                            guard = next;
+                        }
+                        Some((snapshot, deadline)) => {
+                            let now = Instant::now();
+                            if guard.shutdown || now >= deadline {
+                                guard.dirty = None;
+                                let is_shutdown = guard.shutdown;
+                                drop(guard);
+                                if let Ok(_io_guard) = thread_lock.lock() {
+                                    // 持写锁期间若没有被更晚的 flush 覆盖，则将最新几何状态落盘
+                                    let still_clean = lock
+                                        .lock()
+                                        .map(|g| g.dirty.is_none())
+                                        .unwrap_or(true);
+                                    if still_clean {
+                                        thread_writer(&snapshot);
+                                    }
+                                }
+                                if is_shutdown {
+                                    break;
+                                }
+                                let Ok(next) = lock.lock() else {
+                                    break;
+                                };
+                                guard = next;
+                            } else {
+                                let wait_for = deadline.saturating_duration_since(now);
+                                let Ok((next, _)) = cvar.wait_timeout(guard, wait_for) else {
+                                    break;
+                                };
+                                guard = next;
+                            }
+                        }
+                    }
+                }
+            })
+            .ok();
+
+        Self {
+            bounds: Mutex::new(initial),
+            pending,
+            write_lock,
+            writer,
+            worker: Mutex::new(handle),
         }
     }
-    None
+
+    fn schedule_save(&self, next: WindowBounds) {
+        if let Ok(mut guard) = self.bounds.lock() {
+            if *guard == next {
+                return;
+            }
+            *guard = next.clone();
+        }
+        let (lock, cvar) = &*self.pending;
+        if let Ok(mut ctrl) = lock.lock() {
+            ctrl.dirty = Some((next, Instant::now() + BOUNDS_DEBOUNCE_DELAY));
+            cvar.notify_all();
+        }
+    }
+
+    fn flush(&self, latest: Option<WindowBounds>) {
+        let snapshot = {
+            let Ok(mut guard) = self.bounds.lock() else {
+                return;
+            };
+            if let Some(next) = latest {
+                *guard = next;
+            }
+            guard.clone()
+        };
+
+        let Ok(_io_guard) = self.write_lock.lock() else {
+            return;
+        };
+        let (lock, _) = &*self.pending;
+        if let Ok(mut ctrl) = lock.lock() {
+            ctrl.dirty = None;
+        }
+        (self.writer)(&snapshot);
+    }
+
+    fn shutdown(&self) {
+        let (lock, cvar) = &*self.pending;
+        if let Ok(mut ctrl) = lock.lock() {
+            ctrl.shutdown = true;
+            cvar.notify_all();
+        }
+        if let Ok(mut guard) = self.worker.lock() {
+            if let Some(handle) = guard.take() {
+                let _ = handle.join();
+            }
+        }
+    }
+}
+
+/// 统一管理托盘自定义提示词与首次最小化提示状态
+struct TrayState {
+    custom_tooltip: Mutex<Option<String>>,
+    hint_shown: AtomicBool,
+}
+
+impl TrayState {
+    fn load() -> Self {
+        let shown = tray_hint_flag_path().is_some_and(|p| p.is_file());
+        Self {
+            custom_tooltip: Mutex::new(None),
+            hint_shown: AtomicBool::new(shown),
+        }
+    }
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TrayMinimizeHintPayload {
+    first_time: bool,
+    title: &'static str,
+    message: &'static str,
+}
+
+fn app_data_root() -> Option<PathBuf> {
+    std::env::var("APPDATA")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(|appdata| PathBuf::from(appdata).join("EveryDownloader"))
+}
+
+fn window_state_path() -> Option<PathBuf> {
+    app_data_root().map(|dir| dir.join("window-state.json"))
+}
+
+fn sidecar_stderr_log_path() -> Option<PathBuf> {
+    app_data_root().map(|dir| dir.join("logs").join("sidecar-stderr.log"))
+}
+
+fn tray_hint_flag_path() -> Option<PathBuf> {
+    app_data_root().map(|dir| dir.join("tray-hint-shown"))
 }
 
 fn load_window_bounds() -> Option<WindowBounds> {
@@ -86,40 +275,135 @@ fn position_visible_on_monitors(win: &WebviewWindow, bounds: &WindowBounds) -> b
     })
 }
 
-fn capture_window_bounds(win: &WebviewWindow, state: &WindowBoundsState) {
+fn snapshot_window_bounds(win: &WebviewWindow, state: &WindowBoundsState) -> Option<WindowBounds> {
     if win.is_minimized().unwrap_or(false) {
-        return;
+        return None;
     }
     let is_max = win.is_maximized().unwrap_or(false);
-    if let Ok(mut guard) = state.0.lock() {
-        guard.maximized = is_max;
-        if !is_max {
-            if let Ok(size) = win.inner_size() {
-                if size.width >= 900 && size.height >= 620 {
-                    guard.width = size.width;
-                    guard.height = size.height;
-                }
-            }
-            if let Ok(pos) = win.outer_position() {
-                if pos.x > -10000 && pos.y > -10000 {
-                    guard.x = pos.x;
-                    guard.y = pos.y;
-                }
+    let mut current = state.bounds.lock().ok()?.clone();
+    current.maximized = is_max;
+    if !is_max {
+        if let Ok(size) = win.inner_size() {
+            if size.width >= 900 && size.height >= 620 {
+                current.width = size.width;
+                current.height = size.height;
             }
         }
-        save_window_bounds(&guard);
+        if let Ok(pos) = win.outer_position() {
+            if pos.x > -10000 && pos.y > -10000 {
+                current.x = pos.x;
+                current.y = pos.y;
+            }
+        }
+    }
+    Some(current)
+}
+
+fn capture_window_bounds_debounced(win: &WebviewWindow, state: &WindowBoundsState) {
+    if let Some(snapshot) = snapshot_window_bounds(win, state) {
+        state.schedule_save(snapshot);
     }
 }
 
-/// 持有 Sidecar 子进程句柄以便退出时可靠回收
-struct SidecarState {
-    info: SidecarInfo,
-    child: Mutex<Option<Child>>,
+fn flush_window_bounds(win: &WebviewWindow, state: &WindowBoundsState) {
+    let latest = snapshot_window_bounds(win, state);
+    state.flush(latest);
+}
+
+/// 持有 Sidecar 运行时信息、就绪信号和子进程句柄以便退出时可靠回收
+#[derive(Clone)]
+pub struct SidecarState {
+    info: Arc<Mutex<SidecarInfo>>,
+    ready: Arc<(Mutex<bool>, Condvar)>,
+    child: Arc<Mutex<Option<Child>>>,
+    shutting_down: Arc<AtomicBool>,
+}
+
+impl SidecarState {
+    pub fn info(&self) -> SidecarInfo {
+        self.info
+            .lock()
+            .map(|guard| guard.clone())
+            .unwrap_or(SidecarInfo {
+                port: 18765,
+                token: String::new(),
+            })
+    }
+
+    fn mark_ready(&self) {
+        let (lock, cvar) = &*self.ready;
+        if let Ok(mut ready) = lock.lock() {
+            *ready = true;
+            cvar.notify_all();
+        }
+    }
 }
 
 #[tauri::command]
-fn get_sidecar_info(state: State<'_, SidecarState>) -> SidecarInfo {
-    state.info.clone()
+async fn get_sidecar_info(state: State<'_, SidecarState>) -> Result<SidecarInfo, String> {
+    let ready = Arc::clone(&state.ready);
+    let _ = tauri::async_runtime::spawn_blocking(move || {
+        let (lock, cvar) = &*ready;
+        if let Ok(guard) = lock.lock() {
+            let _ = cvar.wait_timeout_while(guard, SIDECAR_WAIT_TIMEOUT, |is_ready| !*is_ready);
+        }
+    })
+    .await;
+    Ok(state.info())
+}
+
+fn sanitize_tray_tooltip(raw: &str) -> String {
+    let mut cleaned = String::with_capacity(raw.len().min(MAX_TRAY_TOOLTIP_CHARS));
+    let mut last_was_space = false;
+    for ch in raw.chars() {
+        let normalized = if ch.is_control() {
+            if matches!(ch, '\n' | '\r' | '\t') {
+                ' '
+            } else {
+                continue;
+            }
+        } else {
+            ch
+        };
+        if normalized.is_whitespace() {
+            if !cleaned.is_empty() && !last_was_space {
+                cleaned.push(' ');
+                last_was_space = true;
+            }
+        } else {
+            cleaned.push(normalized);
+            last_was_space = false;
+        }
+        if cleaned.chars().count() >= MAX_TRAY_TOOLTIP_CHARS {
+            break;
+        }
+    }
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        DEFAULT_TRAY_TOOLTIP.to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+#[tauri::command]
+fn update_tray_tooltip(
+    app: AppHandle,
+    state: State<'_, TrayState>,
+    tooltip: String,
+) -> bool {
+    let sanitized = sanitize_tray_tooltip(&tooltip);
+    if let Ok(mut guard) = state.custom_tooltip.lock() {
+        *guard = if sanitized == DEFAULT_TRAY_TOOLTIP {
+            None
+        } else {
+            Some(sanitized.clone())
+        };
+    }
+    if let Some(tray) = app.tray_by_id(MAIN_TRAY_ID) {
+        return tray.set_tooltip(Some(sanitized.as_str())).is_ok();
+    }
+    false
 }
 
 /// 再次启动或点击托盘时，恢复已有的主窗口并将键盘焦点交还给它。
@@ -131,6 +415,66 @@ fn show_main_window(app: &AppHandle) {
         let _ = win.show();
         let _ = win.set_focus();
     }
+    if let Some(tray_state) = app.try_state::<TrayState>() {
+        let has_custom = tray_state
+            .custom_tooltip
+            .lock()
+            .map(|g| g.is_some())
+            .unwrap_or(false);
+        if !has_custom {
+            if let Some(tray) = app.tray_by_id(MAIN_TRAY_ID) {
+                let _ = tray.set_tooltip(Some(DEFAULT_TRAY_TOOLTIP));
+            }
+        }
+    }
+}
+
+/// 将主窗口最小化至系统托盘，并在首次触发时给出友好提示与一次性持久化标记。
+fn hide_main_window_to_tray(app: &AppHandle) {
+    if let (Some(win), Some(bounds)) = (
+        app.get_webview_window("main"),
+        app.try_state::<WindowBoundsState>(),
+    ) {
+        flush_window_bounds(&win, &bounds);
+        let _ = win.hide();
+    }
+
+    let first_time = app
+        .try_state::<TrayState>()
+        .map(|state| !state.hint_shown.swap(true, Ordering::SeqCst))
+        .unwrap_or(false);
+
+    if first_time {
+        if let Some(flag_path) = tray_hint_flag_path() {
+            std::thread::Builder::new()
+                .name("ed-tray-hint-flag".into())
+                .spawn(move || {
+                    if let Some(parent) = flag_path.parent() {
+                        let _ = fs::create_dir_all(parent);
+                    }
+                    let _ = fs::write(flag_path, b"1");
+                })
+                .ok();
+        }
+        let has_custom = app
+            .try_state::<TrayState>()
+            .and_then(|state| state.custom_tooltip.lock().ok().map(|g| g.is_some()))
+            .unwrap_or(false);
+        if !has_custom {
+            if let Some(tray) = app.tray_by_id(MAIN_TRAY_ID) {
+                let _ = tray.set_tooltip(Some(FIRST_HIDE_TRAY_TOOLTIP));
+            }
+        }
+    }
+
+    let _ = app.emit(
+        "tray://minimized-to-tray",
+        TrayMinimizeHintPayload {
+            first_time,
+            title: "已最小化到系统托盘",
+            message: "Every Downloader 仍在后台运行，单击托盘图标可随时恢复主窗口，右键可控制任务或退出软件。",
+        },
+    );
 }
 
 #[tauri::command]
@@ -170,9 +514,74 @@ fn window_start_dragging(app: AppHandle) {
 
 #[tauri::command]
 fn window_hide_to_tray(app: AppHandle) {
-    if let Some(win) = app.get_webview_window("main") {
-        let _ = win.hide();
+    hide_main_window_to_tray(&app);
+}
+
+fn open_directory_in_explorer(dir: &Path) -> bool {
+    if !dir.is_dir() {
+        return false;
     }
+    #[cfg(windows)]
+    {
+        return Command::new("explorer").arg(dir).spawn().is_ok();
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = dir;
+        false
+    }
+}
+
+fn default_download_dir_fallback() -> Option<PathBuf> {
+    let home = std::env::var("USERPROFILE")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())?;
+    let downloads = PathBuf::from(home).join("Downloads");
+    let app_downloads = downloads.join("EveryDownloader");
+    if app_downloads.is_dir() {
+        Some(app_downloads)
+    } else if downloads.is_dir() {
+        Some(downloads)
+    } else {
+        None
+    }
+}
+
+fn open_download_directory_from_tray(app: &AppHandle) {
+    let info = app.try_state::<SidecarState>().map(|s| s.info());
+    tauri::async_runtime::spawn(async move {
+        if let Some(info) = info {
+            if info.port > 0 {
+                if let Ok(client) = reqwest::Client::builder()
+                    .no_proxy()
+                    .timeout(Duration::from_secs(4))
+                    .build()
+                {
+                    let endpoint = format!("http://127.0.0.1:{}/api/system/open", info.port);
+                    let mut req = client.post(endpoint).json(&serde_json::json!({
+                        "target_type": "download_dir",
+                        "target": ""
+                    }));
+                    if !info.token.is_empty() {
+                        req = req.header("X-ED-Token", &info.token);
+                    }
+                    if let Ok(resp) = req.send().await {
+                        if resp.status().is_success() {
+                            if let Ok(body) = resp.json::<serde_json::Value>().await {
+                                if body.get("ok").and_then(|v| v.as_bool()) == Some(true) {
+                                    return;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(fallback) = default_download_dir_fallback() {
+            let _ = open_directory_in_explorer(&fallback);
+        }
+    });
 }
 
 #[tauri::command]
@@ -224,20 +633,17 @@ fn locate_bundled_sidecar() -> Option<PathBuf> {
     candidates.into_iter().find(|p| p.is_file())
 }
 
-/// 拉起本地 FastAPI Sidecar 并短暂等待 READY:<port> 就绪信号
-fn spawn_sidecar_if_needed(port: u16, token: &str) -> (u16, Option<Child>) {
-    if std::env::var("ED_EXTERNAL_BACKEND").is_ok() {
-        return (port, None);
-    }
-
+/// 组装 Sidecar 启动命令：仅通过环境变量 ED_SESSION_TOKEN 传递会话令牌，不暴露于命令行参数。
+fn build_sidecar_command(port: u16, token: &str) -> Option<Command> {
+    let port_arg = port.to_string();
     let mut cmd = if let Some(bin) = locate_bundled_sidecar() {
         let mut c = Command::new(bin);
-        c.args(["--port", &port.to_string(), "--token", token]);
+        c.args(["--port", &port_arg]);
         c
     } else {
         let core_dir = PathBuf::from("../../core");
         if !core_dir.exists() {
-            return (port, None);
+            return None;
         }
         let mut c = Command::new("uv");
         c.args([
@@ -248,57 +654,98 @@ fn spawn_sidecar_if_needed(port: u16, token: &str) -> (u16, Option<Child>) {
             "-m",
             "app.main",
             "--port",
-            &port.to_string(),
-            "--token",
-            token,
+            &port_arg,
         ]);
         c
     };
 
     cmd.arg("--exit-with-parent")
+        .env("ED_SESSION_TOKEN", token)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+        .stderr(Stdio::piped());
 
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);
 
-    let Ok(mut child) = cmd.spawn() else {
-        return (port, None);
-    };
+    Some(cmd)
+}
 
-    // 异步读取 READY:<port>，最多等待 6 秒避免阻塞窗口弹出
-    let mut ready_port = port;
-    if let Some(stdout) = child.stdout.take() {
-        let (tx, rx) = mpsc::channel::<u16>();
-        std::thread::spawn(move || {
-            let reader = BufReader::new(stdout);
-            for line in reader.lines().map_while(Result::ok) {
-                if let Some(raw) = line.trim().strip_prefix("READY:") {
-                    if let Ok(p) = raw.parse::<u16>() {
-                        let _ = tx.send(p);
+/// 持续读取 Sidecar stdout：识别 READY:<port> 后继续抽干剩余输出直至进程退出，避免 broken pipe。
+fn pump_sidecar_stdout<R: Read>(stdout: R, ready_tx: mpsc::Sender<u16>) {
+    let mut reader = BufReader::new(stdout);
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        match reader.read_until(b'\n', &mut line) {
+            Ok(0) | Err(_) => return,
+            Ok(_) => {
+                let text = String::from_utf8_lossy(&line);
+                if let Some(raw) = text.trim().strip_prefix("READY:") {
+                    if let Ok(port) = raw.parse::<u16>() {
+                        let _ = ready_tx.send(port);
                         break;
                     }
                 }
             }
-        });
-        if let Ok(p) = rx.recv_timeout(Duration::from_secs(6)) {
-            ready_port = p;
         }
     }
-
-    (ready_port, Some(child))
+    let _ = io::copy(&mut reader, &mut io::sink());
 }
 
-/// 优雅回收 Sidecar 子进程，避免 Windows 僵尸进程残留
-fn stop_sidecar(app: &AppHandle) {
-    let Some(mut child) = app
-        .try_state::<SidecarState>()
-        .and_then(|state| state.child.lock().ok()?.take())
-    else {
-        return;
-    };
-    // 管道由桌面进程独占，正常退出和意外退出都能通知实际提供服务的子进程。
+fn open_truncated_log(path: &Path) -> io::Result<fs::File> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .open(path)
+}
+
+/// 将 Sidecar stderr 写入日志文件（启动时覆盖截断，并在运行期限制单文件体积，超限后轮转至 .1.log）。
+fn write_capped_log<R: Read>(mut reader: R, log_path: Option<&Path>, max_bytes: u64) {
+    let mut file = log_path.and_then(|p| open_truncated_log(p).ok());
+    let mut written: u64 = 0;
+    let mut buf = [0u8; 8192];
+
+    loop {
+        let Ok(n) = reader.read(&mut buf) else {
+            break;
+        };
+        if n == 0 {
+            break;
+        }
+        let chunk = &buf[..n];
+        if let (Some(path), Some(f)) = (log_path, file.as_mut()) {
+            if max_bytes > 0 && written.saturating_add(n as u64) > max_bytes {
+                let _ = f.flush();
+                drop(file.take());
+                let backup = path.with_extension("1.log");
+                let _ = fs::remove_file(&backup);
+                let _ = fs::rename(path, &backup);
+                file = open_truncated_log(path).ok();
+                written = 0;
+            }
+            if let Some(active) = file.as_mut() {
+                let slice = if max_bytes > 0 && (chunk.len() as u64) > max_bytes {
+                    &chunk[chunk.len() - max_bytes as usize..]
+                } else {
+                    chunk
+                };
+                if active.write_all(slice).is_ok() {
+                    written = written.saturating_add(slice.len() as u64);
+                }
+            }
+        }
+    }
+    if let Some(mut f) = file {
+        let _ = f.flush();
+    }
+}
+
+fn terminate_child(child: &mut Child) {
     drop(child.stdin.take());
     let deadline = Instant::now() + Duration::from_secs(10);
     while let Ok(None) = child.try_wait() {
@@ -321,6 +768,23 @@ fn stop_sidecar(app: &AppHandle) {
     }
 }
 
+/// 优雅回收 Sidecar 子进程，避免 Windows 僵尸进程残留
+fn stop_sidecar(app: &AppHandle) {
+    let Some(state) = app.try_state::<SidecarState>() else {
+        return;
+    };
+    state.shutting_down.store(true, Ordering::SeqCst);
+    state.mark_ready();
+    let child = state
+        .child
+        .lock()
+        .ok()
+        .and_then(|mut guard| guard.take());
+    if let Some(mut child) = child {
+        terminate_child(&mut child);
+    }
+}
+
 /// 生成高熵本地会话 Token（发布模式防止本机其他进程未授权访问控制面）
 fn generate_session_token() -> String {
     format!(
@@ -330,7 +794,7 @@ fn generate_session_token() -> String {
     )
 }
 
-/// 只为取得单实例锁的桌面进程准备下载服务。
+/// 异步拉起本地 FastAPI Sidecar，避免阻塞主窗口初始化与首屏渲染。
 fn start_sidecar() -> SidecarState {
     let initial_port = if cfg!(debug_assertions) {
         18765
@@ -347,28 +811,90 @@ fn start_sidecar() -> SidecarState {
                 generate_session_token()
             }
         });
-    let (port, child) = if cfg!(debug_assertions) {
-        (initial_port, None)
-    } else {
-        spawn_sidecar_if_needed(initial_port, &token)
+
+    let should_spawn = !cfg!(debug_assertions) && std::env::var("ED_EXTERNAL_BACKEND").is_err();
+    let state = SidecarState {
+        info: Arc::new(Mutex::new(SidecarInfo {
+            port: initial_port,
+            token: token.clone(),
+        })),
+        ready: Arc::new((Mutex::new(!should_spawn), Condvar::new())),
+        child: Arc::new(Mutex::new(None)),
+        shutting_down: Arc::new(AtomicBool::new(false)),
     };
 
-    SidecarState {
-        info: SidecarInfo { port, token },
-        child: Mutex::new(child),
+    if should_spawn {
+        let launcher_state = state.clone();
+        std::thread::Builder::new()
+            .name("ed-sidecar-launcher".into())
+            .spawn(move || {
+                let Some(mut cmd) = build_sidecar_command(initial_port, &token) else {
+                    launcher_state.mark_ready();
+                    return;
+                };
+                let Ok(mut child) = cmd.spawn() else {
+                    launcher_state.mark_ready();
+                    return;
+                };
+
+                if let Some(stderr) = child.stderr.take() {
+                    let log_path = sidecar_stderr_log_path();
+                    let _ = std::thread::Builder::new()
+                        .name("ed-sidecar-stderr".into())
+                        .spawn(move || {
+                            write_capped_log(stderr, log_path.as_deref(), MAX_STDERR_LOG_BYTES);
+                        });
+                }
+
+                let rx = child.stdout.take().map(|stdout| {
+                    let (tx, rx) = mpsc::channel::<u16>();
+                    let _ = std::thread::Builder::new()
+                        .name("ed-sidecar-stdout".into())
+                        .spawn(move || pump_sidecar_stdout(stdout, tx));
+                    rx
+                });
+
+                {
+                    let Ok(mut child_guard) = launcher_state.child.lock() else {
+                        terminate_child(&mut child);
+                        launcher_state.mark_ready();
+                        return;
+                    };
+                    if launcher_state.shutting_down.load(Ordering::SeqCst) {
+                        drop(child_guard);
+                        terminate_child(&mut child);
+                        launcher_state.mark_ready();
+                        return;
+                    }
+                    *child_guard = Some(child);
+                }
+
+                if let Some(rx) = rx {
+                    if let Ok(ready_port) = rx.recv_timeout(SIDECAR_READY_TIMEOUT) {
+                        if let Ok(mut info) = launcher_state.info.lock() {
+                            info.port = ready_port;
+                        }
+                    }
+                }
+                launcher_state.mark_ready();
+            })
+            .ok();
     }
+
+    state
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let initial_bounds = load_window_bounds();
-    let bounds_state = WindowBoundsState(Mutex::new(initial_bounds.clone().unwrap_or(WindowBounds {
+    let bounds_state = WindowBoundsState::new(initial_bounds.clone().unwrap_or(WindowBounds {
         width: 1280,
         height: 820,
         x: 120,
         y: 80,
         maximized: false,
-    })));
+    }));
+    let tray_state = TrayState::load();
 
     let wake_on_ready = Arc::new(AtomicBool::new(false));
     let builder = tauri::Builder::default();
@@ -384,8 +910,10 @@ pub fn run() {
 
     let app = builder
         .manage(bounds_state)
+        .manage(tray_state)
         .invoke_handler(tauri::generate_handler![
             get_sidecar_info,
+            update_tray_tooltip,
             cloud_login::open_cloud_login,
             cloud_login::finish_cloud_login,
             cloud_login::cancel_cloud_login,
@@ -397,28 +925,62 @@ pub fn run() {
             open_path_in_explorer
         ])
         .setup(move |app| {
-            let show_item =
-                MenuItem::with_id(app, "show", "显示 Every Downloader", true, None::<&str>)?;
-            let quit_item = MenuItem::with_id(
+            let show_item = MenuItem::with_id(app, "show", "显示主窗口", true, None::<&str>)?;
+            let open_dir_item =
+                MenuItem::with_id(app, "open_download_dir", "打开下载目录", true, None::<&str>)?;
+            let sep_top = PredefinedMenuItem::separator(app)?;
+            let pause_all_item =
+                MenuItem::with_id(app, "pause_all", "全部暂停", true, None::<&str>)?;
+            let resume_all_item =
+                MenuItem::with_id(app, "resume_all", "全部恢复", true, None::<&str>)?;
+            let toggle_clip_item = MenuItem::with_id(
                 app,
-                "quit",
-                "完全退出（暂停任务并关闭引擎）",
+                "toggle_clipboard_sniff",
+                "切换剪贴板监听",
                 true,
                 None::<&str>,
             )?;
-            let menu = Menu::with_items(app, &[&show_item, &quit_item])?;
+            let sep_bottom = PredefinedMenuItem::separator(app)?;
+            let quit_item = MenuItem::with_id(app, "quit", "退出软件", true, None::<&str>)?;
+            let menu = Menu::with_items(
+                app,
+                &[
+                    &show_item,
+                    &open_dir_item,
+                    &sep_top,
+                    &pause_all_item,
+                    &resume_all_item,
+                    &toggle_clip_item,
+                    &sep_bottom,
+                    &quit_item,
+                ],
+            )?;
 
-            let mut tray_builder = TrayIconBuilder::new()
+            let mut tray_builder = TrayIconBuilder::with_id(MAIN_TRAY_ID)
                 .menu(&menu)
-                .tooltip("Every Downloader — 后台传输中")
+                .tooltip(DEFAULT_TRAY_TOOLTIP)
                 .on_menu_event(|app, event| match event.id.as_ref() {
-                    "show" => show_main_window(app),
+                    "show" => {
+                        show_main_window(app);
+                        let _ = app.emit("tray://show-main", ());
+                    }
+                    "open_download_dir" => open_download_directory_from_tray(app),
+                    "pause_all" => {
+                        let _ = app.emit("tray://pause-all", ());
+                    }
+                    "resume_all" => {
+                        let _ = app.emit("tray://resume-all", ());
+                    }
+                    "toggle_clipboard_sniff" => {
+                        let _ = app.emit("tray://toggle-clipboard-sniff", ());
+                    }
                     "quit" => {
                         if let (Some(win), Some(bounds)) = (
                             app.get_webview_window("main"),
                             app.try_state::<WindowBoundsState>(),
                         ) {
-                            capture_window_bounds(&win, &bounds);
+                            flush_window_bounds(&win, &bounds);
+                            bounds.shutdown();
                         }
                         stop_sidecar(app);
                         app.exit(0);
@@ -473,7 +1035,7 @@ pub fn run() {
                     window.app_handle().get_webview_window(window.label()),
                     window.app_handle().try_state::<WindowBoundsState>(),
                 ) {
-                    capture_window_bounds(&win, &bounds);
+                    capture_window_bounds_debounced(&win, &bounds);
                 }
             }
             WindowEvent::CloseRequested { api, .. } if window.label().starts_with("cloud-login-") => {
@@ -483,22 +1045,154 @@ pub fn run() {
                 show_main_window(window.app_handle());
             }
             WindowEvent::CloseRequested { api, .. } if window.label() == "main" => {
-                if let (Some(win), Some(bounds)) = (
-                    window.app_handle().get_webview_window(window.label()),
-                    window.app_handle().try_state::<WindowBoundsState>(),
-                ) {
-                    capture_window_bounds(&win, &bounds);
-                }
                 // 默认关闭按钮最小化到系统托盘，保持后台下载
                 api.prevent_close();
-                let _ = window.hide();
+                hide_main_window_to_tray(window.app_handle());
             }
             _ => {}
         })
         .build(tauri::generate_context!())
         .expect("启动 Every Downloader 桌面壳失败");
 
-    // 单实例插件在 build 阶段完成判定，首次窗口在 run 阶段创建。
+    // 单实例插件在 build 阶段完成判定，首次窗口在 run 阶段创建；Sidecar 异步启动不阻塞渲染。
     app.manage(start_sidecar());
-    app.run(|_, _| {});
+    app.run(|app_handle, event| {
+        if let RunEvent::ExitRequested { .. } | RunEvent::Exit = event {
+            if let (Some(win), Some(bounds)) = (
+                app_handle.get_webview_window("main"),
+                app_handle.try_state::<WindowBoundsState>(),
+            ) {
+                flush_window_bounds(&win, &bounds);
+                bounds.shutdown();
+            }
+            stop_sidecar(app_handle);
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    fn sample_bounds(width: u32) -> WindowBounds {
+        WindowBounds {
+            width,
+            height: 820,
+            x: 100,
+            y: 80,
+            maximized: false,
+        }
+    }
+
+    #[test]
+    fn sidecar_command_uses_env_token_not_cli_arg() {
+        // 如果测试所在目录存在 ../../core（仓库结构），可验证参数与环境变量契约
+        if !Path::new("../../core").exists() && locate_bundled_sidecar().is_none() {
+            return;
+        }
+        let cmd = build_sidecar_command(19999, "secret-token-xyz")
+            .expect("should build sidecar command in workspace");
+        let args: Vec<String> = cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(!args.iter().any(|a| a == "--token" || a == "secret-token-xyz"));
+        assert!(args.iter().any(|a| a == "--port"));
+        assert!(args.iter().any(|a| a == "19999"));
+        assert!(args.iter().any(|a| a == "--exit-with-parent"));
+
+        let envs: Vec<(String, Option<String>)> = cmd
+            .get_envs()
+            .map(|(k, v)| {
+                (
+                    k.to_string_lossy().into_owned(),
+                    v.map(|val| val.to_string_lossy().into_owned()),
+                )
+            })
+            .collect();
+        assert!(envs
+            .iter()
+            .any(|(k, v)| k == "ED_SESSION_TOKEN" && v.as_deref() == Some("secret-token-xyz")));
+    }
+
+    #[test]
+    fn stdout_pump_emits_ready_port_and_drains_remaining_output() {
+        let payload = b"booting...\nREADY:24567\nINFO: request 1\nINFO: request 2\n";
+        let mut cursor = Cursor::new(&payload[..]);
+        let (tx, rx) = mpsc::channel();
+        pump_sidecar_stdout(&mut cursor, tx);
+        assert_eq!(rx.recv_timeout(Duration::from_secs(1)).unwrap(), 24567);
+        assert_eq!(cursor.position() as usize, payload.len());
+    }
+
+    #[test]
+    fn stderr_log_truncates_on_start_and_rotates_at_limit() {
+        let temp_dir = std::env::temp_dir().join(format!("ed-tauri-test-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&temp_dir).unwrap();
+        let log_path = temp_dir.join("sidecar-stderr.log");
+        let backup_path = temp_dir.join("sidecar-stderr.1.log");
+
+        // 先写入旧日志，确认下次启动会覆盖截断
+        fs::write(&log_path, b"stale old log content").unwrap();
+        let short_data = Cursor::new(b"fresh-line\n");
+        write_capped_log(short_data, Some(&log_path), 1024);
+        assert_eq!(fs::read(&log_path).unwrap(), b"fresh-line\n");
+
+        // 超出上限时应轮转到 .1.log，保持当前日志不超过上限
+        let large_data = vec![b'A'; 150];
+        write_capped_log(Cursor::new(large_data), Some(&log_path), 100);
+        assert!(backup_path.is_file());
+        assert!(fs::metadata(&log_path).unwrap().len() <= 100);
+
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn window_bounds_debounce_coalesces_writes_and_flushes_immediately() {
+        let writes: Arc<Mutex<Vec<WindowBounds>>> = Arc::new(Mutex::new(Vec::new()));
+        let writes_ref = Arc::clone(&writes);
+        let state = WindowBoundsState::with_writer(
+            sample_bounds(1280),
+            Arc::new(move |b| {
+                writes_ref.lock().unwrap().push(b.clone());
+            }),
+        );
+
+        state.schedule_save(sample_bounds(1300));
+        state.schedule_save(sample_bounds(1320));
+        state.schedule_save(sample_bounds(1360));
+        // 防抖窗口内尚未落盘
+        std::thread::sleep(Duration::from_millis(80));
+        assert!(writes.lock().unwrap().is_empty());
+
+        // 超过 500ms 后仅写入最后一次尺寸
+        std::thread::sleep(Duration::from_millis(550));
+        {
+            let recorded = writes.lock().unwrap();
+            assert_eq!(recorded.len(), 1);
+            assert_eq!(recorded[0].width, 1360);
+        }
+
+        // 关闭时立即 flush 最新状态，不等待防抖定时器
+        state.schedule_save(sample_bounds(1440));
+        state.flush(Some(sample_bounds(1500)));
+        {
+            let recorded = writes.lock().unwrap();
+            assert_eq!(recorded.len(), 2);
+            assert_eq!(recorded[1].width, 1500);
+        }
+        state.shutdown();
+    }
+
+    #[test]
+    fn sanitize_tray_tooltip_strips_controls_and_truncates() {
+        assert_eq!(sanitize_tray_tooltip("   \n\t  "), DEFAULT_TRAY_TOOLTIP);
+        assert_eq!(
+            sanitize_tray_tooltip("Every\nDownloader\x07  ·  2 项下载中"),
+            "Every Downloader · 2 项下载中"
+        );
+        let long = "x".repeat(200);
+        assert_eq!(sanitize_tray_tooltip(&long).chars().count(), MAX_TRAY_TOOLTIP_CHARS);
+    }
 }

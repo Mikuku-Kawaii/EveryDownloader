@@ -140,13 +140,14 @@ pub async fn finish_cloud_login(
         .timeout(Duration::from_secs(45))
         .build()
         .map_err(|_| "无法连接本地服务。")?;
+    let sidecar = state.info();
     let endpoint = format!(
         "http://127.0.0.1:{}/api/cloud/accounts/login",
-        state.info.port
+        sidecar.port
     );
     let response = client
         .post(endpoint)
-        .header("X-ED-Token", &state.info.token)
+        .header("X-ED-Token", &sidecar.token)
         .json(&json!({
             "login_id": login_id,
             "platform": platform,
