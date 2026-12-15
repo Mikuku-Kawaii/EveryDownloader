@@ -6,6 +6,7 @@ import { attachDialogLightDismissFallback } from '@/utils/dialogFallback';
 
 export function RssAddDialog() {
   const dialogRef = useRef<HTMLDialogElement>(null);
+  const interval = useAppStore((s) => s.settings.rss_interval_minutes);
   const open = useAppStore((s) => s.rssAddDialogOpen);
   const setOpen = useAppStore((s) => s.setRssAddDialogOpen);
   const refreshRss = useAppStore((s) => s.refreshRss);
@@ -179,7 +180,7 @@ export function RssAddDialog() {
         </div>
 
         <div className="ml-dialog-footer">
-          <span style={{ fontSize: 12, color: 'var(--ed-text-muted)' }}>每 30 分钟自动拉取匹配新话</span>
+          <span style={{ fontSize: 12, color: 'var(--ed-text-muted)' }}>每 {interval} 分钟检查一次更新</span>
           <div style={{ display: 'flex', gap: 8 }}>
             <button type="button" className="ml-button" onClick={() => setOpen(false)}>
               取消

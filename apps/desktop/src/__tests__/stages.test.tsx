@@ -1,0 +1,492 @@
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { beforeEach, expect, it, vi } from 'vitest';
+import { api, ApiError } from '@/api/client';
+import { HomeStage } from '@/stages/HomeStage';
+import { AnimeStage } from '@/stages/AnimeStage';
+import { MovieStage } from '@/stages/MovieStage';
+import { AudioStage } from '@/stages/AudioStage';
+import { LinkSnifferStage } from '@/stages/LinkSnifferStage';
+import { PublicArchivesStage } from '@/stages/PublicArchivesStage';
+import { SettingsStage } from '@/stages/SettingsStage';
+import { TransferCenterStage } from '@/stages/TransferCenterStage';
+import { DEFAULT_SETTINGS, useAppStore } from '@/store/useAppStore';
+import type { MediaItem, SearchResponse, DownloadTask } from '@/types/api';
+import { clearAllViewCache } from '@/utils/viewCache';
+
+const movie: MediaItem = {
+  id: '1',
+  provider: 'yts',
+  category: 'movie',
+  subtype: null,
+  title: '测试影片',
+  subtitle: null,
+  cover_url: null,
+  cover_theme: 'slate',
+  cover_word: null,
+  size_bytes: 1024,
+  size_text: '1 KB',
+  seeders: 8,
+  quality_tags: ['4K'],
+  day_of_week: null,
+  published_at: null,
+  preferred_engine: 'aria2',
+  metadata: {},
+  download_payload: { magnet: 'magnet:?xt=urn:btih:test' },
+};
+const searchResult: SearchResponse = { items: [movie], total: 1, page: 1, is_fallback: false, provider_status: {} };
+const initial = useAppStore.getInitialState();
+const click = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
+beforeEach(() => {
+  clearAllViewCache();
+  useAppStore.setState({ ...initial, backendOnline: true, enqueueTask: vi.fn().mockResolvedValue(null) }, true);
+  vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('测试不访问外部服务')));
+});
+
+it('旧服务缺少融合搜索时并行搜索，单一来源失败不影响其他资源', async () => {
+  const unified = vi.spyOn(api, 'unifiedSearch').mockRejectedValue(new ApiError('旧服务', 404));
+  const search = vi.spyOn(api, 'search').mockImplementation(async ({ category }) => {
+    if (category !== 'movie') throw Error('单源离线');
+    return searchResult;
+  });
+  vi.spyOn(api, 'searchCloudResources').mockResolvedValue({
+    items: [],
+    total: 0,
+    is_fallback: false,
+    message: null,
+  });
+  initial.submitStageSearch('home', '测试');
+  render(<HomeStage active />);
+  expect(await screen.findByText(movie.title)).toBeVisible();
+  expect(unified).toHaveBeenCalledWith({ q: '测试', limit_per_category: 4 });
+  expect(search).toHaveBeenCalledTimes(3);
+  click('下载');
+  expect(useAppStore.getState().enqueueTask).toHaveBeenCalledWith(expect.objectContaining({ category: 'movie' }));
+});
+
+it('删除 RSS 必须二次确认，取消后保留订阅', () => {
+  const remove = vi.fn();
+  useAppStore.setState({
+    deleteRss: remove,
+    rssList: [
+      {
+        id: 'rss',
+        title: '追番规则',
+        subgroup: '字幕组',
+        feed_url: '',
+        include_regex: '1080',
+        exclude_regex: '',
+        latest_episode: null,
+        schedule_hint: '',
+        status_text: '等待同步',
+        enabled: true,
+        last_synced_at: null,
+      },
+    ],
+  });
+  render(<AnimeStage />);
+  click('RSS 自动追番 (1)');
+  click('删除订阅 追番规则');
+  expect(remove).not.toHaveBeenCalled();
+  click('取消');
+  expect(remove).not.toHaveBeenCalled();
+  click('删除订阅 追番规则');
+  click('确认删除');
+  expect(remove).toHaveBeenCalledWith('rss');
+});
+
+it('键盘选片后可取消挂载，外链字幕不进入下载选项', async () => {
+  vi.spyOn(api, 'search').mockResolvedValue(searchResult);
+  vi.spyOn(api, 'movieMeta').mockResolvedValue({
+    title: movie.title,
+    original_title: null,
+    year: null,
+    imdb_id: null,
+    tmdb_rating: 8,
+    poster_code: '',
+    poster_url: null,
+    overview: '',
+    is_fallback: false,
+  });
+  const direct = {
+    id: 'direct',
+    title: '直链',
+    language: '简体中文',
+    format: 'ASS',
+    provider: 'opensubtitles_v3',
+    match_score: 97,
+    direct_download: true,
+    external_url: null,
+    download_url: 'https://test.invalid/sub',
+    requires_manual_verify: false,
+  };
+  vi.spyOn(api, 'subtitles').mockResolvedValue({
+    items: [
+      direct,
+      { ...direct, id: 'web', provider: 'subhd', direct_download: false, external_url: 'https://test.invalid/web' },
+      { ...direct, id: 'manual', requires_manual_verify: true, external_url: 'https://test.invalid/manual' },
+    ],
+    total: 3,
+    primary_source: null,
+    is_fallback: false,
+    provider_status: {},
+  });
+  render(<MovieStage />);
+  fireEvent.keyDown((await screen.findByText(movie.title)).closest('[role=row]')!, { key: 'Enter' });
+  await screen.findByText('97%');
+  const radios = screen.getAllByRole('radio');
+  expect(radios).toHaveLength(2);
+  expect(radios[0]).toHaveAccessibleName('不挂载字幕（仅下载正片）');
+  expect(radios[0]).toBeChecked();
+  expect(screen.getAllByText('前往原页')).toHaveLength(2);
+  fireEvent.click(radios[1]);
+  click('正片 + 字幕合并下载');
+  const enqueue = useAppStore.getState().enqueueTask;
+  expect(enqueue).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      options: expect.objectContaining({ subtitle_url: direct.download_url, auto_bind_subtitle: true }),
+    }),
+  );
+  fireEvent.click(radios[0]);
+  click('仅下载正片');
+  expect(enqueue).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      options: expect.objectContaining({ subtitle_url: null, auto_bind_subtitle: false }),
+    }),
+  );
+});
+
+it('音声目录展开与逐曲选择相互独立，提交精确路径和分组', async () => {
+  initial.setAudioBranch('asmr');
+  vi.spyOn(api, 'musicAccount').mockResolvedValue({ status: 'signed_out', nickname: '', persistent: false });
+  vi.spyOn(api, 'search').mockResolvedValue({
+    ...searchResult,
+    items: [
+      {
+        ...movie,
+        provider: 'asmr_one',
+        category: 'audio',
+        subtype: 'asmr',
+        title: '测试音声',
+        metadata: { rj_code: 'RJ100001' },
+      },
+    ],
+  });
+  const files = ['第一轨', '第二轨'].map((name, i) => ({
+    path: '原声/' + name + '.flac',
+    url: 'https://test.invalid/' + i,
+    size_bytes: 1024,
+    kind: 'flac' as const,
+  }));
+  vi.spyOn(api, 'asmrTracks').mockResolvedValue({
+    work_id: 'RJ100001',
+    title: '测试音声',
+    circle: '社团',
+    cv_list: [],
+    duration_text: '',
+    has_lrc: false,
+    cover_url: null,
+    archive_target: 'Audio/ASMR',
+    is_fallback: false,
+    message: null,
+    groups: [
+      {
+        id: 'lossless',
+        label: '无损音轨',
+        kind: 'flac',
+        file_count: 2,
+        size_bytes: 2048,
+        size_text: '2 KB',
+        default_selected: true,
+        files,
+      },
+    ],
+  });
+  render(<AudioStage />);
+  expect(screen.getByRole('button', { name: 'ASMR 音声' })).toHaveAttribute('aria-pressed', 'true');
+  fireEvent.click(await screen.findByText('测试音声'));
+  fireEvent.click(await screen.findByRole('button', { name: /无损音轨/ }));
+  const track = screen.getByRole('checkbox', { name: /第一轨/ });
+  expect(screen.getByText('已选 2 个文件 · 2 KB')).toBeVisible();
+  fireEvent.click(track);
+  expect(screen.getByText('已选 1 个文件 · 1 KB')).toBeVisible();
+  fireEvent.click(track);
+  fireEvent.click(screen.getByRole('checkbox', { name: /第二轨/ }));
+  click('加入 HTTP 文件树队列');
+  expect(useAppStore.getState().enqueueTask).toHaveBeenCalledWith(
+    expect.objectContaining({
+      payload: expect.objectContaining({ files: [files[0]] }),
+      options: { selected_files: [files[0].path], selected_groups: ['lossless'] },
+    }),
+  );
+});
+
+it('分享文案提取 B站链接，重扫带英文枚举并累计分集大小', async () => {
+  const url = 'https://www.bilibili.com/video/BV1234567890';
+  const parse = vi
+    .spyOn(api, 'parseStreaming')
+    .mockResolvedValue({
+      url,
+      provider: 'bilibili',
+      engine: 'bbdown',
+      engine_label: 'BBDown',
+      platform_tag: '',
+      duration_text: '',
+      title: '分享视频',
+      author: '',
+      publish_date: '',
+      archive_dir: '',
+      cover_url: null,
+      cover_theme: '',
+      codec_badge: '',
+      audio_badge: '',
+      cookie_hint: '',
+      is_asmr_hint: false,
+      episodes: ['1', '2'].map((id) => ({
+        id,
+        index_label: id,
+        title: '分集' + id,
+        duration_text: '',
+        default_selected: true,
+      })),
+      quality_options: [
+        {
+          id: 'hd',
+          label: '高清',
+          tag: '',
+          desc: '',
+          est_size_bytes: 1024,
+          est_size_text: '1 KB',
+          audio_only: false,
+        },
+      ],
+    });
+  initial.setStageFilter('streaming', { tracks: '全部轨道', codec: 'av1', audio: 'dolby', proxyPolicy: 'direct' });
+  render(<LinkSnifferStage />);
+  const field = screen.getByLabelText('流媒体链接');
+  expect(field.tagName).toBe('TEXTAREA');
+  fireEvent.change(field, { target: { value: '【视频分享】请看这个\n' + url } });
+  click('跳过缓存重扫');
+  expect(parse).toHaveBeenCalledWith({
+    url,
+    refresh: true,
+    prefer_codec: 'av1',
+    prefer_audio: 'dolby',
+    proxy_policy: 'direct',
+  });
+  expect(await screen.findByText('2 KB')).toBeVisible();
+  fireEvent.click(screen.getByText('分集1'));
+  expect(screen.getByText('1 KB')).toBeVisible();
+  expect(screen.getByText('B站弹幕转 ASS')).toBeVisible();
+});
+
+it('资源库首次进入即分别请求收藏与历史，二次确认后才会清空', async () => {
+  const favorite = vi.spyOn(api, 'listCloudFavorites').mockResolvedValue({ items: [] });
+  const history = vi
+    .spyOn(api, 'listCloudHistory')
+    .mockResolvedValue({ items: [{ id: '1', platform: 'quark', title: '解析记录', url: '', passcode: '' }] });
+  const clear = vi.spyOn(api, 'clearCloudHistory').mockResolvedValue({ ok: true });
+  vi.spyOn(api, 'cloudCatalog').mockResolvedValue({
+    categories: [],
+    popular: [],
+    message: null,
+    is_fallback: false,
+  });
+  render(<PublicArchivesStage />);
+  await screen.findByText('解析历史 (1)');
+  expect(favorite).toHaveBeenCalledOnce();
+  expect(history).toHaveBeenCalledOnce();
+  click('解析历史 (1)');
+  expect(screen.getByText('解析记录')).toBeVisible();
+  click('清空历史');
+  expect(clear).not.toHaveBeenCalled();
+  expect(screen.getByText(/不删除本地文件/)).toBeVisible();
+  click('确认清空');
+  await waitFor(() => expect(clear).toHaveBeenCalledOnce());
+});
+
+it('七套配色默认首选樱粉，收起网盘账号表单时清理原生窗口并销毁凭据输入框', async () => {
+  vi.spyOn(api, 'listCloudPlatforms').mockResolvedValue({
+    platforms: [
+      {
+        key: 'quark',
+        label: '夸克',
+        short_name: '夸克',
+        requires_account: true,
+        supports_share_parse: true,
+        auth_hint: '',
+        account_count: 0,
+      },
+    ],
+  });
+  vi.spyOn(api, 'listCloudAccounts').mockResolvedValue({ items: [] });
+  vi.stubGlobal('__TAURI_INTERNALS__', { invoke: vi.fn() });
+  const open = vi.spyOn(api, 'openCloudLogin').mockResolvedValue();
+  const cancel = vi.spyOn(api, 'cancelCloudLogin').mockResolvedValue();
+  const { container } = render(<SettingsStage />);
+  const swatches = container.querySelectorAll('.swatch');
+  expect(swatches).toHaveLength(7);
+  expect(swatches[0]).toHaveAccessibleName('Sakura 樱粉');
+  expect(swatches[0]).toHaveAttribute('aria-pressed', 'true');
+  click('账号中心（音乐 & 网盘）');
+  const add = await screen.findByText('添加网盘账号');
+  await waitFor(() => expect(add.closest('button')).toBeEnabled());
+  fireEvent.click(add);
+  const form = container.querySelector('#cloud-account-form') as HTMLElement;
+  fireEvent.click(within(form).getByText('打开登录页'));
+  await screen.findByText('重新打开登录页');
+  click('收起表单');
+  expect(form.isConnected).toBe(false);
+  expect(cancel).toHaveBeenCalledWith('quark', open.mock.calls[0][1]);
+});
+
+it('已存凭证留空不提交，确认清除仅提交指定字段的 null', async () => {
+  initial.setSettingsSection('integrations');
+  useAppStore.setState({ settings: { ...DEFAULT_SETTINGS, has_tmdb_api_key: true } });
+  const patch = vi.spyOn(api, 'patchSettings').mockResolvedValue(DEFAULT_SETTINGS);
+  render(<SettingsStage />);
+  expect(screen.getByText(/DPAPI/)).toBeVisible();
+  click('清除密钥');
+  expect(patch).not.toHaveBeenCalled();
+  click('确认清除');
+  await waitFor(() => expect(patch).toHaveBeenCalledWith({ tmdb_api_key: null }));
+});
+
+it('传输失败可定位代理设置，批量操作默认保留本地文件', () => {
+  const clear = vi.fn();
+  useAppStore.setState({
+    clearInactiveTasks: clear,
+    tasks: [
+      {
+        id: '1',
+        title: '任务',
+        status: 'failed',
+        category: 'movie',
+        recovery_action: 'open_settings:proxy',
+        error_code: 'E_PROXY',
+        error_message: '网络异常',
+        progress: 35,
+      } as DownloadTask,
+    ],
+  });
+  render(<TransferCenterStage />);
+  expect(screen.getByRole('alert')).toHaveTextContent('E_PROXY · 网络异常');
+  click('检查代理');
+  expect(useAppStore.getState().settingsSection).toBe('network');
+  click('清空非活动');
+  expect(clear).not.toHaveBeenCalled();
+  click('仅移除记录');
+  expect(clear).toHaveBeenCalledWith(false);
+});
+
+it('音声接口返回离线快照时只提示重试，禁止创建无效任务', async () => {
+  const work_id = 'RJ100002';
+  initial.openAsmrDrawer(work_id);
+  vi.spyOn(api, 'asmrTracks').mockResolvedValue({
+    work_id,
+    title: '音声作品',
+    is_fallback: true,
+    message: '音声源暂不可用',
+    circle: '',
+    cv_list: [],
+    cover_url: null,
+    has_lrc: false,
+    duration_text: '',
+    archive_target: '',
+    groups: [],
+  });
+  render(<AudioStage />);
+  expect(await screen.findByText('音声源暂不可用')).toBeVisible();
+  expect(screen.queryByText('加入 HTTP 文件树队列')).not.toBeInTheDocument();
+  expect(useAppStore.getState().enqueueTask).not.toHaveBeenCalled();
+});
+
+it('站内搜索按所选平台和关键词请求，点击结果转入轨道解析', async () => {
+  const url = 'https://test.invalid/video/abc';
+  const discover = vi
+    .spyOn(api, 'discoverStreaming')
+    .mockImplementation(async ({ source = 'bilibili', q } = {}) => ({
+      source,
+      items:
+        source === 'niconico' && q === '音乐会'
+          ? [{ ...movie, category: 'streaming', title: '音乐会录像', download_payload: { url } }]
+          : [],
+      total: q ? 1 : 0,
+      provider_status: {},
+    }));
+  const parse = vi.spyOn(api, 'parseStreaming').mockRejectedValue(new Error('测试轨道暂不可用'));
+  render(<LinkSnifferStage />);
+  fireEvent.click(screen.getAllByRole('button', { name: '站内流媒体发现' })[0]);
+  click('NicoNico');
+  fireEvent.change(screen.getByLabelText('站内关键词'), { target: { value: '音乐会' } });
+  click('站内搜索');
+  fireEvent.click(await screen.findByText('音乐会录像'));
+  expect(discover).toHaveBeenCalledWith(expect.objectContaining({ source: 'niconico', q: '音乐会', page: 1 }));
+  expect(parse).toHaveBeenCalledWith(expect.objectContaining({ url }));
+  expect(await screen.findByText('测试轨道暂不可用')).toBeVisible();
+});
+
+it('从资源库进入网盘目录自动携带提取码，批量解析只提交所选文件', async () => {
+  const url = 'https://test.invalid/share',
+    passcode = '42ab';
+  initial.setPendingCloudShare({ url, passcode });
+  const accounts = vi.spyOn(api, 'listCloudAccounts').mockResolvedValue({ items: [] });
+  const items = ['一', '二', '三'].map((id) => ({
+    id,
+    name: id + '.pdf',
+    size_bytes: 1024,
+    size_text: '1 KB',
+    download_url: null,
+    headers: {},
+    extra: {},
+    updated_at: null,
+    file_type: 'document',
+    is_dir: false,
+  }));
+  const parse = vi
+    .spyOn(api, 'parseCloudShare')
+    .mockResolvedValue({
+      ok: true,
+      share_title: '分享资料',
+      folder_id: '',
+      share_url: url,
+      platform: 'quark',
+      platform_label: '夸克网盘',
+      passcode,
+      requires_account: false,
+      breadcrumbs: [],
+      message: null,
+      items,
+    });
+  const resolve = vi.spyOn(api, 'resolveCloudDownload').mockImplementation(async ({ item }) => ({
+    ok: true,
+    download_url: url + '/' + item.id,
+    filename: item.name,
+    size_bytes: item.size_bytes,
+    headers: {},
+    message: null,
+  }));
+  render(<LinkSnifferStage />);
+  expect(await screen.findByText('分享资料')).toBeVisible();
+  expect(parse).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ url, passcode, save_history: true }));
+  click('全选');
+  fireEvent.click(screen.getByRole('checkbox', { name: '二.pdf' }));
+  click('下载所选 (2)');
+  await waitFor(() =>
+    expect(useAppStore.getState().enqueueTask).toHaveBeenCalledWith(
+      expect.objectContaining({
+        engine: 'http_tree',
+        category: 'cloud',
+        options: { selected_files: ['一.pdf', '三.pdf'] },
+        payload: {
+          files: [expect.objectContaining({ url: url + '/一' }), expect.objectContaining({ url: url + '/三' })],
+        },
+      }),
+    ),
+  );
+  expect(resolve).toHaveBeenCalledTimes(2);
+  const field = screen.getByLabelText('网盘分享文案');
+  fireEvent.change(field, { target: { value: '新的分享文案' } });
+  fireEvent.change(field, { target: { value: url } });
+  await waitFor(() => expect(screen.queryByText('分享资料')).not.toBeInTheDocument());
+  expect(accounts).toHaveBeenCalledOnce();
+});

@@ -8,6 +8,8 @@ import {
   isTorrentLikeText,
   readClipboardSafe,
 } from '@/utils/clipboard';
+import { formatBytes } from '@/utils/format';
+import { torrentCategory } from '@/utils/sniff';
 import { attachDialogLightDismissFallback } from '@/utils/dialogFallback';
 
 interface SelectedTorrentFile {
@@ -17,12 +19,6 @@ interface SelectedTorrentFile {
 }
 
 const MAX_TORRENT_BYTES = 20 * 1024 * 1024;
-
-function formatFileSize(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MiB`;
-}
 
 function readFileAsBase64(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -52,7 +48,7 @@ export function TorrentDownloadDialog() {
   const [linksText, setLinksText] = useState('');
   const [title, setTitle] = useState('');
   const [engine, setEngine] = useState<'aria2' | 'qbit'>('aria2');
-  const [category, setCategory] = useState<MediaCategory>('anime');
+  const [category, setCategory] = useState<MediaCategory>(() => torrentCategory(activeStage));
   const [torrentFile, setTorrentFile] = useState<SelectedTorrentFile | null>(null);
   const [dragOver, setDragOver] = useState(false);
   const [clipboardHint, setClipboardHint] = useState('');
@@ -74,9 +70,7 @@ export function TorrentDownloadDialog() {
         dlg.focus({ preventScroll: true });
       }
       setEngine(settings.bt_engine === 'qbit' ? 'qbit' : 'aria2');
-      setCategory(
-        activeStage === 'movie' || activeStage === 'audio' ? activeStage : 'anime',
-      );
+      setCategory(torrentCategory(activeStage));
       setTorrentFile(null);
       setClipboardHint('');
       if (initialInput.trim()) {
@@ -86,6 +80,10 @@ export function TorrentDownloadDialog() {
       } else {
         setLinksText('');
         setTitle('');
+        if (useAppStore.getState().pickTorrentFile) {
+          fileInputRef.current?.click();
+          return;
+        }
         // 静默检查剪贴板：若当前正好是磁力或 .torrent 链接，自动填入省去粘贴步骤
         void readClipboardSafe().then((clip) => {
           if (!clip) return;
@@ -295,7 +293,7 @@ export function TorrentDownloadDialog() {
                   setTitle(deriveTorrentTitle(links[0]));
                 }
               }}
-              placeholder="粘贴 magnet:?xt=urn:btih:... 或 https://example.com/file.torrent，每行一条支持批量添加"
+              placeholder="粘贴磁力链接或种子下载地址，每行一条"
               style={{ fontFamily: 'var(--font-mono)', fontSize: 12 }}
             />
             {(clipboardHint || detectedLinks.length > 0) && (
@@ -344,7 +342,7 @@ export function TorrentDownloadDialog() {
                   <strong style={{ fontSize: 12.5, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                     {torrentFile.name}
                   </strong>
-                  <span className="badge mono">{formatFileSize(torrentFile.size)}</span>
+                  <span className="badge mono">{formatBytes(torrentFile.size)}</span>
                 </div>
                 <button
                   type="button"
@@ -401,7 +399,7 @@ export function TorrentDownloadDialog() {
           </div>
         </div>
 
-        <div className="ml-dialog-foot">
+        <div className="ml-dialog-footer">
           <button type="button" className="ml-button" onClick={closeTorrentDialog}>
             取消
           </button>

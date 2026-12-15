@@ -1,21 +1,16 @@
-import { useMemo, useState } from 'react';
-import { RefreshCw } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { api, type MusicAccount } from '@/api/client';
+import { AsmrTreeDrawer } from '@/components/AsmrTreeDrawer';
 import { CoverImage } from '@/components/CoverImage';
 import { FilterPopoverButton } from '@/components/FilterPopover';
-import { MediaCardGridSkeleton } from '@/components/Skeleton';
+import { Refresh, SourcePicker, QueryNotice } from '@/components/MediaTools';
 import { SearchPages } from '@/components/SearchPages';
-import { useAppStore } from '@/store/useAppStore';
-import type { MediaItem } from '@/types/api';
-import { MUSIC_SOURCES, SOURCE_NAMES, sourceFailure, useMediaSearch } from '@/utils/useMediaSearch';
-
-const ASMR_SOURCES = [
-  { key: 'all', label: '全部' },
-  { key: 'asmr_one', label: 'asmr.one' },
-  { key: 'lrc_only', label: '仅带 LRC' },
-  { key: 'youtube', label: 'YouTube' },
-  { key: 'youtube_channels', label: '创作者频道' },
-  { key: 'podcasts', label: '播客' },
-];
+import { GridSkeleton } from '@/components/Skeleton';
+import { openContextMenu } from '@/components/ui/ContextMenu';
+import { InlineAlert } from '@/components/ui/InlineAlert';
+import { useAppStore, type AudioBranch } from '@/store/useAppStore';
+import { accessLabel, copyText, downloadMedia, mediaLink } from '@/utils/media';
+import { MUSIC_SOURCES, SOURCE_NAMES, useMediaSearch } from '@/utils/useMediaSearch';
 
 function matchesDuration(text: string | null | undefined, range: string) {
   if (range === '不限时长') return true;
@@ -26,294 +21,212 @@ function matchesDuration(text: string | null | undefined, range: string) {
   return seconds >= 3600;
 }
 
-function actionLabel(item: MediaItem): string {
-  if (item.subtype === 'single') {
-    if (item.metadata.access_mode === 'account_download') return '账号下载';
-    if (item.metadata.access_mode === 'preview') return '去官网试听';
-    if (item.metadata.access_mode === 'platform') return '打开歌曲';
-    return item.preferred_engine === 'ytdlp' ? '提取音频' : '下载单曲';
-  }
-  if (item.subtype === 'asmr') {
-    return item.provider === 'asmr_one' ? '过滤文件树' : item.preferred_engine === 'http_tree' ? '下载音频' : '提取音频';
-  }
-  switch (item.preferred_engine) {
-    case 'http_tree':
-      return '直链批量下';
-    case 'slskd':
-      return 'P2P 拉取';
-    case 'ytdlp':
-      return '提取专辑';
-    default:
-      return '下载并打标签';
-  }
-}
+const albums = [...MUSIC_SOURCES, 'slskd'];
+const sources = { albums, asmr: ['asmr_one', 'youtube_channels', 'youtube'], podcasts: ['podcasts', 'librivox'] };
+const titles = { albums: '音乐 · 专辑 · OST', asmr: 'ASMR 音声', podcasts: '播客与有声书' };
 
-function engineBadgeFor(engine: MediaItem['preferred_engine']): string {
-  switch (engine) {
-    case 'http_tree':
-      return 'HTTP · 文件树';
-    case 'slskd':
-      return 'slskd · P2P';
-    case 'ytdlp':
-      return 'yt-dlp · Audio';
-    case 'qbit':
-      return 'qBittorrent · Audio';
-    default:
-      return 'aria2c · Audio';
-  }
-}
-
-export function AudioStage({ active }: { active: boolean }) {
-  const audioBranch = useAppStore((s) => s.audioBranch);
-  const setAudioBranch = useAppStore((s) => s.setAudioBranch);
-  const searchStage = audioBranch === 'asmr' ? 'asmr' : 'audio';
-  const submittedQuery = useAppStore((s) => s.stageSubmittedQueries[searchStage]);
-  const searchNonce = useAppStore((s) => s.stageSearchNonces[searchStage]);
-  const audioFilters = useAppStore((s) => s.stageFilters.audio);
-  const asmrFilters = useAppStore((s) => s.stageFilters.asmr);
-  const settings = useAppStore((s) => s.settings);
-  const openAsmrDialog = useAppStore((s) => s.openAsmrDialog);
-  const enqueueTask = useAppStore((s) => s.enqueueTask);
-  const showToast = useAppStore((s) => s.showToast);
-  const systemOpen = useAppStore((s) => s.systemOpen);
-  const openSettings = useAppStore((s) => s.openSettingsDialog);
-
-  const online = useAppStore((s) => s.backendOnline);
-  const [asmrSource, setAsmrSource] = useState('all');
-  const isAsmr = audioBranch === 'asmr';
-  const provider = isAsmr ? (asmrSource === 'lrc_only' ? 'asmr_one' : asmrSource) : audioFilters.source;
-  const subtype = isAsmr ? 'asmr' : audioFilters.kind;
-  const hasLrc = isAsmr && (asmrSource === 'lrc_only' || asmrFilters.lrcOnly === '仅看带 LRC / VTT 字幕');
-  const quality = !isAsmr && audioFilters.audioQuality !== '全部音质' ? audioFilters.audioQuality : undefined;
-  const genre = !isAsmr && audioFilters.genre !== '全部风格' ? audioFilters.genre : undefined;
-  const sort = isAsmr ? asmrFilters.sort : audioFilters.sort;
-  const searchParams = useMemo(() => ({
-    category: 'audio', subtype, q: submittedQuery, quality, genre, has_lrc_only: hasLrc || undefined, sort,
-  }), [subtype, submittedQuery, quality, genre, hasLrc, sort]);
-  const allAlbums = [...MUSIC_SOURCES, ...(settings.slskd_api_key.trim() ? ['slskd'] : [])];
-  const asmrSources = hasLrc ? 'asmr_one' : 'asmr_one,youtube_channels,podcasts,youtube';
-  const sourcesToQuery = provider === 'all' ? (isAsmr ? asmrSources : allAlbums.join(',')) :
-    provider === 'youtube' && !hasLrc ? 'youtube_channels,youtube' : provider;
-  const query = useMediaSearch(searchParams, sourcesToQuery, { enabled: active && online, retryKey: searchNonce });
-  const pageItems = query.data?.items ?? [];
-  const items = isAsmr ? pageItems.filter((item) => matchesDuration(item.metadata.duration_text, asmrFilters.duration)) : pageItems;
-  const loading = query.loading;
-  const sourceStatus = query.data?.provider_status[provider];
-  const sourceError = query.error?.message || (sourceStatus?.ok === false ? sourceStatus.message : null);
-  const youtubeError = query.data?.provider_status.youtube?.message;
-
-  const handleDownloadAction = async (item: MediaItem) => {
-    if (item.metadata.access_mode === 'platform' || item.metadata.access_mode === 'preview') {
-      if (typeof item.metadata.source_url === 'string') await systemOpen('url', item.metadata.source_url);
-      return;
-    }
-    if (item.subtype === 'asmr' && item.provider === 'asmr_one') {
-      const workId = String(item.metadata.rj_code || item.download_payload.work_id || item.id);
-      openAsmrDialog(workId, item.title);
-      return;
-    }
-
-    const engine = item.download_payload.magnet || item.download_payload.torrent_url ? settings.bt_engine : item.preferred_engine;
-    await enqueueTask({
-      title: item.title,
+export function AudioStage({ active = true }: { active?: boolean }) {
+  const branch = useAppStore((s) => s.audioBranch);
+  const key = branch === 'albums' ? 'audio' : branch;
+  const q = useAppStore((s) => s.stageSubmittedQueries[key]);
+  const nonce = useAppStore((s) => s.stageSearchNonces[key]);
+  const { audio, asmr, podcasts } = useAppStore((s) => s.stageFilters);
+  const enabled = useAppStore((s) => s.backendOnline) && active;
+  const work = useAppStore((s) => s.asmrWorkId);
+  const ready = useAppStore(
+    (s) => s.settings.has_slskd_api_key && s.engines.some((e) => e.name === 'slskd' && e.installed),
+  );
+  const { setAudioBranch, setStageFilter, openSettings } = useAppStore.getState();
+  const [source, setSource] = useState('all');
+  const [account, setAccount] = useState<MusicAccount | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [refresh, reload] = useState(0);
+  const [picked, setPicked] = useState('');
+  useEffect(() => {
+    if (!enabled) return;
+    let gone = false;
+    void api
+      .musicAccount()
+      .then((res) => {
+        if (!gone) {
+          setAccount(res);
+          setFailed(false);
+        }
+      })
+      .catch(() => {
+        if (!gone) setFailed(true);
+      });
+    return () => {
+      gone = true;
+    };
+  }, [enabled, refresh]);
+  const music = branch === 'albums';
+  const spoken = branch === 'podcasts' ? podcasts : asmr;
+  const provider = music ? audio.source : sources[branch].includes(source) ? source : 'all';
+  const lrc = branch === 'asmr' && asmr.lrcOnly !== '全部作品';
+  const selectedSources = lrc
+    ? 'asmr_one'
+    : provider === 'all'
+      ? sources[branch].filter((id) => id !== 'slskd' || ready).join(',')
+      : provider;
+  const query = useMediaSearch(
+    {
       category: 'audio',
-      subtype: item.subtype ?? 'album',
-      provider: item.provider,
-      engine,
-      engine_badge: engineBadgeFor(engine),
-      payload: item.download_payload,
-      options: {
-        audio_only: true,
-        auto_tag: true,
-        artist: item.metadata.artist,
-        ...(item.subtype === 'asmr' && engine === 'ytdlp' && { route_to_asmr: true, author: item.metadata.artist }),
-      },
-    });
-  };
-
-  const copyVideoUrl = async (url: string) => {
-    try {
-      await navigator.clipboard.writeText(url);
-      showToast('已复制 YouTube 原视频链接', 'success');
-    } catch {
-      showToast('无法写入剪贴板，请检查剪贴板权限', 'warn');
-    }
-  };
-
-
+      q,
+      subtype: music ? audio.kind : 'asmr',
+      quality: music && audio.audioQuality !== '全部音质' ? audio.audioQuality : undefined,
+      genre: music && audio.genre !== '全部风格' ? audio.genre : undefined,
+      sort: music ? audio.sort : spoken.sort,
+      has_lrc_only: lrc || undefined,
+    },
+    selectedSources,
+    { enabled, retryKey: nonce },
+  );
+  const rows = query.data?.items || [];
+  const items = music ? rows : rows.filter((item) => matchesDuration(item.metadata.duration_text, spoken.duration));
+  const connected = !failed && account?.status === 'connected';
   return (
-    <section className="stage-view" aria-label="专辑音频与下属 ASMR 舞台">
-      <div className="section-bar">
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-          <div className="segmented-group" role="group" aria-label="音频子频道">
+    <section className="workbench">
+      <div className="stage-toolbar audio-tools">
+        <div className="segments">
+          {(Object.keys(titles) as AudioBranch[]).map((name) => (
             <button
-              type="button"
-              className="pill-btn"
-              aria-pressed={!isAsmr}
-              onClick={() => setAudioBranch('albums')}
+              aria-pressed={branch === name}
+              key={name}
+              onClick={() => {
+                setAudioBranch(name);
+                setSource('all');
+              }}
             >
-              音乐 / 专辑 / OST
+              {titles[name]}
             </button>
-            <button
-              type="button"
-              className="pill-btn"
-              aria-pressed={isAsmr}
-              onClick={() => setAudioBranch('asmr')}
-            >
-              下属 · ASMR 音声
-            </button>
-          </div>
-          <span style={{ fontSize: 12.5, color: 'var(--ed-text-muted)' }}>
-            {isAsmr
-              ? 'asmr.one · YouTube 创作者与关键词 · 播客'
-              : '单曲、无损专辑与游戏原声'}
-          </span>
+          ))}
         </div>
-
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-          {isAsmr && <div className="inline-switch" role="group" aria-label="ASMR 来源筛选">
-            {ASMR_SOURCES.map((p) => (
-              <button
-                key={p.key}
-                type="button"
-                className="pill-btn"
-                aria-pressed={asmrSource === p.key}
-                onClick={() => setAsmrSource(p.key)}
-              >
-                {p.label}
-              </button>
-            ))}
-          </div>}
-          {!isAsmr && <button type="button" className="ml-button sm" onClick={() => openSettings('integrations')}>音乐账号</button>}
-          <button
-            type="button"
-            className="ml-button sm"
-            disabled={loading}
-            title="穿透缓存重新拉取专辑与封面"
-            onClick={query.refresh}
-          >
-            <RefreshCw className={loading ? 'spin' : ''} />
-            <span>{loading ? '刷新中' : '刷新'}</span>
-          </button>
-          <FilterPopoverButton stage={isAsmr ? 'asmr' : 'audio'} />
-        </div>
+        <SourcePicker
+          value={lrc ? 'asmr_one' : provider}
+          change={(name) => {
+            if (music) setStageFilter('audio', { ...audio, source: name });
+            else {
+              setSource(name);
+              if (lrc && name !== 'asmr_one') setStageFilter('asmr', { ...asmr, lrcOnly: '全部作品' });
+            }
+          }}
+          sources={sources[branch]}
+          statuses={query.data?.provider_status}
+        />
+        <button className={'badge dot ' + (connected ? 'success' : '')} onClick={() => openSettings('cloud')}>
+          网易云
+          {failed
+            ? '未连接'
+            : connected
+              ? '已登录'
+              : account?.status === 'expired'
+                ? '已过期'
+                : account
+                  ? '未登录'
+                  : '账号'}
+        </button>
+        <button className={'badge dot soul ' + (ready ? 'success' : '')} onClick={() => openSettings('engines')}>
+          Soulseek {ready ? '就绪' : '未就绪'}
+        </button>
+        <FilterPopoverButton stage={key} />
+        <Refresh
+          busy={query.loading}
+          onClick={() => {
+            query.refresh();
+            reload(refresh + 1);
+          }}
+        />
       </div>
-
-      {youtubeError && items.length > 0 && <span role="status">YouTube · {youtubeError}</span>}
-      {loading && items.length === 0 ? (
-        <MediaCardGridSkeleton wide={isAsmr} count={isAsmr ? 6 : 8} />
-      ) : items.length === 0 ? (
-        <div className="ed-card empty-state" role="status">
-          <span style={{ fontSize: 13 }}>{pageItems.length ? '本页没有符合时长的作品，可翻页或调整时长。' :
-            sourceError || sourceFailure(query.data) || (query.page > 1 && '本页没有更多音频') ||
-            (provider === 'youtube' && hasLrc ? '关闭仅看字幕筛选，可查看 YouTube 视频' : '未找到匹配的音频作品，请尝试更换搜索词')}</span>
-        </div>
-      ) : !isAsmr ? (
-        <div key="albums-grid" className="album-grid view-swap-enter">
-          {items.map((item) => {
-            const themeClass = `art-${item.cover_theme || 'stone'}`;
-            const topBadge = item.quality_tags[0] || '音频';
-            return (
-              /* 专辑卡取消整卡误触下单，仅通过下方显式按钮触发下载 */
-              <article key={item.id} className="ed-card card-item stack">
-                <div className={`art-cover ${themeClass}`}>
-                  <CoverImage src={item.cover_url} alt={item.title} />
-                  <div style={{ display: 'flex', justifyContent: 'space-between', gap: 6 }}>
-                    <span className="cover-pill">{SOURCE_NAMES[item.provider] || item.provider}</span>
-                    <span className="cover-pill">{topBadge}</span>
-                  </div>
-                  <div className="cover-word">{item.cover_word || 'AUDIO'}</div>
-                </div>
-                <div className="card-content">
-                  <strong className="card-title-clamp" title={item.title}>
-                    {item.title}
-                  </strong>
-                  <span className="card-sub-clamp" title={item.subtitle || ''}>
-                    {item.subtitle || item.metadata.artist || '自动补全 ID3/Vorbis 标签与封面'}
-                  </span>
-                  <div className="card-foot">
-                    <span className="mono">{item.metadata.duration_text || item.size_text || '待解析'}</span>
-                    {item.metadata.source_url && item.metadata.access_mode !== 'platform' && item.metadata.access_mode !== 'preview' && (
-                      <button type="button" className="ml-button sm" aria-label={`在官网打开${item.title}`}
-                        onClick={() => void systemOpen('url', item.metadata.source_url!)}>官网</button>
-                    )}
-                    <button
-                      type="button"
-                      className="ml-button soft sm"
-                      disabled={!Object.values(item.download_payload).some(Boolean) && !item.metadata.source_url}
-                      onClick={() => void handleDownloadAction(item)}
-                    >
-                      {actionLabel(item)}
-                    </button>
-                  </div>
-                </div>
-              </article>
-            );
-          })}
-        </div>
-      ) : (
-        <div key="asmr-grid" className="asmr-grid view-swap-enter">
-          {items.map((item) => {
-            const themeClass = `art-${item.cover_theme || 'plum'}`;
-            const rj = item.metadata.rj_code || SOURCE_NAMES[item.provider] || item.provider;
-            const formatsText =
-              item.metadata.formats && item.metadata.formats.length > 0
-                ? item.metadata.formats.join(' · ')
-                : item.size_text || '多轨道';
-            const isTreeWork = item.provider === 'asmr_one';
-            const videoUrl = item.preferred_engine === 'ytdlp' && typeof item.download_payload.url === 'string'
-              ? item.download_payload.url : null;
-            return (
-              <article
-                key={item.id}
-                className={`ed-card ${isTreeWork ? 'selectable' : 'card-item'}`}
-                onClick={isTreeWork ? () => void handleDownloadAction(item) : undefined}
-              >
-                <div className={`art-cover wide ${themeClass}`}>
-                  <CoverImage src={item.cover_url} alt={item.title} />
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
-                    <span className="cover-pill">{rj}</span>
-                    {item.metadata.has_lrc ? (
-                      <span className="badge dot success">含 LRC 字幕</span>
-                    ) : (
-                      <span className="cover-pill">{item.provider === 'podcasts' ? '音频直链' : '仅提取音频'}</span>
+      <div className="split-view">
+        <div className="work-body stack">
+          <div className="line">
+            <h2>{titles[branch]}</h2>
+            <small>{items.length} 部作品</small>
+          </div>
+          {failed && (
+            <InlineAlert level="warn" actions={[{ label: '重试', onClick: () => reload(refresh + 1) }]}>
+              暂时无法读取音乐账号
+            </InlineAlert>
+          )}
+          <QueryNotice query={query} empty={!items.length} />
+          {query.loading && !items.length && <GridSkeleton />}
+          <div className="audio-grid">
+            {items.map((item) => {
+              const meta = item.metadata;
+              const label = accessLabel(item);
+              const link = mediaLink(item);
+              const tree = item.provider === 'asmr_one';
+              const selected = tree
+                ? work === String(meta.rj_code || item.download_payload.work_id || item.id)
+                : picked === item.id;
+              const choose = () => {
+                setPicked(item.id);
+                if (tree) downloadMedia(item);
+              };
+              return (
+                <article
+                  key={item.id}
+                  className="ed-card media-tile"
+                  tabIndex={0}
+                  data-picked={selected}
+                  onClick={choose}
+                  onKeyDown={(e) => {
+                    if (e.target === e.currentTarget && ['Enter', ' '].includes(e.key)) {
+                      e.preventDefault();
+                      choose();
+                    }
+                  }}
+                  onContextMenu={(e) =>
+                    openContextMenu(e, [
+                      { label: label === '可直下' ? '下载' : label, onClick: () => downloadMedia(item) },
+                      { label: '复制链接', disabled: !link, onClick: () => void copyText(link) },
+                      { label: '复制标题', onClick: () => void copyText(item.title) },
+                    ])
+                  }
+                >
+                  <div className="tile-art">
+                    <CoverImage src={item.cover_url} alt={item.title} withScrim={false} />
+                    <span className="overlay-label">
+                      {meta.rj_code || SOURCE_NAMES[item.provider] || item.provider}
+                    </span>
+                    {meta.duration_text && (
+                      <span className="overlay-label bottom numeric">{meta.duration_text}</span>
                     )}
                   </div>
-                  <div className="cover-word">{item.cover_word || 'ASMR'}</div>
-                </div>
-                <div className="card-content">
-                  <strong className="card-title-clamp" title={item.title}>
-                    {item.title}
-                  </strong>
-                  <span className="card-sub-clamp">
-                    {item.subtitle ||
-                      `${item.metadata.circle || ''}${item.metadata.cv_list?.length ? ` · CV: ${item.metadata.cv_list.join(' / ')}` : ''}${item.metadata.duration_text ? ` · ${item.metadata.duration_text}` : ''}`}
-                  </span>
-                  <div className="card-foot">
-                    {videoUrl ? (
-                      <button type="button" className="ml-button sm ghost" title={videoUrl}
-                        aria-label={`复制《${item.title}》的原视频链接`} onClick={() => void copyVideoUrl(videoUrl)}>
-                        复制原链接
+                  <div className="tile-caption">
+                    <strong className="ellipsis" title={item.title}>
+                      {item.title}
+                    </strong>
+                    <small className="ellipsis">
+                      {[meta.circle || meta.artist || item.subtitle, meta.cv_list?.join('、')]
+                        .filter(Boolean)
+                        .join(' · ') || item.size_text}
+                    </small>
+                    <div className="line">
+                      <span className="mini-tag">
+                        {meta.formats?.[0] || item.quality_tags[0] || SOURCE_NAMES[item.provider] || item.provider}
+                      </span>
+                      {meta.has_lrc && <small className="success-text">含 LRC</small>}
+                      <button
+                        className="ml-button ghost sm"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          downloadMedia(item);
+                        }}
+                      >
+                        {label}
                       </button>
-                    ) : <span className="mono">{formatsText}</span>}
-                    <button
-                      type="button"
-                      className="ml-button soft sm"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        void handleDownloadAction(item);
-                      }}
-                    >
-                      {actionLabel(item)}
-                    </button>
+                    </div>
                   </div>
-                </div>
-              </article>
-            );
-          })}
+                </article>
+              );
+            })}
+          </div>
+          <SearchPages {...query} count={rows.length} />
         </div>
-      )}
-      <SearchPages {...query} count={pageItems.length} />
+        {branch === 'asmr' && work && <AsmrTreeDrawer key={work} id={work} active={enabled} />}
+      </div>
     </section>
   );
 }

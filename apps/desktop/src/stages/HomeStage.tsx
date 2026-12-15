@@ -1,0 +1,362 @@
+import '@/styles/home.css';
+import { useCallback, useEffect } from 'react';
+import {
+  ArrowRight,
+  ChevronRight,
+  FileInput,
+  FolderOpen,
+  Clock3,
+  Download,
+  Film,
+  Library,
+  Magnet,
+  Music,
+  Rss,
+  Search,
+  Tv,
+} from 'lucide-react';
+import { openContextMenu } from '@/components/ui/ContextMenu';
+import { accessLabel, copyText, downloadMedia, mediaLink, openShare } from '@/utils/media';
+import { api, ApiError, loadBangumiWeek } from '@/api/client';
+import { CoverImage } from '@/components/CoverImage';
+import { ProviderList } from '@/components/ProviderList';
+import { InlineAlert } from '@/components/ui/InlineAlert';
+import { EmptyState } from '@/components/ui/EmptyState';
+import { useAppStore } from '@/store/useAppStore';
+import { formatDateTime, formatLatency } from '@/utils/format';
+import { SOURCE_NAMES } from '@/utils/useMediaSearch';
+import { useViewQuery } from '@/utils/useViewQuery';
+import { viewKey } from '@/utils/viewCache';
+import type { BangumiListResponse, CloudResourceHit, MediaItem, UnifiedSearchResponse } from '@/types/api';
+
+const categories = [
+  ['anime', '动画与番剧', Tv],
+  ['movie', '影视与字幕', Film],
+  ['audio', '音乐与 OST', Music],
+  ['public_library', '公开资源库', Library],
+] as const;
+
+function openCategory(category: keyof UnifiedSearchResponse['groups'], query: string) {
+  const stage = category === 'public_library' ? 'archives' : category;
+  const state = useAppStore.getState();
+  if (stage === 'anime') useAppStore.setState({ animeMode: 'wall' });
+  if (stage === 'audio') state.setAudioBranch('albums');
+  state.submitStageSearch(stage, query);
+  state.setActiveStage(stage);
+}
+
+async function unified(q: string, refresh: boolean): Promise<UnifiedSearchResponse> {
+  const start = performance.now();
+  try {
+    return await api.unifiedSearch({ q, limit_per_category: 4, ...(refresh && { refresh: true }) });
+  } catch (e) {
+    if (e instanceof ApiError && ![404, 405, 501].includes(e.status)) throw e;
+    const groups: UnifiedSearchResponse['groups'] = { anime: [], movie: [], audio: [], public_library: [] };
+    const provider_status: UnifiedSearchResponse['provider_status'] = {};
+    const requests = await Promise.allSettled(
+      categories.map(async ([category]) => {
+        if (category === 'public_library') {
+          groups.public_library = (await api.searchCloudResources({ q, refresh })).items.slice(0, 4);
+        } else {
+          const result = await api.search({ q, category, refresh });
+          Object.assign(provider_status, result.provider_status);
+          groups[category] = result.items.slice(0, 4);
+        }
+      }),
+    );
+    if (requests.every((r) => r.status === 'rejected')) throw e;
+    return {
+      groups,
+      provider_status,
+      query: q,
+      total_count: Object.values(groups).reduce((n, items) => n + items.length, 0),
+      elapsed_ms: performance.now() - start,
+    };
+  }
+}
+
+function ResultRow({ item }: { item: MediaItem | CloudResourceHit }) {
+  const cloud = 'platform' in item;
+  const open = () => {
+    if (cloud) openShare(item.url, item.passcode);
+    else if (item.provider === 'asmr_one') downloadMedia(item);
+    else if (item.category === 'movie' || item.category === 'anime' || item.category === 'audio')
+      openCategory(item.category, item.title);
+  };
+  const label =
+    cloud || item.provider === 'asmr_one'
+      ? '查看详情'
+      : accessLabel(item) === '可直下'
+        ? '下载'
+        : accessLabel(item);
+  const act = () => (cloud ? open() : downloadMedia(item));
+  const link = cloud ? item.url : mediaLink(item);
+  const tag = cloud ? item.category : item.quality_tags[0] || item.metadata.formats?.[0];
+  return (
+    <div
+      className="result-row"
+      onContextMenu={(e) =>
+        openContextMenu(e, [
+          { label: '查看详情', onClick: open },
+          ...(label !== '查看详情' ? [{ label, onClick: act }] : []),
+          { label: '复制链接', disabled: !link, onClick: () => void copyText(link) },
+        ])
+      }
+    >
+      <span className="result-cover">
+        <CoverImage alt={item.title} src={item.cover_url} withScrim={false} />
+      </span>
+      <button className="stack-xs grow" onClick={open}>
+        <strong className="ellipsis">{item.title}</strong>
+        <span className="line">
+          <span className="mini-tag">
+            {cloud ? item.platform_label : SOURCE_NAMES[item.provider] || item.provider}
+          </span>
+          {tag && <span className="mini-tag">{tag}</span>}
+          {!cloud && (
+            <small className="ellipsis">{[item.subtitle, item.size_text].filter(Boolean).join(' · ')}</small>
+          )}
+        </span>
+      </button>
+      <button className="ml-button sm" onClick={act}>
+        {label === '下载' && <Download />}
+        {label}
+      </button>
+    </div>
+  );
+}
+
+function Results({ active, query }: { active: boolean; query: string }) {
+  const nonce = useAppStore((s) => s.stageSearchNonces.home);
+  const load = useCallback((refresh: boolean) => unified(query, refresh), [query]);
+  const { data, loading, error, refresh } = useViewQuery(viewKey('unified', query), load, {
+    enabled: active,
+    retryKey: nonce,
+  });
+  useEffect(() => {
+    if (data) useAppStore.getState().recordSources(data.provider_status);
+  }, [data]);
+  return (
+    <div className="stage-view">
+      <header className="results-title">
+        <h2>融合搜索</h2>
+        {data && (
+          <span className="stage-note">
+            找到 {data.total_count} 条结果 · 耗时 {formatLatency(data.elapsed_ms)}
+          </span>
+        )}
+      </header>
+      {loading && <div className="sk-box result-skeleton" role="status" aria-label="正在搜索" />}
+      {error && (
+        <InlineAlert level="danger" actions={[{ label: '重试', onClick: refresh }]}>
+          {error.message}
+        </InlineAlert>
+      )}
+      {!data?.total_count && !loading && !error && (
+        <EmptyState title="没有匹配的资源" description="试试更短的关键词或原文标题。" />
+      )}
+      {data &&
+        categories.map(([key, title, Icon]) => {
+          const items = data.groups[key];
+          if (!items?.length) return null;
+          return (
+            <section key={key} className="results-group">
+              <header>
+                <h2>
+                  <Icon size={16} />
+                  {title}
+                </h2>
+                <button className="ml-button sm ghost" onClick={() => openCategory(key, query)}>
+                  查看全部
+                  <ChevronRight />
+                </button>
+              </header>
+              <div className="ed-card">
+                {items.slice(0, 4).map((item) => (
+                  <ResultRow key={item.id} item={item} />
+                ))}
+              </div>
+            </section>
+          );
+        })}
+    </div>
+  );
+}
+
+function loadSchedule(refresh: boolean, snapshot: (value: BangumiListResponse) => void) {
+  return loadBangumiWeek({}, refresh, snapshot);
+}
+
+function Overview({ active }: { active: boolean }) {
+  const navigate = useAppStore((s) => s.setActiveStage);
+  const { data, error, loading, refresh } = useViewQuery('anime:wall:all:', loadSchedule, { enabled: active });
+  const today = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'][new Date().getDay()];
+  const latest = data?.items.filter((item) => item.day_of_week === today || item.updated_today) ?? [];
+  const cards = (latest.length ? latest : (data?.items ?? [])).slice(0, 5);
+  return (
+    <div className="stage-view">
+      <section className="start-panel ed-card">
+        <div>
+          <h2>查找资源或解析链接</h2>
+          <p>输入关键词，或粘贴视频、网盘和磁力链接。</p>
+          <button className="ml-button primary" onClick={() => document.getElementById('omni-search')?.focus()}>
+            <Search />
+            融合搜索
+          </button>
+          <button className="ml-button" onClick={() => navigate('sniffer')}>
+            链接解析台
+            <ArrowRight />
+          </button>
+        </div>
+        <svg aria-hidden className="sakura-landscape" viewBox="0 0 360 176" preserveAspectRatio="xMaxYMax meet">
+          <circle cx="241" cy="89" r="51" fill="currentColor" opacity=".72" />
+          <path d="M0 157 85 119 111 126 189 75 216 97 231 92 270 112 336 65 360 74V176H0Z" fill="var(--active)" />
+          <path d="m136 110 53-35 27 22-22-9 3 7-10-5-17 13 4-10Z" fill="currentColor" opacity=".5" />
+          <path d="M0 176 92 136 136 150 198 120 250 132 360 85V176Z" fill="var(--l2)" opacity=".82" />
+          <path d="M40 176Q140 137 260 154L360 118V176Z" fill="var(--l1)" opacity=".8" />
+          <g fill="currentColor">
+            <path d="M121 56q-12-3-12-13 13 0 12 13M153 40q-2-13 8-15 3 11-8 15M78 108q0-9 11-10-1 9-11 10M203 28q-9-2-8-9 7 0 8 9M313 53q3-13 15-13-2 12-15 13" />
+          </g>
+        </svg>
+      </section>
+      <div className="explore-links">
+        {categories.map(([key, title, Icon]) => (
+          <button key={key} className="ed-card line" onClick={() => openCategory(key, '')}>
+            <Icon size={16} />
+            {title}
+          </button>
+        ))}
+      </div>
+      <section className="results-group">
+        <header>
+          <h2>
+            <Tv size={16} />
+            {latest.length ? '今日放送' : '本周放送'}
+          </h2>
+          <button className="ml-button sm ghost" onClick={() => openCategory('anime', '')}>
+            查看周表
+            <ChevronRight />
+          </button>
+        </header>
+        {error && (
+          <InlineAlert level="warn" actions={[{ label: '重试', onClick: refresh }]}>
+            暂时无法更新放送周表
+          </InlineAlert>
+        )}
+        {data?.is_fallback && (
+          <InlineAlert level="warn" actions={[{ label: '刷新', onClick: refresh }]}>
+            正在显示上次保存的放送周表
+          </InlineAlert>
+        )}
+        <div className="home-posters">
+          {loading && !cards.length && Array.from({ length: 5 }, (_, i) => <div key={i} className="sk-box" />)}
+          {cards.map((card) => (
+            <button key={card.bangumi_id} title={card.title} onClick={() => openCategory('anime', card.title)}>
+              <span>
+                <CoverImage alt={card.title} src={card.cover_url} withScrim={false} />
+              </span>
+              <strong className="ellipsis">{card.title}</strong>
+            </button>
+          ))}
+        </div>
+        {!cards.length && !loading && !error && (
+          <div className="ed-card">
+            <EmptyState
+              icon={Tv}
+              title="暂无放送信息"
+              action={{ label: '浏览动画与追番', onClick: () => navigate('anime') }}
+            />
+          </div>
+        )}
+      </section>
+    </div>
+  );
+}
+
+export function HomeStage({ active }: { active: boolean }) {
+  const query = useAppStore((s) => s.stageSubmittedQueries.home);
+  const online = useAppStore((s) => s.backendOnline);
+  const tasks = useAppStore((s) => s.tasks)
+    .filter((task) => task.status === 'completed')
+    .sort((a, b) => b.updated_at.localeCompare(a.updated_at));
+  const rss = useAppStore((s) => s.rssList);
+  const navigate = useAppStore((s) => s.setActiveStage);
+  const torrent = useAppStore((s) => s.openTorrentDialog);
+  const open = useAppStore((s) => s.systemOpen);
+  return (
+    <div className="home-layout">
+      {query && online ? <Results active={active} query={query} /> : <Overview active={active && online} />}
+      <div className="stage-view">
+        <ProviderList compact />
+        <section className="ed-card dashboard-panel">
+          <header>
+            <h2>
+              <Clock3 size={16} />
+              近期活动与追番
+            </h2>
+            <button className="ml-button sm ghost" onClick={() => navigate('transfers')}>
+              查看记录
+              <ChevronRight />
+            </button>
+          </header>
+          {!tasks.length && !rss.length && <p className="stage-note">还没有传输或追番记录</p>}
+          {[...rss]
+            .sort((a, b) => (b.last_synced_at || '').localeCompare(a.last_synced_at || ''))
+            .slice(0, 2)
+            .map((sub) => (
+              <button
+                key={sub.id}
+                className="activity-row"
+                onClick={() => {
+                  useAppStore.setState({ animeMode: 'rss' });
+                  navigate('anime');
+                }}
+              >
+                <Rss size={15} />
+                <span>
+                  <strong className="ellipsis">{sub.title}</strong>
+                  <span className="ellipsis">
+                    {sub.latest_episode} · {sub.status_text}
+                  </span>
+                </span>
+              </button>
+            ))}
+          {tasks.slice(0, 2).map((task) => (
+            <button
+              key={task.id}
+              className="activity-row"
+              onClick={() => (task.save_path ? void open('path', task.save_path) : navigate('transfers'))}
+            >
+              <Download size={15} />
+              <span>
+                <strong className="ellipsis">{task.title}</strong>
+                <span>
+                  {task.engine_badge} · {formatDateTime(task.updated_at)}
+                </span>
+              </span>
+              {task.save_path && (
+                <span className="line">
+                  <FolderOpen size={14} />
+                  打开目录
+                </span>
+              )}
+            </button>
+          ))}
+        </section>
+        <section className="ed-card dashboard-panel">
+          <h2>新建 BT 下载</h2>
+          <div className="download-shortcuts">
+            <button className="ml-button" onClick={() => torrent()}>
+              <Magnet />
+              添加磁力链接
+            </button>
+            <button className="ml-button" onClick={() => torrent('', true)}>
+              <FileInput />
+              打开 .torrent 种子
+            </button>
+          </div>
+        </section>
+      </div>
+    </div>
+  );
+}

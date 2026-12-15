@@ -12,12 +12,7 @@ export function resolveTheme(pref: ThemePreference): 'light' | 'dark' {
   return pref === 'system' ? getSystemTheme() : pref;
 }
 
-/**
- * 同步更新 <meta name="color-scheme">、data-theme 与 localStorage
- * 严格遵循 modern-web-guidance `dark-mode-toggle` 规范：
- * - 'system' 移除 localStorage 覆盖值并设置 meta 为 'light dark'
- * - 'light' | 'dark' 显式写入 meta 与 localStorage
- */
+/** 同步系统配色提示、根元素主题和本地外观偏好。 */
 export function applyThemePreference(pref: ThemePreference): 'light' | 'dark' {
   const metaContent = pref === 'system' ? 'light dark' : pref;
   const meta = document.querySelector('meta[name="color-scheme"]');
@@ -66,13 +61,20 @@ export function readStoredThemePreference(): ThemePreference {
   return 'dark';
 }
 
+export const ACCENTS: Record<AccentName, string> = {
+  sakura: 'Sakura 樱粉', mono: 'Mono 黑白', cobalt: 'Cobalt 钴蓝', emerald: 'Emerald 翠绿',
+  amber: 'Amber 琥珀', violet: 'Violet 紫罗兰', slate: 'Slate 石板灰',
+};
+
+/** 旧版 crimson 和未知色名均回退至樱粉。 */
+export function normalizeAccent(value: unknown): AccentName {
+  return typeof value === 'string' && Object.hasOwn(ACCENTS, value) ? value as AccentName : 'sakura';
+}
+
 export function readStoredAccentPreference(): AccentName {
-  const valid: AccentName[] = ['mono', 'cobalt', 'emerald', 'amber', 'violet', 'crimson', 'slate'];
   try {
-    const v = localStorage.getItem(STORAGE_ACCENT_KEY) as AccentName | null;
-    if (v && valid.includes(v)) return v;
+    return normalizeAccent(localStorage.getItem(STORAGE_ACCENT_KEY));
   } catch {
-    // 忽略
+    return 'sakura';
   }
-  return 'mono';
 }
