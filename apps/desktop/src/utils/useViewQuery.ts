@@ -8,7 +8,7 @@ export function useViewQuery<T>(
 ) {
   const subscribe = useCallback((notify: () => void) => subscribeView(key, notify), [key]);
   const snapshot = useSyncExternalStore(subscribe, () => viewSnapshot<T>(key));
-  const generation = viewGeneration();
+  const generation = useSyncExternalStore(subscribe, () => viewGeneration(key));
   const lastRefresh = useRef(0);
   useEffect(() => {
     if (key === null || !enabled) return;
@@ -22,7 +22,7 @@ export function useViewQuery<T>(
   }
   return {
     data: snapshot.data,
-    loading: key !== null && (Boolean(snapshot.request) || (snapshot.updatedAt === undefined && !snapshot.error)),
+    loading: enabled && key !== null && (Boolean(snapshot.request) || (snapshot.updatedAt === undefined && !snapshot.error)),
     error: snapshot.error,
     refresh,
   };

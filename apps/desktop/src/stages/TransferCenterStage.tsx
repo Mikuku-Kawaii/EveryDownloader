@@ -1,0 +1,345 @@
+import '@/styles/transfers.css';
+import { DiskSummary } from '@/components/DiskSummary';
+import { useState, useEffect } from 'react';
+import {
+  ArrowDownToLine,
+  FolderOpen,
+  ListFilter,
+  MoreHorizontal,
+  Pause,
+  Play,
+  RefreshCw,
+  Trash2,
+} from 'lucide-react';
+import { useAppStore, type ContextMenuState } from '@/store/useAppStore';
+import { openContextMenu } from '@/components/ui/ContextMenu';
+import { EmptyState } from '@/components/ui/EmptyState';
+import { InlineAlert } from '@/components/ui/InlineAlert';
+import { ProgressBar } from '@/components/ui/ProgressBar';
+import type { DownloadTask, TaskStatus } from '@/types/api';
+import { formatBytes, formatEta, formatSpeed } from '@/utils/format';
+
+const statuses: Record<TaskStatus, string> = {
+  queued: '排队中',
+  resolving: '解析中',
+  downloading: '下载中',
+  paused: '已暂停',
+  postprocessing: '后处理中',
+  completed: '已完成',
+  failed: '失败',
+  cancelled: '已取消',
+};
+const categories = { anime: '动画', movie: '影视', audio: '音频', streaming: '流媒体', cloud: '网盘' };
+
+function SpeedGraph() {
+  const history = useAppStore((s) => s.speedHistory);
+  const max = Math.max(...history, 1);
+  const points = history.map((v, i) => ({
+    x: (295 * i) / Math.max(1, history.length - 1),
+    y: 45 - (41 * v) / max,
+  }));
+  if (points.length < 2) return <small className="speed-graph">正在采集实时速率…</small>;
+  const start = points[0]?.x ?? 295;
+  let line = 'M' + start + ' ' + (points[0]?.y ?? 45);
+  for (let i = 1; i < points.length; i++) {
+    const { x, y } = points[i];
+    const mid = (x + points[i - 1].x) / 2;
+    line += ' C' + mid + ' ' + points[i - 1].y + ' ' + mid + ' ' + y + ' ' + x + ' ' + y;
+  }
+  return (
+    <svg
+      className="speed-graph"
+      viewBox="0 0 295 48"
+      preserveAspectRatio="none"
+      role="img"
+      aria-label="最近 60 秒传输速率"
+    >
+      <defs>
+        <linearGradient id="speed-fill" x1="0" y1="0" x2="0" y2="1">
+          <stop stopColor="var(--accent-petal)" stopOpacity=".5" />
+          <stop offset="1" stopColor="var(--accent-petal)" stopOpacity="0" />
+        </linearGradient>
+      </defs>
+      <path fill="url(#speed-fill)" d={line + ' L295 48 L' + start + ' 48Z'} />
+      <path fill="none" stroke="var(--accent)" strokeWidth="1.8" d={line} />
+    </svg>
+  );
+}
+
+function TransferRow({ task }: { task: DownloadTask }) {
+  const pause = useAppStore((s) => s.pauseTask);
+  const resume = useAppStore((s) => s.resumeTask);
+  const retry = useAppStore((s) => s.retryTask);
+  const remove = useAppStore((s) => s.deleteTask);
+  const open = useAppStore((s) => s.systemOpen);
+  const settings = useAppStore((s) => s.openSettings);
+  const { id, title, status, save_path, recovery_action } = task;
+  const active = ['downloading', 'resolving', 'queued'].includes(status);
+  const items: ContextMenuState['items'] = [];
+  if (active) items.push({ label: '暂停', onClick: () => void pause(id) });
+  if (status === 'paused') items.push({ label: '恢复', onClick: () => void resume(id) });
+  if (status === 'failed') items.push({ label: '重试', onClick: () => void retry(id) });
+  if (save_path) items.push({ label: '打开所在目录', onClick: () => void open('path', save_path) });
+  items.push({
+    label: '移除任务',
+    danger: true,
+    onClick: () => {
+      if (window.confirm('从队列中移除此任务？')) void remove(id);
+    },
+  });
+  const recovery = {
+    'open_settings:engines': { label: '去配置引擎', onClick: () => settings('engines') },
+    'open_settings:proxy': { label: '检查代理', onClick: () => settings('network') },
+    'relogin:bilibili': { label: '去导入 Cookie', onClick: () => settings('integrations') },
+    'relogin:cloud': { label: '重新登录', onClick: () => settings('cloud') },
+    'relogin:music': { label: '重新登录', onClick: () => settings('cloud') },
+    manual_verify: { label: '查看来源状态', onClick: () => settings('engines') },
+    retry: { label: '重试', onClick: () => void retry(id) },
+  }[recovery_action || 'retry'];
+  return (
+    <article className="transfer-row" data-status={status} onContextMenu={(event) => openContextMenu(event, items)}>
+      <header>
+        <span className="badge">{task.engine_badge}</span>
+        <strong className="ellipsis" title={title}>
+          {title}
+        </strong>
+        <span className="transfer-status">
+          {categories[task.category]} · {statuses[status]}
+        </span>
+        <span className="numeric">{+task.progress.toFixed(2)}%</span>
+        {items.map((item) => (
+          <button
+            key={item.label}
+            className="icon-btn-30"
+            title={item.label}
+            aria-label={item.label + ' ' + title}
+            onClick={item.onClick}
+          >
+            {item.label === '暂停' ? (
+              <Pause />
+            ) : item.label === '恢复' ? (
+              <Play />
+            ) : item.label === '重试' ? (
+              <RefreshCw />
+            ) : item.danger ? (
+              <Trash2 />
+            ) : (
+              <FolderOpen />
+            )}
+          </button>
+        ))}
+        <button className="icon-btn-30" aria-label="更多操作" onClick={(event) => openContextMenu(event, items)}>
+          <MoreHorizontal />
+        </button>
+      </header>
+      <ProgressBar value={task.progress} />
+      <div className="transfer-details">
+        <span className="numeric">
+          {formatBytes(task.downloaded_bytes)} / {formatBytes(task.total_bytes)}
+        </span>
+        <span className="ellipsis">{task.detail_text}</span>
+        {task.files_total != null && (
+          <span className="numeric">
+            {task.files_done}/{task.files_total} 文件
+          </span>
+        )}
+        {status === 'downloading' && (
+          <>
+            <strong className="numeric">{formatSpeed(task.speed_bps)}</strong>
+            <span className="numeric">剩余 {formatEta(task.eta_seconds)}</span>
+          </>
+        )}
+      </div>
+      {(!!task.sub_files?.length || save_path) && (
+        <details>
+          <summary>文件与归档路径</summary>
+          {task.sub_files?.map((file, index) => (
+            <div data-status={file.status} key={index} className="transfer-details">
+              <span className="ellipsis">{file.name}</span>
+              <ProgressBar value={file.progress} />
+              <span className="numeric">
+                {formatBytes(file.downloaded_bytes)} / {formatBytes(file.total_bytes)}
+              </span>
+              <span>{statuses[file.status]}</span>
+            </div>
+          ))}
+          {save_path && <p className="archive-path">{save_path}</p>}
+        </details>
+      )}
+      {status === 'failed' && (
+        <InlineAlert level="danger" actions={[recovery]}>
+          {[task.error_code, task.error_message].filter(Boolean).join(' · ') || '下载失败'}
+        </InlineAlert>
+      )}
+    </article>
+  );
+}
+
+const tabs: Record<string, TaskStatus[]> = {
+  全部: [],
+  进行中: ['downloading', 'resolving'],
+  '排队/后处理': ['queued', 'postprocessing'],
+  已暂停: ['paused'],
+  已完成: ['completed'],
+  异常: ['failed'],
+};
+
+export function TransferCenterStage({ active = true }: { active?: boolean }) {
+  const sampled = useAppStore((s) => s.speedHistory.length);
+  const tasks = useAppStore((s) => s.tasks);
+  const summary = useAppStore((s) => s.taskSummary);
+  const pauseAll = useAppStore((s) => s.pauseAllTasks);
+  const resumeAll = useAppStore((s) => s.resumeAllTasks);
+  const clearCompleted = useAppStore((s) => s.clearCompletedTasks);
+  const clearInactive = useAppStore((s) => s.clearInactiveTasks);
+  const torrent = useAppStore((s) => s.openTorrentDialog);
+  const [term, setTerm] = useState('');
+  const [status, setStatus] = useState('全部');
+  const [category, setCategory] = useState('');
+  const [confirm, setConfirm] = useState(false);
+  const [deleteFiles, setDeleteFiles] = useState(false);
+  useEffect(() => {
+    if (!active) {
+      setConfirm(false);
+      setDeleteFiles(false);
+    }
+  }, [active]);
+  const visible = tasks.filter(
+    (task) =>
+      (status === '全部' || tabs[status].includes(task.status)) &&
+      (!category || task.category === category) &&
+      [task.title, task.engine, task.engine_badge, task.save_path, task.provider]
+        .join(' ')
+        .toLowerCase()
+        .includes(term.trim().toLowerCase()),
+  );
+  return (
+    <section className="stage-view">
+      <div className="transfer-overview ed-card">
+        <div className="stack">
+          <div className="line">
+            <strong className="grow numeric">↓ {formatSpeed(summary.total_speed_bps)}</strong>
+            <small>过去 {sampled} 秒</small>
+          </div>
+          <SpeedGraph />
+        </div>
+        <div className="stack">
+          <div className="transfer-counts">
+            {['进行中', '后处理', '已完成', '异常'].map((name) => (
+              <div key={name}>
+                <strong className="numeric">
+                  {
+                    tasks.filter((t) =>
+                      name === '后处理' ? t.status === 'postprocessing' : tabs[name].includes(t.status),
+                    ).length
+                  }
+                </strong>
+                <small>{name}</small>
+              </div>
+            ))}
+          </div>
+          <DiskSummary />
+        </div>
+        <div className="transfer-batch">
+          <button className="ml-button sm" onClick={() => void pauseAll()}>
+            <Pause />
+            全部暂停
+          </button>
+          <button className="ml-button sm" onClick={() => void resumeAll()}>
+            <Play />
+            全部恢复
+          </button>
+          <button className="ml-button sm" onClick={() => void clearCompleted()}>
+            清理已完成
+          </button>
+          <button className="ml-button sm danger-ghost" disabled={!tasks.length} onClick={() => setConfirm(true)}>
+            清空非活动
+          </button>
+          <small>默认只移除记录，保留下载文件。</small>
+        </div>
+      </div>
+      {confirm && (
+        <InlineAlert
+          level="warn"
+          actions={[
+            {
+              label: '取消',
+              onClick: () => {
+                setConfirm(false);
+                setDeleteFiles(false);
+              },
+            },
+            {
+              label: deleteFiles ? '确认删除文件和记录' : '仅移除记录',
+              onClick: () => {
+                void clearInactive(deleteFiles);
+                setDeleteFiles(false);
+                setConfirm(false);
+              },
+            },
+          ]}
+        >
+          将清空排队、暂停、已完成、失败和取消的任务。勾选删除时仅清理该任务独占产物，绝不删除共享媒体库目录。
+          <label>
+            <input type="checkbox" checked={deleteFiles} onChange={(e) => setDeleteFiles(e.target.checked)} />
+            同时删除任务文件（不可撤销）
+          </label>
+        </InlineAlert>
+      )}
+      <div className="line transfer-controls">
+        <div className="segments">
+          {Object.entries(tabs).map(([name, values]) => (
+            <button key={name} aria-pressed={name === status} onClick={() => setStatus(name)}>
+              {name} {values.length ? tasks.filter((t) => values.includes(t.status)).length : tasks.length}
+            </button>
+          ))}
+        </div>
+        <select
+          className="push"
+          aria-label="任务分类"
+          value={category}
+          onChange={(e) => setCategory(e.target.value)}
+        >
+          <option value="">全部分类</option>
+          {Object.entries(categories).map(([key, label]) => (
+            <option key={key} value={key}>
+              {label}
+            </option>
+          ))}
+        </select>
+        <input
+          type="search"
+          value={term}
+          onChange={(e) => setTerm(e.target.value)}
+          placeholder="搜索任务或引擎"
+          aria-label="搜索任务"
+        />
+      </div>
+      <div className="ed-card">
+        {!tasks.length ? (
+          <EmptyState
+            title="还没有传输任务"
+            icon={ArrowDownToLine}
+            description="在搜索框粘贴链接，或添加磁力链接和种子文件。"
+            action={{ label: '新建下载', onClick: () => torrent() }}
+          />
+        ) : visible.length ? (
+          visible.map((task) => <TransferRow key={task.id} task={task} />)
+        ) : (
+          <EmptyState
+            title="没有符合条件的任务"
+            icon={ListFilter}
+            action={{
+              label: '清除筛选',
+              onClick: () => {
+                setTerm('');
+                setStatus('全部');
+                setCategory('');
+              },
+            }}
+          />
+        )}
+      </div>
+    </section>
+  );
+}

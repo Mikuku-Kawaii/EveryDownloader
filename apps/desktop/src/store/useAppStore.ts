@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { api } from '@/api/client';
+import { api, ApiError, openPathInExplorer } from '@/api/client';
 import { clearAllViewCache } from '@/utils/viewCache';
 import type {
   AccentName,
@@ -8,7 +8,9 @@ import type {
   CreateTaskRequest,
   DownloadTask,
   EngineStatus,
-  MediaCategory,
+  NavStageKey,
+  ProvidersHealthResponse,
+  ProviderHealth,
   RssSubscription,
   SniffResponse,
   SystemOpenTargetType,
@@ -22,30 +24,16 @@ import {
   readStoredAccentPreference,
   readStoredThemePreference,
   resolveTheme,
+  normalizeAccent,
 } from '@/utils/theme';
 
-export type StageKey = MediaCategory;
-export type FilterStageKey = keyof StageFilterValues;
-
-export interface StageFilterValues {
-  wall: { updates: string; sort: string };
-  anime: { resolution: string; subtitle: string; minSeeders: string; sort: string };
-  movie: { source: string; quality: string; subSource: string; subLang: string; minSeeders: string; sort: string };
-  audio: { source: string; kind: string; audioQuality: string; genre: string; sort: string };
-  asmr: { lrcOnly: string; duration: string; sort: string; treePreset: string };
-  streaming: { tracks: string; codec: string; audio: string; proxyPolicy: string };
-  cloud: { validity: string; passcode: string; sort: string };
-}
-
-export const DEFAULT_STAGE_FILTERS: StageFilterValues = {
-  wall: { updates: '全部番剧', sort: '播出顺序' },
-  anime: { resolution: '全部规格', subtitle: '全部字幕', minSeeders: '不限', sort: '做种数优先' },
-  movie: { source: 'all', quality: '全部画质', subSource: 'all', subLang: '简英双语优先', minSeeders: '不限', sort: '相关度' },
-  audio: { source: 'all', kind: 'album', audioQuality: '全部音质', genre: '全部风格', sort: '来源推荐' },
-  asmr: { lrcOnly: '全部作品', duration: '不限时长', sort: '销量 / 热度优先', treePreset: 'FLAC + LRC' },
-  streaming: { tracks: '全部轨道', codec: 'HEVC (H.265)', audio: '最高音质 (Opus / Hi-Res)', proxyPolicy: '跟随全局代理' },
-  cloud: { validity: '全部状态', passcode: '不限提取码', sort: '来源推荐' },
-};
+import { DEFAULT_STAGE_FILTERS, type FilterStageKey, type StageFilterValues } from './stageFilters';
+export {
+  DEFAULT_STAGE_FILTERS,
+  countActiveStageFilters,
+  type FilterStageKey,
+  type StageFilterValues,
+} from './stageFilters';
 
 export const DEFAULT_SETTINGS: AppSettings = {
   theme: readStoredThemePreference(),
@@ -69,28 +57,55 @@ export const DEFAULT_SETTINGS: AppSettings = {
   bilibili_cookie: '',
   subhd_cookie: '',
   rss_interval_minutes: 30,
-  cloud_search_endpoint: 'https://pan.dr7786.top',
+  cloud_search_endpoint: '',
   cloud_github_mirror: '',
   cloud_auto_sniff: true,
+  has_aria2_rpc_secret: false,
+  has_qbit_password: false,
+  has_slskd_api_key: false,
+  has_tmdb_api_key: false,
+  has_bilibili_cookie: false,
+  has_subhd_cookie: false,
 };
 
-interface ToastState {
+export interface UiAction {
+  label: string;
+  onClick: () => void;
+}
+
+export interface ContextMenuState {
+  x: number;
+  y: number;
+  items: (UiAction & { disabled?: boolean; danger?: boolean })[];
+}
+
+export interface ToastState {
   id: number;
   message: string;
   level: 'info' | 'success' | 'warn' | 'error';
-  visible: boolean;
+  action?: UiAction;
 }
 
-type SearchableStage = 'anime' | 'movie' | 'audio' | 'asmr';
+export type SettingsSectionKey = 'general' | 'network' | 'engines' | 'integrations' | 'cloud';
+export type SearchableStage = 'home' | 'anime' | 'movie' | 'audio' | 'asmr' | 'podcasts' | 'archives';
+export type AudioBranch = 'albums' | 'asmr' | 'podcasts';
 
 interface AppState {
   backendOnline: boolean;
   wsConnected: boolean;
 
-  activeStage: StageKey;
-  audioBranch: 'albums' | 'asmr';
+  activeStage: NavStageKey;
+  sidebarCollapsed: boolean;
+  audioBranch: AudioBranch;
+  animeMode: 'wall' | 'seeds' | 'rss';
+  settingsSection: SettingsSectionKey;
+  providerHealthSnapshot: ProvidersHealthResponse | null;
+  sourceReports: Record<string, ProviderHealth>;
+  recordSources: (statuses: Record<string, ProviderHealth>) => void;
+  speedHistory: number[];
+  contextMenu: ContextMenuState | null;
 
-  /** 按便签页独立记忆搜索词，彻底避免跨页串味 */
+  /** 保留各页面的输入和最近一次提交的搜索词。 */
   stageInputs: Record<SearchableStage, string>;
   stageSubmittedQueries: Record<SearchableStage, string>;
   stageSearchNonces: Record<SearchableStage, number>;
@@ -106,31 +121,32 @@ interface AppState {
 
   tasks: DownloadTask[];
   taskSummary: TaskSummary;
-  dockExpanded: boolean;
 
   rssList: RssSubscription[];
-  rssIntervalMinutes: number;
-  rssCollapsed: boolean;
 
   settings: AppSettings;
   systemProxyAddress: string | null;
   setSystemProxyAddress: (address: string) => void;
   engines: EngineStatus[];
 
-  settingsDialogOpen: boolean;
-  settingsInitialTab: 'general' | 'engines' | 'integrations' | 'cloud';
-  asmrDialogWorkId: string | null;
-  asmrDialogFallbackTitle: string | null;
+  asmrWorkId: string | null;
   rssAddDialogOpen: boolean;
   torrentDialogOpen: boolean;
+  pickTorrentFile: boolean;
   torrentDialogInitialInput: string;
   clipboardGrabNonce: number;
 
-  toast: ToastState;
+  toasts: ToastState[];
 
   setWsConnected: (connected: boolean) => void;
-  setActiveStage: (stage: StageKey) => void;
-  setAudioBranch: (branch: 'albums' | 'asmr') => void;
+  setActiveStage: (stage: NavStageKey) => void;
+  setSidebarCollapsed: (collapsed: boolean) => void;
+  setAudioBranch: (branch: AudioBranch) => void;
+  setSettingsSection: (section: SettingsSectionKey) => void;
+  openSettings: (section?: SettingsSectionKey) => void;
+  setContextMenu: (menu: ContextMenuState | null) => void;
+  refreshProviders: () => Promise<void>;
+  syncOfflineTasks: () => Promise<void>;
   setStageInput: (stage: SearchableStage, q: string) => void;
   submitStageSearch: (stage: SearchableStage, q: string) => void;
   setSniffResult: (res: SniffResponse | null) => void;
@@ -148,7 +164,6 @@ interface AppState {
   applyTasksSnapshot: (tasks: DownloadTask[], summary: TaskSummary) => void;
   upsertTask: (task: DownloadTask, summary: TaskSummary) => void;
   removeTaskFromState: (taskId: string, summary: TaskSummary) => void;
-  setDockExpanded: (expanded: boolean) => void;
   enqueueTask: (req: CreateTaskRequest) => Promise<DownloadTask | null>;
   pauseTask: (id: string) => Promise<void>;
   resumeTask: (id: string) => Promise<void>;
@@ -161,7 +176,6 @@ interface AppState {
 
   loadInitialData: (signal: AbortSignal) => Promise<void>;
   refreshRss: () => Promise<void>;
-  toggleRssCollapsed: () => void;
   toggleRssEnabled: (id: string, enabled: boolean) => Promise<void>;
   deleteRss: (id: string) => Promise<void>;
   syncRssNow: () => Promise<void>;
@@ -194,33 +208,71 @@ interface AppState {
     launchAfterImport?: boolean,
   ) => Promise<{ ok: boolean; message: string }>;
 
-  openSettingsDialog: (tab?: 'general' | 'engines' | 'integrations' | 'cloud') => void;
-  setSettingsDialogOpen: (open: boolean) => void;
-  openAsmrDialog: (workId: string, fallbackTitle?: string) => void;
-  closeAsmrDialog: () => void;
+  openAsmrDrawer: (workId: string) => void;
+  closeAsmrDrawer: () => void;
   setRssAddDialogOpen: (open: boolean) => void;
-  openTorrentDialog: (initialInput?: string) => void;
+  openTorrentDialog: (initialInput?: string, pickFile?: boolean) => void;
   closeTorrentDialog: () => void;
   triggerClipboardGrab: () => void;
   toggleClipboardSniff: () => Promise<void>;
 
-  showToast: (message: string, level?: ToastState['level']) => void;
-  hideToast: () => void;
+  showToast: (message: string, level?: ToastState['level'], action?: UiAction) => void;
+  hideToast: (id: number) => void;
 }
 
-let toastTimer: number | undefined;
 let toastSeq = 0;
+
+/** 仅在旧版服务缺少 PATCH 端点时降级，保留校验失败的错误码。 */
+async function patchPreferences(patch: Partial<AppSettings>) {
+  try {
+    return await api.patchSettings(patch);
+  } catch (error) {
+    if (error instanceof ApiError && [404, 405, 501].includes(error.status)) return api.saveSettings(patch);
+    throw error;
+  }
+}
+
+type Appearance = Pick<AppSettings, 'theme' | 'accent'>;
+let pendingAppearance: Partial<Appearance> = {};
+let appearanceQueue = Promise.resolve();
+
+function saveAppearance(patch: Partial<Appearance>) {
+  Object.assign(pendingAppearance, patch);
+  appearanceQueue = appearanceQueue.then(async () => {
+    const state = useAppStore.getState();
+    if (!state.backendOnline || !Object.keys(pendingAppearance).length) return;
+    const update = pendingAppearance;
+    pendingAppearance = {};
+    try {
+      await patchPreferences(update);
+    } catch {
+      pendingAppearance = { ...update, ...pendingAppearance };
+      state.showToast('外观已在本机生效，尚未同步到本地服务', 'warn', {
+        label: '重试',
+        onClick: () => saveAppearance({}),
+      });
+    }
+  });
+}
 
 export const useAppStore = create<AppState>((set, get) => ({
   backendOnline: false,
   wsConnected: false,
 
-  activeStage: 'anime',
+  activeStage: 'home',
+  sidebarCollapsed: false,
+  settingsSection: 'general',
+  providerHealthSnapshot: null,
+  sourceReports: {},
+  recordSources: (reports) => set((s) => ({ sourceReports: { ...s.sourceReports, ...reports } })),
+  speedHistory: [],
+  contextMenu: null,
   audioBranch: 'albums',
+  animeMode: 'wall',
 
-  stageInputs: { anime: '', movie: '', audio: '', asmr: '' },
-  stageSubmittedQueries: { anime: '', movie: '', audio: '', asmr: '' },
-  stageSearchNonces: { anime: 0, movie: 0, audio: 0, asmr: 0 },
+  stageInputs: { home: '', anime: '', movie: '', audio: '', asmr: '', podcasts: '', archives: '' },
+  stageSubmittedQueries: { home: '', anime: '', movie: '', audio: '', asmr: '', podcasts: '', archives: '' },
+  stageSearchNonces: { home: 0, anime: 0, movie: 0, audio: 0, asmr: 0, podcasts: 0, archives: 0 },
   sniffResult: null,
   pendingStreamUrl: null,
   pendingCloudShare: null,
@@ -239,11 +291,8 @@ export const useAppStore = create<AppState>((set, get) => ({
     free_disk_bytes: 0,
     free_disk_text: '--',
   },
-  dockExpanded: false,
 
   rssList: [],
-  rssIntervalMinutes: 30,
-  rssCollapsed: false,
 
   settings: DEFAULT_SETTINGS,
   systemProxyAddress: null,
@@ -255,19 +304,42 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
   engines: [],
 
-  settingsDialogOpen: false,
-  settingsInitialTab: 'general',
-  asmrDialogWorkId: null,
-  asmrDialogFallbackTitle: null,
+  asmrWorkId: null,
   rssAddDialogOpen: false,
   torrentDialogOpen: false,
+  pickTorrentFile: false,
   torrentDialogInitialInput: '',
   clipboardGrabNonce: 0,
 
-  toast: { id: 0, message: '', level: 'info', visible: false },
+  toasts: [],
 
   setWsConnected: (connected) => set({ wsConnected: connected }),
-  setActiveStage: (stage) => set({ activeStage: stage, sniffResult: null }),
+  setActiveStage: (stage) => set({ activeStage: stage, sniffResult: null, contextMenu: null }),
+  setSidebarCollapsed: (sidebarCollapsed) => set({ sidebarCollapsed }),
+  setSettingsSection: (settingsSection) => set({ settingsSection }),
+  openSettings: (settingsSection = 'general') =>
+    set({ activeStage: 'settings', settingsSection, sniffResult: null, contextMenu: null }),
+  setContextMenu: (contextMenu) => set({ contextMenu }),
+  refreshProviders: async () => {
+    try {
+      const snapshot = await api.providersHealth();
+      set({ providerHealthSnapshot: snapshot });
+    } catch {
+      // 兼容旧版服务，使用各检索接口返回的逐源回执。
+      if (!get().providerHealthSnapshot) {
+        await Promise.allSettled(
+          ['anime', 'movie', 'audio'].map(async (category) => {
+            const response = await api.search({
+              category,
+              q: '',
+              refresh: !!Object.keys(get().sourceReports).length,
+            });
+            get().recordSources(response.provider_status);
+          }),
+        );
+      }
+    }
+  },
   setAudioBranch: (branch) => set({ audioBranch: branch }),
 
   setStageInput: (stage, q) =>
@@ -278,22 +350,21 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   submitStageSearch: (stage, q) =>
     set((s) => ({
+      animeMode: stage === 'anime' && s.animeMode === 'rss' ? 'wall' : s.animeMode,
       stageInputs: { ...s.stageInputs, [stage]: q },
       stageSubmittedQueries: { ...s.stageSubmittedQueries, [stage]: q.trim() },
       stageSearchNonces: { ...s.stageSearchNonces, [stage]: s.stageSearchNonces[stage] + 1 },
     })),
 
   setSniffResult: (res) => set({ sniffResult: res }),
-  setPendingStreamUrl: (url) => set({ pendingStreamUrl: url }),
-  setPendingCloudShare: (share) => set({ pendingCloudShare: share }),
+  setPendingStreamUrl: (url) => set({ pendingStreamUrl: url, ...(url && { pendingCloudShare: null }) }),
+  setPendingCloudShare: (share) => set({ pendingCloudShare: share, ...(share && { pendingStreamUrl: null }) }),
 
   setThemePref: (pref, persist = true) => {
     const resolved = applyThemePreference(pref);
     const nextSettings = { ...get().settings, theme: pref };
     set({ themePref: pref, resolvedTheme: resolved, settings: nextSettings });
-    if (persist && get().backendOnline) {
-      api.saveSettings({ theme: pref }).catch(() => {});
-    }
+    if (persist) saveAppearance({ theme: pref });
   },
 
   quickToggleTheme: () => {
@@ -305,9 +376,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     applyAccentPreference(accent);
     const nextSettings = { ...get().settings, accent };
     set({ accent, settings: nextSettings });
-    if (persist && get().backendOnline) {
-      api.saveSettings({ accent }).catch(() => {});
-    }
+    if (persist) saveAppearance({ accent });
   },
 
   syncSystemTheme: () => {
@@ -349,7 +418,16 @@ export const useAppStore = create<AppState>((set, get) => ({
       taskSummary: summary,
     })),
 
-  setDockExpanded: (expanded) => set({ dockExpanded: expanded }),
+  syncOfflineTasks: async () => {
+    const { wsConnected, tasks } = get();
+    if (wsConnected) return;
+    try {
+      const snapshot = await api.listTasks();
+      if (!get().wsConnected && get().tasks === tasks) get().applyTasksSnapshot(snapshot.tasks, snapshot.summary);
+    } catch {
+      get().showToast('无法同步最新队列', 'warn', { label: '重试', onClick: get().syncOfflineTasks });
+    }
+  },
 
   enqueueTask: async (req) => {
     try {
@@ -357,7 +435,11 @@ export const useAppStore = create<AppState>((set, get) => ({
       set((s) => ({
         tasks: [created, ...s.tasks.filter((t) => t.id !== created.id)],
       }));
-      get().showToast(`已加入底部传输坞：${created.title}`, 'success');
+      get().showToast(`已加入传输中心 · ${created.title}`, 'success', {
+        label: '查看队列',
+        onClick: () => get().setActiveStage('transfers'),
+      });
+      void get().syncOfflineTasks();
       return created;
     } catch (err) {
       const msg = err instanceof Error ? err.message : '任务入队失败';
@@ -371,6 +453,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       const updated = await api.pauseTask(id);
       set((s) => ({ tasks: s.tasks.map((t) => (t.id === id ? updated : t)) }));
       get().showToast(`已暂停：${updated.title}`);
+      void get().syncOfflineTasks();
     } catch (err) {
       get().showToast(err instanceof Error ? err.message : '暂停失败', 'error');
     }
@@ -381,6 +464,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       const updated = await api.resumeTask(id);
       set((s) => ({ tasks: s.tasks.map((t) => (t.id === id ? updated : t)) }));
       get().showToast(`已恢复：${updated.title}`);
+      void get().syncOfflineTasks();
     } catch (err) {
       get().showToast(err instanceof Error ? err.message : '恢复失败', 'error');
     }
@@ -391,6 +475,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       const updated = await api.retryTask(id);
       set((s) => ({ tasks: s.tasks.map((t) => (t.id === id ? updated : t)) }));
       get().showToast(`已重新入队：${updated.title}`);
+      void get().syncOfflineTasks();
     } catch (err) {
       get().showToast(err instanceof Error ? err.message : '重试失败', 'error');
     }
@@ -401,6 +486,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       await api.deleteTask(id);
       set((s) => ({ tasks: s.tasks.filter((t) => t.id !== id) }));
       get().showToast('已移除下载任务');
+      void get().syncOfflineTasks();
     } catch (err) {
       get().showToast(err instanceof Error ? err.message : '删除失败', 'error');
     }
@@ -409,6 +495,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   pauseAllTasks: async () => {
     try {
       const res = await api.pauseAllTasks();
+      await get().syncOfflineTasks();
       get().showToast(res.affected > 0 ? `已暂停 ${res.affected} 项活动传输` : '当前没有进行中的传输任务');
     } catch (err) {
       get().showToast(err instanceof Error ? err.message : '全部暂停失败', 'error');
@@ -418,6 +505,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   resumeAllTasks: async () => {
     try {
       const res = await api.resumeAllTasks();
+      await get().syncOfflineTasks();
       get().showToast(res.affected > 0 ? `已恢复 ${res.affected} 项已暂停任务` : '当前没有已暂停的任务');
     } catch (err) {
       get().showToast(err instanceof Error ? err.message : '全部恢复失败', 'error');
@@ -459,13 +547,25 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (!get().backendOnline) {
       const health = await api.health(signal);
       if (health.status !== 'ok') throw new Error('本地服务正在启动');
-      const settings = await api.getSettings(signal);
+      const received = await api.getSettings(signal);
+      const settings = {
+        ...DEFAULT_SETTINGS,
+        ...received,
+        accent: normalizeAccent(received.accent),
+        ...pendingAppearance,
+      };
       signal.throwIfAborted();
       const resolved = applyThemePreference(settings.theme);
       applyAccentPreference(settings.accent);
       set({
-        backendOnline: true, settings, themePref: settings.theme, resolvedTheme: resolved, accent: settings.accent,
+        backendOnline: true,
+        settings,
+        themePref: settings.theme,
+        resolvedTheme: resolved,
+        accent: settings.accent,
       });
+      saveAppearance({});
+      void get().refreshProviders();
       void get().refreshRss();
       void get().refreshEngines();
     }
@@ -480,13 +580,11 @@ export const useAppStore = create<AppState>((set, get) => ({
   refreshRss: async () => {
     try {
       const rssRes = await api.listRss();
-      set({ rssList: rssRes.items, rssIntervalMinutes: rssRes.interval_minutes });
+      set({ rssList: rssRes.items });
     } catch {
       // 静默
     }
   },
-
-  toggleRssCollapsed: () => set((s) => ({ rssCollapsed: !s.rssCollapsed })),
 
   toggleRssEnabled: async (id, enabled) => {
     set((s) => ({
@@ -525,10 +623,17 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   saveSettings: async (next) => {
     try {
-      const saved = await api.saveSettings(next);
-      const resolved = applyThemePreference(saved.theme);
-      applyAccentPreference(saved.accent);
-      set({ settings: saved, themePref: saved.theme, resolvedTheme: resolved, accent: saved.accent });
+      const patch = Object.fromEntries(
+        Object.entries(next).filter(
+          ([key, value]) =>
+            !key.startsWith('has_') &&
+            key !== 'theme' &&
+            key !== 'accent' &&
+            value !== get().settings[key as keyof AppSettings],
+        ),
+      );
+      const saved = await patchPreferences(patch);
+      set((s) => ({ settings: { ...saved, theme: s.themePref, accent: s.accent } }));
       get().showToast('设置已保存至本地数据库', 'success');
       return true;
     } catch (err) {
@@ -541,13 +646,23 @@ export const useAppStore = create<AppState>((set, get) => ({
     const { backendOnline, settings } = get();
     if (!backendOnline) return;
     try {
-      const saved = await api.saveSettings({
+      const saved = await patchPreferences({
         proxy_enabled: !settings.proxy_enabled,
         proxy_follow_system: settings.proxy_follow_system || !settings.proxy_url.trim(),
       });
-      set((s) => ({ settings: { ...s.settings, proxy_enabled: saved.proxy_enabled, proxy_follow_system: saved.proxy_follow_system } }));
+      set((s) => ({
+        settings: {
+          ...s.settings,
+          proxy_enabled: saved.proxy_enabled,
+          proxy_follow_system: saved.proxy_follow_system,
+        },
+      }));
       get().showToast(
-        saved.proxy_enabled ? (saved.proxy_follow_system ? '已切换为跟随系统代理' : '已启用手动代理') : '已切换为直连模式',
+        saved.proxy_enabled
+          ? saved.proxy_follow_system
+            ? '已切换为跟随系统代理'
+            : '已启用手动代理'
+          : '已切换为直连模式',
         'info',
       );
     } catch (err) {
@@ -635,6 +750,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   systemOpen: async (targetType, target = '') => {
     try {
+      if (targetType === 'path' && target && (await openPathInExplorer(target))) return true;
       const res = await api.systemOpen(targetType, target);
       get().showToast(res.message, res.ok ? 'success' : 'warn');
       if (res.ok && targetType === 'app') {
@@ -686,51 +802,35 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
-  openSettingsDialog: (tab = 'general') => set({ settingsDialogOpen: true, settingsInitialTab: tab }),
-  setSettingsDialogOpen: (open) => set({ settingsDialogOpen: open }),
+  openAsmrDrawer: (workId) =>
+    set({ activeStage: 'audio', audioBranch: 'asmr', sniffResult: null, asmrWorkId: workId }),
 
-  openAsmrDialog: (workId, fallbackTitle) =>
-    set({ asmrDialogWorkId: workId, asmrDialogFallbackTitle: fallbackTitle ?? null }),
-
-  closeAsmrDialog: () => set({ asmrDialogWorkId: null, asmrDialogFallbackTitle: null }),
+  closeAsmrDrawer: () => set({ asmrWorkId: null }),
 
   setRssAddDialogOpen: (open) => set({ rssAddDialogOpen: open }),
 
-  openTorrentDialog: (initialInput = '') =>
-    set({ torrentDialogOpen: true, torrentDialogInitialInput: initialInput }),
+  openTorrentDialog: (initialInput = '', pickTorrentFile = false) =>
+    set({ torrentDialogOpen: true, pickTorrentFile, torrentDialogInitialInput: initialInput }),
 
   closeTorrentDialog: () => set({ torrentDialogOpen: false, torrentDialogInitialInput: '' }),
 
   triggerClipboardGrab: () => set((s) => ({ clipboardGrabNonce: s.clipboardGrabNonce + 1 })),
 
   toggleClipboardSniff: async () => {
-    const cur = get().settings;
-    const next = { ...cur, clipboard_sniff_enabled: !cur.clipboard_sniff_enabled };
-    set({ settings: next });
-    const ok = await get().saveSettings(next);
-    if (ok) {
-      get().showToast(
-        next.clipboard_sniff_enabled ? '已开启剪贴板自动抓取' : '已关闭剪贴板自动抓取',
-        'info',
-      );
+    try {
+      const { clipboard_sniff_enabled } = await patchPreferences({
+        clipboard_sniff_enabled: !get().settings.clipboard_sniff_enabled,
+      });
+      set((s) => ({ settings: { ...s.settings, clipboard_sniff_enabled } }));
+      get().showToast(clipboard_sniff_enabled ? '已开启剪贴板监听' : '已关闭剪贴板监听');
+    } catch {
+      get().showToast('无法保存剪贴板监听偏好', 'error');
     }
   },
 
-  showToast: (message, level = 'info') => {
-    const id = ++toastSeq;
-    set({ toast: { id, message, level, visible: true } });
-    if (toastTimer) window.clearTimeout(toastTimer);
-    toastTimer = window.setTimeout(() => {
-      set((s) => (s.toast.id === id ? { toast: { ...s.toast, visible: false } } : s));
-    }, 2800);
+  showToast: (message, level = 'info', action) => {
+    const toast = { id: ++toastSeq, message, level, action };
+    set((s) => ({ toasts: [...s.toasts, toast] }));
   },
-
-  hideToast: () => set((s) => ({ toast: { ...s.toast, visible: false } })),
+  hideToast: (id) => set((s) => ({ toasts: s.toasts.filter((item) => item.id !== id) })),
 }));
-
-/** 计算某页面当前激活的非默认筛选数量 */
-export function countActiveStageFilters(stage: FilterStageKey, values: StageFilterValues): number {
-  const cur = values[stage] as Record<string, string>;
-  const def = DEFAULT_STAGE_FILTERS[stage] as Record<string, string>;
-  return Object.keys(def).filter((k) => cur[k] !== def[k]).length;
-}
