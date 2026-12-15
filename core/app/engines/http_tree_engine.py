@@ -17,9 +17,12 @@ from app.engines.base import (
 )
 from app.engines.manager import finish, interruptible, task_directory
 from app.providers import build_http_client
+from app.providers.audio import SourceUnavailable
+from app.providers.audio.chinese_music import resolve_music_file
 
 _RANGE = re.compile(r"bytes ([0-9]+)-([0-9]+)/([0-9]+)")
 _UNSATISFIED_RANGE = re.compile(r"bytes \*/([0-9]+)")
+_HEADER_NAME = re.compile(r"[!#$%&'*+.^_\x60|~0-9A-Za-z-]+")
 
 
 @dataclass
@@ -31,6 +34,7 @@ class _File:
     url: str
     expected: int | None
     total: int | None
+    headers: httpx.Headers
     written: int = 0
     done: bool = False
 
@@ -47,11 +51,21 @@ class HttpTreeEngine(BasicHttpTreeEngine):
 
     def _files(self, output: Path, payload: dict[str, Any], title: str) -> list[_File]:
         """校验整棵文件树，包括临时文件占用的路径。"""
+        nodes = payload.get("files", payload.get("file_tree"))
+        if nodes is None:
+            nodes = [{
+                "url": payload.get("url"), "size_bytes": payload.get("size_bytes"),
+                "path": payload.get("path", payload.get("filename")),
+            }]
+            payload = {**payload, "files": nodes}
         targets = self._targets(output, payload, title)
+        default_headers = self._headers(payload.get("headers"))
         files = []
         paths: set[PureWindowsPath] = set()
         try:
-            for target, url, expected in targets:
+            for (target, url, expected), node in zip(targets, nodes, strict=True):
+                headers = default_headers.copy()
+                headers.update(self._headers(node.get("headers")))
                 partial = target.with_name(f"{target.name}.part")
                 if safe_join(output, str(partial.relative_to(output))) != partial:
                     raise ValueError("临时文件路径无效")
@@ -60,12 +74,25 @@ class HttpTreeEngine(BasicHttpTreeEngine):
                     if key in paths:
                         raise ValueError("下载路径重复")
                     paths.add(key)
-                files.append(_File(target, partial, url, expected, expected))
+                files.append(_File(target, partial, url, expected, expected, headers))
             if any(any(parent in paths for parent in path.parents) for path in paths):
                 raise ValueError("有文件与目录同名")
         except ValueError as exc:
             raise EngineError("文件树包含冲突的路径或无效的文件大小") from exc
         return files
+
+    @staticmethod
+    def _headers(value: Any) -> httpx.Headers:
+        """校验可选请求头，用 HTTP 的不区分大小写规则合并字段。"""
+        if value is None:
+            return httpx.Headers()
+        if not isinstance(value, dict) or any(
+            not isinstance(name, str) or not _HEADER_NAME.fullmatch(name)
+            or not isinstance(content, str) or re.search(r"[^\x20-\x7e\t]", content)
+            for name, content in value.items()
+        ):
+            raise EngineError("HTTP 下载请求头格式无效")
+        return httpx.Headers({name.lower(): content for name, content in value.items()})
 
     @staticmethod
     async def _transfer(
@@ -75,7 +102,9 @@ class HttpTreeEngine(BasicHttpTreeEngine):
         file.target.parent.mkdir(parents=True, exist_ok=True)
         while True:
             offset = file.written
-            headers = {"Accept-Encoding": "identity"}
+            headers = file.headers.copy()
+            headers.pop("Range", None)
+            headers["Accept-Encoding"] = "identity"
             if offset:
                 headers["Range"] = f"bytes={offset}-"
             async with client.stream("GET", file.url, headers=headers) as response:
@@ -135,11 +164,15 @@ class HttpTreeEngine(BasicHttpTreeEngine):
         if task.id in self._active:
             raise EngineError("下载任务正在执行")
         output = task_directory(task, settings)
-        files = self._files(output, payload, task.title)
-
         async def transfer() -> Path:
             """执行本次文件树传输并在退出时回收全部下载协程。"""
             try:
+                resolved = payload
+                if task.provider in ("netease", "qqmusic") and "music_id" in payload:
+                    async with build_http_client(settings) as resolver:
+                        resolved = await resolve_music_file(resolver, task.provider, payload["music_id"], task.title,
+                                                            settings._netease_session)
+                files = self._files(output, resolved, task.title)
                 for file in files:
                     if file.target.is_file():
                         size = file.target.stat().st_size
@@ -198,6 +231,8 @@ class HttpTreeEngine(BasicHttpTreeEngine):
                 raise EngineError(f"HTTP 下载失败（{exc.response.status_code}），请检查链接或访问权限") from exc
             except httpx.RequestError as exc:
                 raise EngineError("HTTP 下载连接中断，请检查网络或代理后重试") from exc
+            except SourceUnavailable as exc:
+                raise EngineError(str(exc)) from exc
             except (OSError, ValueError) as exc:
                 raise EngineError("无法保存 HTTP 下载，请检查文件大小、下载目录或代理设置") from exc
             return files[0].target if len(files) == 1 else output

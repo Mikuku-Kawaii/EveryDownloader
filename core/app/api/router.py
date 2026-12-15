@@ -4,7 +4,7 @@ import asyncio
 import logging
 import socket
 from collections import OrderedDict
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Hashable
 from contextlib import nullcontext
 from dataclasses import dataclass, field
 from hmac import compare_digest
@@ -19,6 +19,7 @@ from pydantic import BaseModel
 from starlette.websockets import WebSocketDisconnect
 
 from app import __version__
+from app.core import proxy
 from app.core.cache import ApiResponseCache, DiskImageCache, api_cache_key
 from app.core.models import (
     AppSettings,
@@ -52,9 +53,12 @@ from app.core.orchestrator import TaskOrchestrator
 from app.core.rss_scheduler import RssScheduler
 from app.db import Database
 from app.engines.base import EngineError, EngineRegistry
-from app.engines.manager import EngineManager
+from app.engines.manager import EngineManager, finish
 from app.providers import BaseProvider, ProviderRegistry, build_http_client
 from app.providers.movie import search_all_subtitles
+from app.providers.movie.search import MovieLookup
+from app.providers.movie.tmdb import movie_query_parts, needs_movie_alias
+from app.providers.torrent_feeds import bt_hash
 
 logger = logging.getLogger(__name__)
 
@@ -63,6 +67,8 @@ _Item = TypeVar("_Item")
 _IMAGE_MAX_BYTES = 8 * 1024 * 1024
 _IMAGE_ACCEPT = "image/avif,image/webp,image/apng,image/*,*/*;q=0.8"
 _TUN_FAKE_IP_NET = ip_network("198.18.0.0/15")
+# Teredo 的前 32 位标识协议，后 32 位是服务器 IPv4。全零服务器无法路由。
+_TEREDO_WITHOUT_SERVER = ip_network("2001::/64")
 
 
 class ApiError(HTTPException):
@@ -117,7 +123,11 @@ class ApiServices:
     use_default_subtitles: bool = False
     image_cache: OrderedDict[str, tuple[float, bytes, str]] = field(default_factory=OrderedDict)
     image_disk_cache: DiskImageCache = field(init=False)
-    api_cache: ApiResponseCache[BaseModel] = field(default_factory=ApiResponseCache, init=False)
+    image_loads: dict[tuple, asyncio.Task] = field(default_factory=dict)
+    music_login_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    music_challenge: tuple[str, str, float] | None = field(default=None, repr=False)
+    api_cache: ApiResponseCache[BaseModel] = field(default_factory=ApiResponseCache)
+    startup_bangumi_key: tuple[Hashable, ...] | None = field(default=None, init=False)
 
     def __post_init__(self) -> None:
         """将图片缓存放在当前数据库旁，共用应用生命周期。"""
@@ -128,6 +138,13 @@ class ApiServices:
         return not self.session_token or (
             token is not None and compare_digest(token.encode("utf-8"), self.session_token.encode("utf-8"))
         )
+
+    async def stop_image_loads(self) -> None:
+        """退出时收回脱离页面后仍在共用的封面下载，等待已开始的缓存写入结束。"""
+        tasks = list(self.image_loads.values())
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
 
     async def shutdown(self) -> None:
         """停止下载并通知 Sidecar 退出。"""
@@ -159,10 +176,12 @@ api = APIRouter(prefix="/api", dependencies=[Depends(require_token)])
 
 
 async def _public_image_address(url: httpx.URL) -> tuple[str, bool]:
-    """校验图片地址和全部 DNS 记录，返回 (连接目标 IP, 是否经本机 TUN Fake-IP)。"""
+    """校验图片地址和所用地址族的全部记录，返回连接目标及是否需要按域名路由。"""
     host = url.raw_host.decode("ascii").rstrip(".")
     if url.scheme not in ("http", "https") or not host or url.userinfo or "%" in host:
         raise ApiError(400, "INVALID_IMAGE_URL", "图片地址必须是无凭据的 HTTP 或 HTTPS URL")
+    mikan_poster = (url.scheme == "https" and url.port in (None, 443)
+                    and host in ("mikanani.me", "mikanime.tv") and url.path.startswith("/images/Bangumi/"))
     is_literal_ip = True
     try:
         addresses = [ip_address(host)]
@@ -177,6 +196,13 @@ async def _public_image_address(url: httpx.URL) -> tuple[str, bool]:
             addresses = [ip_address(record[4][0]) for record in records]
         except (OSError, ValueError) as exc:
             raise ApiError(502, "IMAGE_DNS_FAILED", "无法解析图片服务器地址") from exc
+    # Mikan 有时同时返回有效的 A 记录和缺少服务器的 Teredo AAAA。
+    # 仅移除这个不可路由候选，其余记录仍逐个校验，并固定连接选出的 IPv4。
+    pin_ipv4 = False
+    if mikan_poster and any(isinstance(addr, IPv4Address) for addr in addresses):
+        candidates = [addr for addr in addresses if addr not in _TEREDO_WITHOUT_SERVER]
+        pin_ipv4 = len(candidates) < len(addresses)
+        addresses = candidates
     public_addresses = []
     fake_ip_addresses = []
     for address in addresses:
@@ -193,7 +219,7 @@ async def _public_image_address(url: httpx.URL) -> tuple[str, bool]:
             raise ApiError(403, "IMAGE_HOST_FORBIDDEN", "图片地址必须指向公网")
         public_addresses.append(address)
     if fake_ip_addresses:
-        return str(fake_ip_addresses[0]), True
+        return str(fake_ip_addresses[0]), not pin_ipv4
     if not public_addresses:
         raise ApiError(502, "IMAGE_DNS_FAILED", "无法解析图片服务器地址")
     return str(min(public_addresses, key=lambda address: address.version)), False
@@ -201,7 +227,7 @@ async def _public_image_address(url: httpx.URL) -> tuple[str, bool]:
 
 async def _fetch_image(url: httpx.URL, settings: AppSettings) -> tuple[bytes, str]:
     """逐跳检查目标，用固定 IP（或 TUN Fake-IP 下的已校验域名）下载受大小限制的图片。"""
-    proxy = settings.proxy_url.strip() if settings.proxy_enabled else ""
+    proxy = settings.active_proxy_url
     for _ in range(6):
         address, via_fake_ip = await _public_image_address(url)
         host = url.raw_host.decode("ascii").rstrip(".")
@@ -268,20 +294,53 @@ async def image_proxy(
         raise ApiError(401, "UNAUTHORIZED", "会话 Token 无效或缺失")
 
     cache = services.image_disk_cache
+    generation = cache.generation
+    browser_ttl = 86400
     cached = await asyncio.to_thread(cache.get, url, now_monotonic=monotonic())
     if cached is not None:
         data, media_type = cached
     else:
+        settings = await services.db.get_settings()
+        key = api_cache_key(settings, url, generation)
+
+        async def fetch():
+            """同一张图首次加载、详情页及短暂重试共用一次下载。"""
+            available = await asyncio.to_thread(cache.get, url, now_monotonic=monotonic())
+            if available is not None:
+                return available
+            async with asyncio.timeout(12):
+                data, media_type = await _fetch_image(httpx.URL(url), settings)
+            await finish(asyncio.to_thread(
+                cache.put, url, data, media_type, now_monotonic=monotonic(), generation=generation,
+            ))
+            return data, media_type
+
+        def finished(task):
+            """及时移除已完成的下载，包括所有视图已离开的情况。"""
+            services.image_loads.pop(key, None)
+            if not task.cancelled():
+                task.exception()
+
+        pending = services.image_loads.get(key)
+        if pending is None:
+            pending = services.image_loads[key] = asyncio.create_task(fetch())
+            pending.add_done_callback(finished)
         try:
-            async with asyncio.timeout(8.0):
-                data, media_type = await _fetch_image(httpx.URL(url), await services.db.get_settings())
+            data, media_type = await asyncio.shield(pending)
         except (httpx.InvalidURL, ValueError) as exc:
             raise ApiError(400, "INVALID_IMAGE_URL", "图片地址无效") from exc
-        except (httpx.HTTPError, TimeoutError) as exc:
-            raise ApiError(502, "IMAGE_FETCH_FAILED", "图片请求失败，请检查网络或代理") from exc
-        await asyncio.to_thread(cache.put, url, data, media_type, now_monotonic=monotonic())
+        except (httpx.HTTPError, TimeoutError, ApiError) as exc:
+            transient = not isinstance(exc, (ApiError, httpx.HTTPStatusError)) or (
+                exc.status_code >= 500 if isinstance(exc, ApiError) else exc.response.status_code >= 500)
+            old = await asyncio.to_thread(cache.get, url, now_monotonic=monotonic(), stale_if_error=True) if transient else None
+            if old is None:
+                if isinstance(exc, ApiError):
+                    raise
+                raise ApiError(502, "IMAGE_FETCH_FAILED", "图片请求失败，请检查网络或代理") from exc
+            data, media_type = old
+            browser_ttl = 60
     return Response(data, media_type=media_type, headers={
-        "Cache-Control": "public, max-age=86400",
+        "Cache-Control": f"public, max-age={browser_ttl}",
         "Content-Security-Policy": "sandbox; default-src 'none'",
         "Referrer-Policy": "no-referrer",
         "X-Content-Type-Options": "nosniff",
@@ -324,6 +383,59 @@ async def sniff(body: SniffRequest, services: Services) -> SniffResponse:
     return await sniffer.sniff(body.text, await services.db.get_settings())
 
 
+def _read_windows_clipboard_text() -> str:
+    """使用 Win32 API 零开销读取当前系统剪贴板的纯文本内容。"""
+    import ctypes
+    import sys
+
+    if sys.platform != "win32":
+        return ""
+    CF_UNICODETEXT = 13
+    user32 = ctypes.windll.user32
+    kernel32 = ctypes.windll.kernel32
+    user32.OpenClipboard.argtypes = [ctypes.c_void_p]
+    user32.OpenClipboard.restype = ctypes.c_int
+    user32.IsClipboardFormatAvailable.argtypes = [ctypes.c_uint]
+    user32.IsClipboardFormatAvailable.restype = ctypes.c_int
+    user32.GetClipboardData.argtypes = [ctypes.c_uint]
+    user32.GetClipboardData.restype = ctypes.c_void_p
+    user32.CloseClipboard.argtypes = []
+    user32.CloseClipboard.restype = ctypes.c_int
+    kernel32.GlobalLock.argtypes = [ctypes.c_void_p]
+    kernel32.GlobalLock.restype = ctypes.c_void_p
+    kernel32.GlobalUnlock.argtypes = [ctypes.c_void_p]
+    kernel32.GlobalUnlock.restype = ctypes.c_int
+
+    if not user32.OpenClipboard(None):
+        return ""
+    try:
+        if not user32.IsClipboardFormatAvailable(CF_UNICODETEXT):
+            return ""
+        handle = user32.GetClipboardData(CF_UNICODETEXT)
+        if not handle:
+            return ""
+        ptr = kernel32.GlobalLock(handle)
+        if not ptr:
+            return ""
+        try:
+            text = ctypes.wstring_at(ptr)
+            # 限制单次返回长度防止剪贴板超大文本拖慢嗅探
+            return text[:8192] if text else ""
+        finally:
+            kernel32.GlobalUnlock(handle)
+    except Exception:
+        return ""
+    finally:
+        user32.CloseClipboard()
+
+
+@api.get("/system/clipboard")
+async def read_system_clipboard() -> dict[str, str]:
+    """读取本机剪贴板纯文本，供桌面端自动/手动抓取链接。"""
+    text = await asyncio.to_thread(_read_windows_clipboard_text)
+    return {"text": text}
+
+
 async def _query_provider(
     name: str, query: Awaitable[tuple[list[_Item], ProviderHealth]]
 ) -> tuple[list[_Item], ProviderHealth]:
@@ -335,32 +447,46 @@ async def _query_provider(
         return [], ProviderHealth(ok=False, message="数据源查询失败，请检查网络、Cookie 或代理设置")
 
 
-async def _search_sources(
-    sources: list[BaseProvider],
-    provider: str,
-    q: str,
-    filters: dict[str, Any],
-    page: int,
-    settings: AppSettings,
-) -> tuple[SearchResponse, int]:
-    """并行查询数据源，并按成功返回的条目确定缓存时长。"""
-    if not sources and provider != "all":
-        return SearchResponse(
-            page=page, is_fallback=True,
-            provider_status={provider: ProviderHealth(ok=False, message="当前分类暂无此数据源")},
-        ), 30
-    results = await asyncio.gather(*(
-        _query_provider(source.name, source.search(q, filters.copy(), page, settings))
-        for source in sources
-    ))
-    items = [item for found, _ in results for item in found]
-    statuses = {source.name: status for source, (_, status) in zip(sources, results)}
-    ttl = 300 if any(found and status.ok for found, status in results) else 30
-    return SearchResponse(
-        items=items, total=len(items), page=page,
-        is_fallback=not statuses or any(not status.ok for status in statuses.values()),
-        provider_status=statuses,
-    ), ttl
+async def _search_source(
+    services: Services, source: BaseProvider, q: str, filters: dict[str, Any], page: int,
+    settings: AppSettings, refresh: bool,
+) -> SearchResponse:
+    """单源和聚合视图共用该来源的一页数据，也共用尚未完成的查询。"""
+    key = api_cache_key(
+        settings, source.name, id(source), q, page, *filters.values(),
+        settings._music_revision if source.name == "netease" else "",
+        provider_settings=(settings.slskd_url, settings.slskd_api_key)
+        if filters["category"] == MediaCategory.AUDIO else (settings.tmdb_api_key,),
+    )
+    cached = None if refresh else services.api_cache.get("search", key)
+    if isinstance(cached, SearchResponse):
+        return cached
+
+    async def load() -> tuple[SearchResponse, int]:
+        """仅缓存这个来源的回执，失败来源使用较短有效期。"""
+        source_filters = filters.copy()
+        if refresh:
+            source_filters["refresh"] = True
+        if q and filters["category"] == MediaCategory.MOVIE:
+            title, _ = movie_query_parts(q)
+            meta = await _cached_movie_meta(services, q, settings, refresh) if needs_movie_alias(title) else None
+            lookup = MovieLookup.from_query(q, meta)
+            items, status = await _query_provider(source.name, lookup.search(source, source_filters, page, settings))
+        else:
+            items, status = await _query_provider(source.name, source.search(q, source_filters, page, settings))
+            if filters["category"] == MediaCategory.AUDIO and filters["subtype"] in (AudioSubtype.SINGLE, AudioSubtype.OST):
+                items = [item for item in items if item.subtype == filters["subtype"]]
+                status = status.model_copy(update={"count": len(items)})
+        for item in items:
+            if info := bt_hash(item.download_payload.magnet):
+                item.metadata.info_hash = info
+        response = SearchResponse(
+            items=items, total=len(items), page=page, is_fallback=not status.ok,
+            provider_status={source.name: status},
+        )
+        return response, 300 if items and status.ok else 30
+
+    return await asyncio.shield(services.api_cache.refresh("search", key, load))
 
 
 @api.get("/search")
@@ -373,6 +499,7 @@ async def search(
     q: str = "",
     day: str | None = None,
     quality: str | None = None,
+    genre: str | None = None,
     subtitle_lang: str | None = None,
     sort: str | None = None,
     min_seeders: Annotated[int | None, Query(ge=0)] = None,
@@ -382,7 +509,7 @@ async def search(
 ) -> SearchResponse:
     """按分类搜索媒体数据源，支持穿透缓存实时刷新。"""
     filters = {
-        "category": category, "subtype": subtype, "day": day, "quality": quality,
+        "category": category, "subtype": subtype, "day": day, "quality": quality, "genre": genre,
         "subtitle_lang": subtitle_lang, "sort": sort, "min_seeders": min_seeders,
         "has_lrc_only": has_lrc_only,
     }
@@ -392,20 +519,37 @@ async def search(
         selected = services.providers.get(provider)
         sources = [selected] if selected is not None and category in selected.supported_categories else []
     settings = await services.db.get_settings()
-    key = api_cache_key(
-        settings, provider, q, page, tuple(id(source) for source in sources), *filters.values(),
-        provider_settings=(settings.slskd_url, settings.slskd_api_key) if category == MediaCategory.AUDIO else (),
+    if not sources and provider != "all":
+        return SearchResponse(
+            page=page, is_fallback=True,
+            provider_status={provider: ProviderHealth(ok=False, message="当前分类暂无此数据源")},
+        )
+    results = await asyncio.gather(*(
+        _search_source(services, source, q.strip(), filters, page, settings, refresh) for source in sources
+    ))
+    live_items = (
+        provider == "all" and subtype != AudioSubtype.ASMR
+        and any(result.items and not result.is_fallback for result in results)
     )
-    result = None if refresh else services.api_cache.get("search", key)
-    if not isinstance(result, SearchResponse):
-        result, ttl = await _search_sources(sources, provider, q, filters, page, settings)
-        services.api_cache.set("search", key, result, ttl_seconds=ttl)
-    # 代理地址随本次请求生成，缓存里保留原始封面 URL。
-    items = [
-        item.model_copy(update={"cover_url": _proxied_cover(request, services, item.cover_url)})
-        if item.cover_url else item for item in result.items
-    ]
-    return result.model_copy(update={"items": items})
+    visible = [result for result in results if not result.is_fallback] if live_items else results
+    items = []
+    seen = set()
+    for result in visible:
+        for item in result.items:
+            identity = getattr(item.metadata, "info_hash", None) or item.download_payload.torrent_url or item.id
+            if identity in seen:
+                continue
+            seen.add(identity)
+            if item.cover_url:
+                item = item.model_copy(update={"cover_url": _proxied_cover(request, services, item.cover_url)})
+            items.append(item)
+    if q.strip() and category == MediaCategory.MOVIE and sort in (None, "相关度"):
+        items.sort(key=lambda item: getattr(item.metadata, "search_relevance", 0), reverse=True)
+    statuses = {name: status for result in results for name, status in result.provider_status.items()}
+    return SearchResponse(
+        items=items, total=len(items), page=page,
+        is_fallback=not statuses or any(not status.ok for status in statuses.values()), provider_status=statuses,
+    )
 
 
 @api.get("/movies/meta")
@@ -414,19 +558,29 @@ async def movie_meta(
 ) -> MovieMeta:
     """短期复用电影元数据，服务不可用时保留用户输入供手动匹配。"""
     settings = await services.db.get_settings()
+    meta = await _cached_movie_meta(services, q.strip(), settings, refresh)
+    if meta.poster_url:
+        return meta.model_copy(update={"poster_url": _proxied_cover(request, services, meta.poster_url)})
+    return meta
+
+
+async def _cached_movie_meta(services: Services, q: str, settings: AppSettings, refresh: bool) -> MovieMeta:
+    """多个资源来源和资料卡共用同一次片名解析，缓存原始海报地址。"""
     provider = services.providers.movie_meta_provider
     key = api_cache_key(settings, q, id(provider), provider_settings=(settings.tmdb_api_key,))
     meta = None if refresh else services.api_cache.get("movie_meta", key)
     if not isinstance(meta, MovieMeta):
-        meta = MovieMeta(title=q, is_fallback=True)
-        if provider is not None:
-            try:
-                meta = await provider.get_meta(q, settings)
-            except Exception:
-                logger.exception("查询电影元数据失败")
-        services.api_cache.set("movie_meta", key, meta, ttl_seconds=30 if meta.is_fallback else 900)
-    if meta.poster_url:
-        return meta.model_copy(update={"poster_url": _proxied_cover(request, services, meta.poster_url)})
+        async def fetch() -> tuple[MovieMeta, int]:
+            """取回电影元数据，为上游降级结果安排较短的缓存时间。"""
+            if provider is not None:
+                try:
+                    result = await provider.get_meta(q, settings)
+                    return result, 30 if result.is_fallback else 900
+                except Exception:
+                    logger.exception("查询电影元数据失败")
+            return MovieMeta(title=q, is_fallback=True), 30
+
+        meta = await asyncio.shield(services.api_cache.refresh("movie_meta", key, fetch))
     return meta
 
 
@@ -522,6 +676,29 @@ async def clear_completed(services: Services) -> dict[str, int]:
     return {"removed": await services.orchestrator.clear_completed()}
 
 
+class ClearInactiveRequest(BaseModel):
+    """清空非下载中任务的请求参数。"""
+
+    delete_files: bool = False
+
+
+@api.post("/tasks/clear-inactive")
+async def clear_inactive_tasks(
+    services: Services,
+    body: ClearInactiveRequest | None = None,
+) -> dict[str, int]:
+    """删除除正在下载/处理中之外的全部任务，可选同步删除已下载源文件。"""
+    delete_files = body.delete_files if body is not None else False
+    removed, deleted_files, skipped_active = await services.orchestrator.clear_inactive(
+        delete_files=delete_files,
+    )
+    return {
+        "removed": removed,
+        "deleted_files": deleted_files,
+        "skipped_active": skipped_active,
+    }
+
+
 @api.post("/tasks/{task_id}/pause")
 async def pause_task(task_id: str, services: Services) -> DownloadTask:
     """暂停指定任务。"""
@@ -558,7 +735,11 @@ async def list_subscriptions(services: Services) -> RssListResponse:
 
 @api.post("/rss/subscriptions", status_code=201)
 async def create_subscription(body: CreateRssRequest, services: Services) -> RssSubscription:
-    """新增 RSS 订阅。"""
+    """新增 RSS 订阅，若已存在相同订阅地址则直接返回现有记录避免重复。"""
+    normalized_url = body.feed_url.strip()
+    for existing in await services.db.list_subscriptions():
+        if existing.feed_url.strip() == normalized_url:
+            return existing
     subscription = RssSubscription(id=f"rss-{uuid4().hex}", **body.model_dump())
     await services.db.insert_subscription(subscription)
     return subscription
@@ -598,11 +779,29 @@ async def get_settings(services: Services) -> AppSettings:
     return await services.db.get_settings()
 
 
+@api.get("/settings/system-proxy")
+def get_system_proxy() -> dict[str, str]:
+    """返回当前系统代理的可展示地址，供桌面端同步联网状态。"""
+    return {"address": proxy.display_address(proxy.system_proxy_url())}
+
+
 @api.put("/settings")
 async def put_settings(body: AppSettings, services: Services) -> AppSettings:
     """保存设置并更新任务并发限制和 RSS 同步周期。"""
     manager = services.engine_manager
     async with manager.settings_write_lock if manager is not None else nullcontext():
+        current = await services.db.get_settings()
+        patch = body.model_dump(exclude_unset=True)
+        qbit_fields = {"qbit_path", "qbit_url", "qbit_username", "qbit_password", "bt_engine"}
+        if qbit_fields < patch.keys() and all(
+            patch[key] == AppSettings.model_fields[key].default for key in qbit_fields
+        ):
+            # 桌面端读取设置前也能保存主题或代理，此时会带上整组初始引擎配置。
+            for key in qbit_fields:
+                patch.pop(key)
+        if "qbit_path" in patch and not patch["qbit_path"].strip():
+            patch.pop("qbit_path")
+        body = current.model_copy(update=patch)
         await services.orchestrator.save_settings(body)
         if services.rss_scheduler is not None:
             services.rss_scheduler.set_interval(body.rss_interval_minutes)

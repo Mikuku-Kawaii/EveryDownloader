@@ -3,6 +3,7 @@
 import asyncio
 import shutil
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -28,8 +29,20 @@ def default_app(tmp_path):
 
 
 async def test_default_video_search(default_app, respx_mock):
-    """动画全部源聚合 Nyaa 和 Mikan，电影仅查询 TPB。"""
+    """默认目录聚合动画和电影，在多个站点收录同一种子时保留各站回执。"""
     app, _ = default_app
+    respx_mock.get("https://share.dmhy.org/topics/rss/sort_id/2/rss.xml").respond(text="<rss><channel/></rss>")
+    respx_mock.get("https://bangumi.moe/rss/latest").respond(text="<rss><channel/></rss>")
+    respx_mock.get("https://acg.rip/.xml").respond(text="<rss><channel/></rss>")
+    respx_mock.get("https://www.tokyotosho.info/rss.php").respond(text="<rss><channel/></rss>")
+    respx_mock.get("https://nyaa.si/", params={"page": "rss", "c": "4_0", "q": _DUNE}).respond(text="<rss><channel/></rss>")
+    respx_mock.get("https://images-api.nasa.gov/search").respond(json={"collection": {"items": []}})
+    respx_mock.get("https://yts.pw/api/v2/list_movies.json").respond(json={"status": "ok", "data": {"movies": [{
+        "title_long": "Dune: Part Two (2024)", "torrents": [{"hash": "AB" * 20, "quality": "2160p"}],
+    }]}})
+    respx_mock.post("https://api.knaben.org/v1").respond(json={"hits": []})
+    respx_mock.get("https://archive.org/advancedsearch.php").respond(json={"response": {"docs": []}})
+    respx_mock.get("https://video.blender.org/api/v1/search/videos").respond(json={"data": []})
     respx_mock.get("https://nyaa.si/", params={"page": "rss", "c": "1_2", "q": "青之箱"}).respond(text="""
         <rss><channel><item><title>[ANi] 青之箱 - 06 [1080p]</title>
           <link>https://nyaa.si/download/42.torrent</link>
@@ -53,18 +66,31 @@ async def test_default_video_search(default_app, respx_mock):
         })).raise_for_status().json()
 
     assert anime["total"] == 2 and not anime["is_fallback"]
-    assert set(anime["provider_status"]) == {"nyaa", "mikan"}
+    assert set(anime["provider_status"]) == {"nyaa", "mikan", "dmhy", "bangumi_moe", "acgrip", "tokyotosho"}
     assert {item["download_payload"]["torrent_url"] for item in anime["items"]} == {
         "https://nyaa.si/download/42.torrent", "https://mikanani.me/Download/42.torrent",
     }
     assert movie["total"] == 1 and not movie["is_fallback"]
-    assert set(movie["provider_status"]) == {"tpb"}
+    assert set(movie["provider_status"]) == {"tpb", "yts", "archive_movies", "blender", "knaben", "nyaa_live", "nasa"}
+    assert movie["provider_status"]["yts"]["count"] == 1 and movie["provider_status"]["tpb"]["count"] == 1
     assert movie["items"][0]["download_payload"]["magnet"].startswith(f"magnet:?xt=urn:btih:{'ab' * 20}")
 
 
 async def test_default_audio_channels(default_app, respx_mock, monkeypatch):
     """使用前端的筛选参数验证专辑、原声与 ASMR 条目不会串台。"""
     app, config = default_app
+    from app.providers.audio.asmr_feeds import PODCASTS
+
+    respx_mock.get("https://music.163.com/api/search/get").respond(json={"code": 200, "result": {"songs": []}})
+    respx_mock.get("https://c.y.qq.com/soso/fcgi-bin/client_search_cp").respond(json={"code": 0, "data": {"song": {"list": []}}})
+    respx_mock.post("https://music.youtube.com/youtubei/v1/search").respond(json={"contents": {"musicShelfRenderer": {"contents": []}}})
+    respx_mock.get("https://share.dmhy.org/topics/rss/sort_id/43/rss.xml").respond(text="<rss><channel/></rss>")
+    respx_mock.get("https://archive.org/advancedsearch.php").respond(json={"response": {"docs": []}})
+    respx_mock.get("https://www.zophar.net/music/search").respond(text="<html></html>")
+    respx_mock.get("https://bt.ocremix.org/").respond(text="<html></html>")
+    respx_mock.get("https://www.youtube.com/feeds/videos.xml").respond(text='<feed xmlns="http://www.w3.org/2005/Atom"/>')
+    for url in PODCASTS.values():
+        respx_mock.get(url).respond(text="<rss><channel/></rss>")
     nyaa_audio = respx_mock.get("https://nyaa.si/", params={"page": "rss", "c": "2_1", "q": "雨"}).respond(text="""
         <rss><channel><item><title>雨声专辑 [FLAC]</title>
           <link>https://nyaa.si/download/43.torrent</link>
@@ -94,10 +120,16 @@ async def test_default_audio_channels(default_app, respx_mock, monkeypatch):
     asmr_search = respx_mock.get(f"{_ASMR_API}/search/%E9%9B%A8").respond(json={"works": [_WORK]})
     config.bin_dir.mkdir()
     (config.bin_dir / "yt-dlp.exe").touch(mode=0o755)
+    video_search = AsyncMock(return_value={"entries": [
+        {"id": "a1B2c3D4e_5", "title": "ASMR 雨夜", "channel": "白露"},
+        {"id": "n9M8l7K6j_5", "title": "耳かき", "channel": "星野"},
+    ]})
+    monkeypatch.setattr("app.providers.audio.asmr_one.ytdlp_info", video_search)
+    selected_url = "https://www.youtube.com/watch?v=n9M8l7K6j_5"
 
     async def run_youtube(args, output, name, consume):
-        """验证搜索条目传入 yt-dlp 的独立参数，并模拟生成试听文件。"""
-        assert name == "yt-dlp" and args[-2:] == ["--", "ytsearch1:ASMR 雨"] and "-x" in args
+        """验证下载使用选中的第二个视频，并模拟生成试听文件。"""
+        assert name == "yt-dlp" and args[-2:] == ["--", selected_url] and "-x" in args
         output.mkdir(parents=True)
         track = output / "试听.flac"
         track.write_bytes(b"audio")
@@ -114,26 +146,30 @@ async def test_default_audio_channels(default_app, respx_mock, monkeypatch):
         all_asmr = (await client.get("/api/search", params={**asmr, "provider": "all"})).raise_for_status().json()
         one_asmr = (await client.get("/api/search", params={**asmr, "provider": "asmr_one"})).raise_for_status().json()
         youtube = (await client.get("/api/search", params={**asmr, "provider": "youtube"})).raise_for_status().json()
-        item = youtube["items"][0]
+        item = youtube["items"][1]
         created = (await client.post("/api/tasks", json={
             "title": item["title"], "category": item["category"], "subtype": item["subtype"],
             "provider": item["provider"], "engine": item["preferred_engine"], "payload": item["download_payload"],
-            "options": {"audio_only": True},
+            "options": {"audio_only": True, "route_to_asmr": True, "author": item["metadata"]["artist"]},
         })).raise_for_status().json()
         downloaded = await wait_for_task(client, created["id"], "completed")
         assert Path(downloaded["save_path"]).read_bytes() == b"audio"
+        assert Path(downloaded["save_path"]).parent.parts[-4:] == ("Audio", "ASMR", "YouTube", "星野")
 
     assert not albums["is_fallback"] and nyaa_audio.call_count == 1
     assert {(item["provider"], item["subtype"]) for item in albums["items"]} == {
         ("nyaa_audio", "album"), ("khinsider", "ost"), ("bandcamp", "album"), ("slskd", "album"),
     }
     for response, sources in [(all_asmr, {"asmr_one", "youtube"}), (one_asmr, {"asmr_one"}), (youtube, {"youtube"})]:
-        assert not response["is_fallback"] and response["total"] == len(sources)
+        assert not response["is_fallback"] and response["total"] == len(sources) + int("youtube" in sources)
         assert {item["provider"] for item in response["items"]} == sources
         assert {item["subtype"] for item in response["items"]} == {"asmr"}
-    assert asmr_search.call_count == 2
+    assert asmr_search.call_count == 1
     assert youtube["provider_status"]["youtube"]["ok"]
-    assert youtube["items"][0]["download_payload"]["url"] == "ytsearch1:ASMR 雨"
+    assert item["title"] == "耳かき" and item["download_payload"]["url"] == selected_url
+    video_search.assert_awaited_once()
+    assert video_search.await_args.args[0] == "ytsearch12:ASMR 雨"
+    assert video_search.await_args.args[2] == config.bin_dir and video_search.await_args.kwargs["flat_playlist"]
 
 
 async def test_default_metadata_subtitles_and_streaming(default_app, respx_mock):
@@ -145,11 +181,11 @@ async def test_default_metadata_subtitles_and_streaming(default_app, respx_mock)
     )
     respx_mock.get(tmdb + "/movie/693134/external_ids", params={"api_key": "test-key"}).respond(json={"imdb_id": _IMDB})
     primary = respx_mock.get("https://subhd.tv/search/Dune%3A%20Part%20Two").mock(side_effect=[
-        httpx.Response(200, text='<main><a href="/a/dune2">Dune.Part.Two.简英双语.ass</a></main>'),
+        httpx.Response(200, text='<main><div><a href="/a/dune2">Dune.Part.Two.简英双语.ass</a><a download href="/files/dune.ass">下载</a></div></main>'),
         httpx.Response(403, text='<html><form id="challenge-form">请输入验证码</form></html>'),
     ])
     secondary = respx_mock.get("https://zimuku.org/search", params={"q": _DUNE}).respond(text="""
-        <table><tr><td><a href="/detail/145.html">Dune.Part.Two.繁英双语.ass</a></td><td>繁体 英语 ASS</td></tr></table>
+        <table><tr><td><a href="/detail/145.html">Dune.Part.Two.繁英双语.ass</a></td><td>繁体 英语 ASS</td><td><a download href="/files/dune.ass">下载</a></td></tr></table>
     """)
     bvid = "BV1xx411c7mD"
     bili_url = f"https://www.bilibili.com/video/{bvid}"

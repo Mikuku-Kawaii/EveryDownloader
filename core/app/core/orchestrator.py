@@ -23,6 +23,8 @@ from app.core.models import (
     format_speed,
 )
 from app.db import Database
+from app.core.organizer import VIDEO_TYPES, checked_source, media_files
+from app.core.postprocessor import ArchivedMovie
 from app.engines.base import BaseEngine, EngineError, EngineRegistry, ProgressUpdate
 
 logger = logging.getLogger(__name__)
@@ -33,7 +35,7 @@ _RETRYABLE_STATUSES = frozenset({TaskStatus.FAILED, TaskStatus.CANCELLED})
 _STOP_HINTS = _RETRYABLE_STATUSES | {TaskStatus.PAUSED}
 _PROGRESS_INTERVAL = 0.25
 
-Postprocessor = Callable[[DownloadTask, Path, dict[str, Any], AppSettings], Awaitable[Path | None]]
+Postprocessor = Callable[[DownloadTask, Path, dict[str, Any], AppSettings], Awaitable[Path | ArchivedMovie | None]]
 
 
 class TaskNotFound(LookupError):
@@ -76,6 +78,23 @@ def _free_disk_bytes(download_dir: str) -> int:
         except OSError:
             continue
     return 0
+
+
+def _saved_movie(task: DownloadTask, settings: AppSettings) -> tuple[Path, int] | None:
+    """重试后处理时核对引擎已经交付的正片，旧记录也可从磁盘恢复字节数。"""
+    if task.category != "movie" or not task.save_path:
+        return None
+    try:
+        source = checked_source(Path(settings.download_dir), Path(task.save_path))
+        files = list(media_files(source))
+        if not any(file.suffix.lower() in VIDEO_TYPES for file in files):
+            return None
+        if any(file.suffix.lower() == ".aria2" for file in files):
+            return None
+        size = sum(file.stat().st_size for file in files if file.suffix.lower() != ".torrent")
+    except FileNotFoundError:
+        return None
+    return (source, size) if size and size >= (task.total_bytes or 0) else None
 
 
 class TaskOrchestrator:
@@ -123,7 +142,8 @@ class TaskOrchestrator:
         """按入队顺序启动有空闲槽位的任务。"""
         if self._closing or self._slots.locked():
             return
-        for task in await self.db.list_tasks(TaskStatus.QUEUED):
+        # 已分配槽位的任务可能还没更新状态，队首取并发上限条即可覆盖所有空位。
+        for task in await self.db.list_tasks(TaskStatus.QUEUED, limit=self._limit):
             if self._slots.locked():
                 break
             if task.id in self._active:
@@ -146,13 +166,14 @@ class TaskOrchestrator:
     async def _summary_locked(self, tasks: list[DownloadTask] | None = None) -> TaskSummary:
         """统计执行中的任务和下载目录所在磁盘的剩余空间。"""
         if tasks is None:
-            tasks = await self.db.list_tasks()
-        active = [task for task in tasks if task.status in _ACTIVE_STATUSES]
-        total_speed = sum(task.speed_bps for task in active)
+            active_count, total_speed = await self.db.task_activity(_ACTIVE_STATUSES)
+        else:
+            active = [task for task in tasks if task.status in _ACTIVE_STATUSES]
+            active_count, total_speed = len(active), sum(task.speed_bps for task in active)
         settings = await self.db.get_settings()
         free = await asyncio.to_thread(_free_disk_bytes, settings.download_dir)
         return TaskSummary(
-            active_count=len(active),
+            active_count=active_count,
             total_speed_bps=total_speed,
             total_speed_text=format_speed(total_speed),
             free_disk_bytes=free,
@@ -275,7 +296,7 @@ class TaskOrchestrator:
     async def _queue_locked(self, task: DownloadTask, *, reset: bool = False) -> DownloadTask:
         """清理错误信息，将任务重新放入下载队列。"""
         fields: dict[str, Any] = {"error_message": None}
-        if reset:
+        if reset and not (task.status == TaskStatus.FAILED and task.category == "movie" and task.save_path):
             fields.update(
                 progress=0.0, downloaded_bytes=0, total_bytes=None, files_done=0,
                 files_total=None, detail_text="", save_path=None,
@@ -344,6 +365,62 @@ class TaskOrchestrator:
             snapshot = await self._list_locked()
             await self.events.broadcast({"type": "snapshot", **snapshot.model_dump(mode="json")})
             return removed
+
+    @staticmethod
+    def _delete_task_files(save_path: str | None, download_root: Path) -> bool:
+        """安全删除位于下载根目录内的单个任务文件或任务目录，严防路径穿越。"""
+        if not save_path:
+            return False
+        try:
+            root = download_root.resolve()
+            target = Path(save_path).resolve()
+            if target == root or not target.is_relative_to(root) or not target.exists():
+                return False
+            if target.is_dir():
+                shutil.rmtree(target)
+            else:
+                target.unlink()
+            return True
+        except OSError:
+            logger.warning("删除任务源文件失败：%s", save_path)
+            return False
+
+    async def clear_inactive(self, *, delete_files: bool = False) -> tuple[int, int, int]:
+        """删除除正在下载/处理中之外的所有任务，可选同时安全删除源文件。"""
+        async with self._commands:
+            async with self._lock:
+                all_tasks = await self.db.list_tasks()
+                settings = await self.db.get_settings()
+                download_root = Path(settings.download_dir)
+                removable = [t for t in all_tasks if t.status not in _ACTIVE_STATUSES]
+                skipped_active = len(all_tasks) - len(removable)
+                queued = [task for task in removable if task.status == TaskStatus.QUEUED]
+                stopping = []
+                if queued:
+                    await self.db.pause_queued_tasks()
+                    for task in queued:
+                        if execution := self._request_stop_locked(task, cancel=True):
+                            stopping.append(execution)
+
+            await asyncio.gather(*(self._stop_execution(execution) for execution in stopping))
+            deleted_files = 0
+            for task in removable:
+                if task.status == TaskStatus.PAUSED:
+                    engine = self.engines.get(task.engine)
+                    if engine is not None:
+                        try:
+                            await engine.cancel(task.id)
+                        except Exception:
+                            logger.exception("清理队列时取消已暂停任务失败：%s", task.id)
+                if delete_files and task.save_path:
+                    if await asyncio.to_thread(self._delete_task_files, task.save_path, download_root):
+                        deleted_files += 1
+
+            async with self._lock:
+                removed = await self.db.delete_tasks([task.id for task in removable])
+                snapshot = await self._list_locked()
+                await self.events.broadcast({"type": "snapshot", **snapshot.model_dump(mode="json")})
+                return removed, deleted_files, skipped_active
 
     async def pause_all(self) -> int:
         """暂停所有正在排队或执行的任务。"""
@@ -436,45 +513,54 @@ class TaskOrchestrator:
                 settings = await self.db.get_settings()
                 payload, options = await self.db.get_task_inputs(task_id)
 
-            engine = execution.engine
-            if engine is None or not await engine.is_available():
-                name = self.engines.display_name(execution.task.engine)
-                raise EngineError(f"下载引擎 {name} 不可用，请安装或配置后重试")
+            saved = await asyncio.to_thread(_saved_movie, execution.task, settings) if execution.task.save_path else None
+            if saved:
+                path, size = saved
+            else:
+                engine = execution.engine
+                if engine is None or not await engine.is_available():
+                    name = self.engines.display_name(execution.task.engine)
+                    raise EngineError(f"下载引擎 {name} 不可用，请安装或配置后重试")
+                async with self._lock:
+                    if execution.stopping:
+                        return
+                    reset = dict(progress=0.0, downloaded_bytes=0, total_bytes=None, detail_text="") if execution.task.save_path else {}
+                    execution.task = await self._transition_locked(execution.task, TaskStatus.DOWNLOADING, save_path=None, **reset)
+                    execution.engine_running = True
+                    execution.last_emit = monotonic()
+                try:
+                    path = await engine.download(
+                        execution.task, payload, options, settings,
+                        lambda update: self._progress(execution, update),
+                        execution.cancel_event, execution.pause_event,
+                    )
+                finally:
+                    execution.engine_running = False
 
-            async with self._lock:
-                if execution.stopping:
-                    return
-                execution.task = await self._transition_locked(execution.task, TaskStatus.DOWNLOADING)
-                execution.engine_running = True
-                execution.last_emit = monotonic()
-            try:
-                path = await engine.download(
-                    execution.task, payload, options, settings,
-                    lambda update: self._progress(execution, update),
-                    execution.cancel_event, execution.pause_event,
-                )
-            finally:
-                execution.engine_running = False
-
-            if execution.stopping or execution.task.status != TaskStatus.DOWNLOADING:
+            if execution.stopping:
                 return
             path = self._result_path(path, settings)
+            receipt = ""
             postprocessor = self.postprocessor
             if postprocessor is not None:
                 async with self._lock:
                     if execution.stopping:
                         return
                     execution.task = await self._transition_locked(
-                        execution.task, TaskStatus.POSTPROCESSING, save_path=str(path)
+                        execution.task, TaskStatus.POSTPROCESSING, save_path=str(path), detail_text="正在处理并归档媒体",
+                        **({"progress": 100.0, "total_bytes": size, "downloaded_bytes": size} if saved else {}),
                     )
                 processed = await postprocessor(execution.task, path, options, settings)
+                if isinstance(processed, ArchivedMovie):
+                    receipt = processed.detail_text
+                    processed = processed.path
                 if processed is not None:
                     path = self._result_path(processed, settings)
 
             async with self._lock:
                 if not execution.stopping:
                     execution.task = await self._transition_locked(
-                        execution.task, TaskStatus.COMPLETED, progress=100.0, save_path=str(path)
+                        execution.task, TaskStatus.COMPLETED, progress=100.0, save_path=str(path), detail_text=receipt
                     )
         except _EngineStopped:
             pass

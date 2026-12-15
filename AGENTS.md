@@ -1,6 +1,6 @@
-# EveryDownloader 工程协同规范 (`AGENTS.md`)
+# Every Downloader 工程协同规范 (`AGENTS.md`)
 
-本项目为 **EveryDownloader 全能媒体下载器桌面端**，采用三层架构：
+本项目为 **Every Downloader 全能媒体下载器桌面端**，采用三层架构：
 - `apps/desktop/`：Tauri v2 + React 19 + TypeScript + Vite 前端与极薄 Rust 原生壳（由主控负责设计与前端实现）。
 - `core/`：Python 3.11+ FastAPI 本地业务控制面 Sidecar（聚合数据源插件、异构下载引擎池、任务调度器、后处理管线、RSS 追番与 SQLite 持久化）。
 - `docs/`：架构设计、UI/UX 设计规范与前后端接口契约（`docs/api-contract.md` 为前后端唯一真源）。

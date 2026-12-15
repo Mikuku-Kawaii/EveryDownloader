@@ -33,6 +33,40 @@ def _title_key(value: str) -> str:
     return re.sub(r"[\W_]+", "", normalize("NFKC", value).casefold())
 
 
+def movie_query_parts(query: str) -> tuple[str, int | None]:
+    """统一全角字符与空白，识别显式括号年份并保留片名中的数字。"""
+    text = " ".join(normalize("NFKC", query).split())
+    dated = re.fullmatch(r"(.+?)\s*\(((?:18|19|20)\d{2})\)", text)
+    return (dated[1].strip(), int(dated[2])) if dated else (text, None)
+
+
+def needs_movie_alias(title: str) -> bool:
+    """跨文字片名与 IMDb 编号需要映射到各目录能搜索的名称。"""
+    return bool(re.search(r"[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]", title) or re.fullmatch(r"tt\d+", title, re.I))
+
+
+async def _localized_film(title: str, year: int | None, settings: AppSettings) -> MovieMeta | None:
+    """按 Wikidata 的精确译名、电影描述及上映年份识别影片，排除同名人物和书籍。"""
+    language = "ja" if re.search(r"[\u3040-\u30ff]", title) else "ko" if re.search(r"[\uac00-\ud7af]", title) else "zh"
+    try:
+        async with build_http_client(settings, timeout=4) as client:
+            response = await client.get("https://www.wikidata.org/w/api.php", params={
+                "action": "wbsearchentities", "search": title, "language": language, "uselang": "en",
+                "type": "item", "limit": 6, "format": "json",
+            })
+            rows = response.raise_for_status().json().get("search") or []
+        for row in rows:
+            if not isinstance(row, dict) or _title_key((row.get("match") or {}).get("text") or "") != _title_key(title):
+                continue
+            description, label = row.get("description") or "", row.get("label")
+            film = re.match(r"^((?:18|19|20)\d{2})\b[^;]*?\b(?:film|movie)\b", description, re.I)
+            if film and label and (year is None or int(film[1]) == year):
+                return MovieMeta(title=f"{title} · {label} ({film[1]})", original_title=label, year=int(film[1]))
+    except (httpx.HTTPError, ValueError, AttributeError, TypeError):
+        pass
+    return None
+
+
 def _is_dune_part_two(query: str) -> bool:
     """识别原型电影的中英文检索别名。"""
     key = _title_key(query).removesuffix("2024")
@@ -60,11 +94,9 @@ def _fallback_meta(query: str) -> MovieMeta:
 
 async def _imdb_meta(query: str, settings: AppSettings, fallback: MovieMeta) -> MovieMeta | None:
     """从 IMDb 建议结果中按片名、年份和已知编号匹配影片。"""
-    normalized = normalize("NFKC", query)
-    dated = re.fullmatch(r"(.+?)\s*\(([0-9]{4})\)", normalized)
-    title = dated[1].strip() if dated else normalized
-    year = int(dated[2]) if dated else fallback.year
-    if fallback.original_title and re.search(r"[\u3400-\u9fff]", title):
+    title, requested_year = movie_query_parts(query)
+    year = requested_year or fallback.year
+    if fallback.original_title and needs_movie_alias(title) and not re.fullmatch(r"tt\d+", title, re.I):
         title = fallback.original_title
     key = _title_key(title)
     if not key:
@@ -85,6 +117,8 @@ async def _imdb_meta(query: str, settings: AppSettings, fallback: MovieMeta) -> 
             continue
         imdb_id, name = row.get("id"), row.get("l")
         if not isinstance(imdb_id, str) or not imdb_id.startswith("tt") or not isinstance(name, str):
+            continue
+        if row.get("qid") in ("tvEpisode", "videoGame") or (year and row.get("y") and row["y"] != year):
             continue
         name_key = _title_key(name)
         id_match = key == imdb_id or imdb_id == fallback.imdb_id
@@ -115,20 +149,27 @@ class TmdbProvider(MovieMetaProvider):
         """优先使用配置的 TMDB，随后查询免密钥的 IMDb 和离线资料。"""
         query = query.strip()
         api_key = settings.tmdb_api_key.strip()
-        if api_key and query:
+        if api_key and query and not re.fullmatch(r"tt\d+", movie_query_parts(query)[0], re.I):
             meta = await self._tmdb_meta(query, api_key, settings)
             if meta is not None:
                 return meta
+        title, year = movie_query_parts(query)
         fallback = _fallback_meta(query)
+        if year and fallback.year and year != fallback.year:
+            fallback = MovieMeta(title=query, is_fallback=True)
+        if not fallback.original_title and needs_movie_alias(title) and not re.fullmatch(r"tt\d+", title, re.I):
+            fallback = await _localized_film(title, year, settings) or fallback
         return (await _imdb_meta(query, settings, fallback) or fallback) if query else fallback
 
     async def _tmdb_meta(self, query: str, api_key: str, settings: AppSettings) -> MovieMeta | None:
         """读取 TMDB 中文片名、海报和外部编号。"""
         try:
             async with build_http_client(settings) as client:
+                title, wanted_year = movie_query_parts(query)
                 response = await client.get(
                     f"{_API}/search/movie",
-                    params={"api_key": api_key, "query": query, "language": "zh-CN"},
+                    params={"api_key": api_key, "query": title, "language": "zh-CN",
+                            **({"primary_release_year": wanted_year} if wanted_year else {})},
                 )
                 response.raise_for_status()
                 movies = response.json()["results"]
@@ -136,14 +177,17 @@ class TmdbProvider(MovieMetaProvider):
                     row for row in movies
                     if isinstance(row, dict) and isinstance(row.get("id"), int)
                     and isinstance(row.get("title"), str) and row["title"].strip()
+                    and (not wanted_year or str(row.get("release_date") or "")[:4] == str(wanted_year))
                 ]
                 if not candidates:
                     return None
-                key = _title_key(query)
+                key = _title_key(title)
                 movie = max(
                     candidates,
                     key=lambda row: key in (_title_key(row["title"]), _title_key(str(row.get("original_title") or ""))),
                 )
+                if needs_movie_alias(title) and key not in (_title_key(movie["title"]), _title_key(movie.get("original_title") or "")):
+                    return None
                 response = await client.get(f"{_API}/movie/{movie['id']}/external_ids", params={"api_key": api_key})
                 response.raise_for_status()
                 imdb_id = response.json().get("imdb_id")

@@ -4,6 +4,7 @@ import asyncio
 import filecmp
 import re
 import shutil
+from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
@@ -16,6 +17,14 @@ from app.core.subtitle_binder import MAX_SUBTITLE_BYTES, SUBTITLE_TYPES, Subtitl
 from app.db import Database
 from app.engines.base import ProgressCallback, ProgressUpdate
 from app.providers.base import build_http_client
+
+
+@dataclass(frozen=True)
+class ArchivedMovie:
+    """正片已归档，另附所选字幕未能绑定的原因。"""
+
+    path: Path
+    detail_text: str
 
 
 def _local_file(value: str, base: Path, root: Path) -> Path:
@@ -51,7 +60,7 @@ class PostProcessorPipeline:
     async def run(
         self, task: DownloadTask, downloaded_path: Path, options: dict, settings: AppSettings,
         on_progress: ProgressCallback | None = None,
-    ) -> Path:
+    ) -> Path | ArchivedMovie:
         """处理单文件或整棵下载树，以现有进度模型报告处理步骤。"""
         root = Path(settings.download_dir)
         source = checked_source(root, downloaded_path)
@@ -74,7 +83,7 @@ class PostProcessorPipeline:
 
     async def _movie_subtitles(
         self, task: DownloadTask, source: Path, options: dict, settings: AppSettings
-    ) -> Path | None:
+    ) -> Path | ArchivedMovie | None:
         """从任务选项或原始提交载荷取得字幕，绑定后与正片一同归档。"""
         info = options.get("subtitle") or {}
         if not info and self.db and options.get("auto_bind_subtitle"):
@@ -82,8 +91,11 @@ class PostProcessorPipeline:
             info = payload.get("subtitle") or {}
         url = info.get("download_url") or options.get("subtitle_url")
         local = info.get("path") or options.get("subtitle_path")
-        if info.get("requires_manual_verify"):
-            raise ValueError("字幕源需要人工验证，请更换字幕源或导入本地字幕")
+        if info and not local and (not url or info.get("requires_manual_verify")):
+            # 旧版本会将仅供展示的在线字幕也加入下载任务。
+            archive = await _file_io(self.organizer.organize, task, source, options, settings)
+            reason = "需要人工验证" if info.get("requires_manual_verify") else "没有下载地址"
+            return ArchivedMovie(archive, f"正片已归档，所选字幕{reason}，未绑定外挂字幕")
         if not (url or local or options.get("auto_bind_subtitle")):
             return
         files = await asyncio.to_thread(lambda: list(media_files(source)))

@@ -22,6 +22,7 @@ from app.providers.anime.nyaa import (
 from app.providers.base import BaseProvider, build_http_client
 
 _SITE = "https://mikanani.me"
+_SITES = ("https://mikanani.me", "https://mikanime.tv")
 _SNAPSHOT = (
     ("dandadan", "[ANi] 胆大党 / Dandadan - 08 [1080P][Baha][WEB-DL][AAC AVC][CHT]", "486 MiB", 912, "fri"),
     ("dungeon-meshi", "[桜都字幕组] 迷宫饭 / Dungeon Meshi [01-24][1080p][简体内嵌]", "11.8 GiB", 318, "thu"),
@@ -46,12 +47,12 @@ class MikanProvider(BaseProvider):
         """请求 Mikan RSS，无法读取时提供离线快照。"""
         query = query.strip()
         try:
-            async with build_http_client(settings) as client:
-                if query:
-                    response = await client.get(f"{_SITE}/RSS/Search", params={"searchstr": query})
-                else:
-                    response = await client.get(f"{_SITE}/RSS/Classic")
-                response.raise_for_status()
+            response = await _fetch_mikan(
+                "/RSS/Search" if query else "/RSS/Classic",
+                settings,
+                params={"searchstr": query} if query else None,
+                timeout=12.0,
+            )
             items = [item for node in _rss_items(response.content) if (item := self._parse_item(node))]
         except (httpx.HTTPError, ParseError, DefusedXmlException, ValueError):
             items = _anime_snapshot(self.name, _SNAPSHOT, query, filters, page)
@@ -85,40 +86,37 @@ class MikanProvider(BaseProvider):
         )
 
     async def list_bangumi(
-        self, day: str = "all", query: str = "", settings: AppSettings | None = None,
+        self, day: str = "all", query: str = "", settings: AppSettings | None = None, *, season: str = "",
     ) -> BangumiListResponse:
         """读取首页或站内搜索的番剧卡片，按放送星期筛选。"""
         query = query.strip()
         message = None
+        seasons = []
         try:
-            async with build_http_client(settings or AppSettings(), timeout=10.0) as client:
-                if query:
-                    page = await _read_page(client, "/Home/Search", params={"searchstr": query})
-                    cards, message = await _search_cards(client, page, self._wall_cards)
-                else:
-                    page = await _read_page(client, "/")
-                    sections = page.select(".sk-bangumi[data-dayofweek]")
-                    if not sections:
-                        raise _PageError("Mikan 首页缺少放送分区")
-                    cards = []
-                    for section in sections:
-                        weekday = _day_code(section)
-                        for li in section.select("li"):
-                            if weekday and (card := _card(li, weekday)):
-                                cards.append(card)
+            effective_settings = settings or AppSettings()
+            if query:
+                page, active_site, active_settings = await _read_page_with_fallback(
+                    "/Home/Search", effective_settings, params={"searchstr": query}, timeout=12.0,
+                )
+                async with build_http_client(active_settings, timeout=12.0) as client:
+                    cards, message = await _search_cards(client, page, self._wall_cards, site=active_site)
+            else:
+                path = "/Home/BangumiCoverFlowByDayOfWeek" if season else "/"
+                params = {"year": season[:4], "seasonStr": _SEASONS[int(season[-1]) - 1]} if season else None
+                page, site, _ = await _read_page_with_fallback(path, effective_settings, params=params)
+                cards = await asyncio.to_thread(_home_cards, page, site)
+                if not season:
+                    seasons = _season_index(page)
                     self._wall_cards = {card.bangumi_id: card for card in cards}
         except (httpx.HTTPError, ValueError) as exc:
-            message = f"{_reason(exc)}，已显示离线番剧快照。请检查网络或代理设置。"
-            cards = [
+            message = f"{_reason(exc)}，暂时无法取得该季度目录。" if season else f"{_reason(exc)}，已显示离线番剧快照。请检查网络或代理设置。"
+            cards = [] if season else [
                 show.card(bangumi_id) for bangumi_id, show in _SHOWS.items()
                 if query.casefold() in show.title.casefold()
             ]
-        if day == "weekend":
-            cards = [card for card in cards if card.day_of_week in ("sat", "sun")]
-        elif day != "all":
-            cards = [card for card in cards if card.day_of_week == day]
         items = list({card.bangumi_id: card for card in cards}.values())
-        return BangumiListResponse(items=items, total=len(items), is_fallback=bool(message), message=message)
+        return BangumiListResponse(items=items, total=len(items), is_fallback=bool(message), message=message,
+                                   season=season or next(iter(seasons), None), seasons=seasons).for_day(day)
 
     async def get_bangumi_detail(
         self, bangumi_id: str, settings: AppSettings | None = None,
@@ -135,26 +133,29 @@ class MikanProvider(BaseProvider):
             detail.title, detail.cover_url = card.title, card.cover_url
             detail.day_of_week, detail.day_label = card.day_of_week, card.day_label
         try:
-            async with build_http_client(settings or AppSettings(), timeout=10.0) as client:
-                try:
-                    page = await _read_page(client, f"/Home/Bangumi/{bangumi_id}")
-                    return _parse_detail(page, detail)
-                except (httpx.HTTPError, ValueError) as exc:
-                    detail.is_fallback = True
-                    detail.message = _reason(exc)
-                response = await client.get(detail.rss_url)
-                response.raise_for_status()
-                channel = ElementTree.fromstring(response.content).find("{*}channel")
-                if channel is None:
-                    raise _PageError("Mikan 返回的内容缺少 RSS 频道")
-                title = _text(channel, "title").removeprefix("Mikan Project - ").strip()
-                detail.title = title or detail.title
-                nodes = channel.findall("{*}item")
-                detail.torrents = [item for node in nodes if (item := self._parse_item(node))]
-                if nodes and not detail.torrents:
-                    raise _PageError("RSS 条目缺少种子附件")
-                detail.message += "，已读取番剧 RSS。RSS 未提供每条种子的字幕组编号。"
-                return detail
+            effective_settings = settings or AppSettings()
+            try:
+                page, site, _ = await _read_page_with_fallback(
+                    f"/Home/Bangumi/{bangumi_id}", effective_settings, timeout=12.0,
+                )
+                return _parse_detail(page, detail, site)
+            except (httpx.HTTPError, ValueError) as exc:
+                detail.is_fallback = True
+                detail.message = _reason(exc)
+            response = await _fetch_mikan(
+                "/RSS/Bangumi", effective_settings, params={"bangumiId": bangumi_id}, timeout=12.0,
+            )
+            channel = ElementTree.fromstring(response.content).find("{*}channel")
+            if channel is None:
+                raise _PageError("Mikan 返回的内容缺少 RSS 频道")
+            title = _text(channel, "title").removeprefix("Mikan Project - ").strip()
+            detail.title = title or detail.title
+            nodes = channel.findall("{*}item")
+            detail.torrents = [item for node in nodes if (item := self._parse_item(node))]
+            if nodes and not detail.torrents:
+                raise _PageError("RSS 条目缺少种子附件")
+            detail.message += "，已读取番剧 RSS。RSS 未提供每条种子的字幕组编号。"
+            return detail
         except (httpx.HTTPError, ParseError, DefusedXmlException, ValueError) as exc:
             detail.is_fallback = True
             reason = detail.message or _reason(exc)
@@ -184,25 +185,118 @@ def _reason(exc: Exception) -> str:
     """将网络与页面错误转换为中文提示。"""
     if isinstance(exc, _PageError):
         return str(exc)
+    if isinstance(exc, httpx.TimeoutException):
+        return "访问 Mikan 超时"
+    if isinstance(exc, httpx.ConnectError):
+        return "无法连接 Mikan（请检查本地代理或网络）"
     if isinstance(exc, httpx.HTTPStatusError):
         return f"Mikan 返回 HTTP {exc.response.status_code}"
     return "无法读取 Mikan"
 
 
-async def _read_page(client: httpx.AsyncClient, path: str, **kwargs: Any) -> BeautifulSoup:
+async def _fetch_mikan(
+    path: str, settings: AppSettings, *, params: dict[str, Any] | None = None, timeout: float = 12.0,
+) -> httpx.Response:
+    """依次尝试主站与官方镜像；代理超时或连接失败时自动降级直连兜底。"""
+    candidates: list[tuple[str, AppSettings]] = [(site, settings) for site in _SITES]
+    if settings.active_proxy_url:
+        direct_settings = settings.model_copy(update={"proxy_enabled": False})
+        candidates.extend((site, direct_settings) for site in _SITES)
+
+    last_exc: Exception | None = None
+    for site, cfg in candidates:
+        try:
+            async with build_http_client(cfg, timeout=timeout) as client:
+                response = await client.get(site + path, params=params)
+                response.raise_for_status()
+                return response
+        except httpx.HTTPStatusError as exc:
+            last_exc = exc
+            if exc.response.status_code in (403, 429):
+                continue
+            raise
+        except httpx.HTTPError as exc:
+            last_exc = exc
+            continue
+    assert last_exc is not None
+    raise last_exc
+
+
+async def _read_page(client: httpx.AsyncClient, path: str, *, site: str = _SITE, **kwargs: Any) -> BeautifulSoup:
     """读取公开页面，遇到访问限制时交给调用方降级。"""
-    response = await client.get(_SITE + path, **kwargs)
+    response = await client.get(site + path, **kwargs)
     if response.headers.get("cf-mitigated") == "challenge":
         raise _PageError("Mikan 要求人机验证")
     if response.status_code in (403, 429):
         raise _PageError(f"Mikan 限制访问（HTTP {response.status_code}）")
     response.raise_for_status()
-    page = BeautifulSoup(response.text, "lxml")
+    return await asyncio.to_thread(_parse_page, response.text)
+
+
+def _parse_page(text: str) -> BeautifulSoup:
+    """解析公开 HTML 并识别验证页，避免阻塞其他接口请求。"""
+    page = BeautifulSoup(text, "lxml")
     if page.select_one("#challenge-form, .cf-turnstile, #captcha") or (
         page.title and re.search(r"Just a moment|人机验证|验证码", page.title.get_text(), re.I)
     ):
         raise _PageError("Mikan 要求人机验证")
     return page
+
+
+_SEASONS = "冬春夏秋"
+
+
+def _season_index(page: BeautifulSoup) -> list[str]:
+    """从站点的桌面和移动菜单读取实际可用季度，合并重复项。"""
+    seasons = set()
+    for node in page.select("[data-year][data-season]"):
+        year, season = str(node["data-year"]), str(node["data-season"])
+        if re.fullmatch(r"[0-9]{4}", year) and len(season) == 1 and season in _SEASONS:
+            seasons.add(f"{year}-Q{_SEASONS.index(season) + 1}")
+    return sorted(seasons, reverse=True)
+
+
+def _home_cards(page: BeautifulSoup, site: str = _SITE) -> list[BangumiCard]:
+    """按首页放送分区解析一整周的番剧卡片。"""
+    sections = page.select(".sk-bangumi[data-dayofweek]")
+    if not sections:
+        raise _PageError("Mikan 首页缺少放送分区")
+    cards = []
+    for section in sections:
+        if weekday := _day_code(section):
+            for li in section.select("li"):
+                if card := _card(li, weekday, site):
+                    cards.append(card)
+    return cards
+
+
+async def _read_page_with_fallback(
+    path: str, settings: AppSettings, *, params: dict[str, Any] | None = None, timeout: float = 12.0,
+) -> tuple[BeautifulSoup, str, AppSettings]:
+    """带主备镜像切换与代理失败自动直连兜底的页面读取。"""
+    candidates: list[tuple[str, AppSettings]] = [(site, settings) for site in _SITES]
+    if settings.active_proxy_url:
+        direct_settings = settings.model_copy(update={"proxy_enabled": False})
+        candidates.extend((site, direct_settings) for site in _SITES)
+
+    last_exc: Exception | None = None
+    for site, cfg in candidates:
+        try:
+            async with build_http_client(cfg, timeout=timeout) as client:
+                page = await _read_page(client, path, site=site, params=params)
+                return page, site, cfg
+        except _PageError:
+            raise
+        except httpx.HTTPStatusError as exc:
+            last_exc = exc
+            if exc.response.status_code in (500, 502, 503, 504):
+                continue
+            raise
+        except httpx.HTTPError as exc:
+            last_exc = exc
+            continue
+    assert last_exc is not None
+    raise last_exc
 
 
 def _feed(bangumi_id: str, subgroup_id: str = "") -> str:
@@ -211,9 +305,9 @@ def _feed(bangumi_id: str, subgroup_id: str = "") -> str:
     return f"{base}&subgroupid={subgroup_id}" if subgroup_id else base
 
 
-def _asset(path: str) -> str | None:
+def _asset(path: str, site: str = _SITE) -> str | None:
     """将站内资源路径或 CDN 地址补全为 HTTP 地址。"""
-    return _http_url(urljoin(_SITE + "/", path.strip())) if path.strip() else None
+    return _http_url(urljoin(site + "/", path.strip())) if path.strip() else None
 
 
 def _day_code(node: Tag) -> str:
@@ -244,7 +338,7 @@ def _card_id(li: Tag) -> str:
     return match[1] if match else ""
 
 
-def _card(li: Tag, day: str) -> BangumiCard | None:
+def _card(li: Tag, day: str, site: str = _SITE) -> BangumiCard | None:
     """提取番剧卡片的标题、封面、更新标签和订阅地址。"""
     identifier = _card_id(li)
     title = li.select_one(".an-text")
@@ -253,18 +347,23 @@ def _card(li: Tag, day: str) -> BangumiCard | None:
     name = str(title.get("title") or title.get_text(" ", strip=True)).strip()
     if not name:
         return None
-    cover = li.select_one("[data-src]") or li.select_one("img[src]")
+    cover = li.select_one("[data-src]") or li.select_one("img[data-original], img[src], [style*='background-image']")
+    path = ""
+    if cover:
+        path = str(cover.get("data-src") or cover.get("data-original") or cover.get("src") or "")
+        if not path and (match := re.search(r"""url\(\s*['"]?([^)'"]+)""", str(cover.get("style") or ""))):
+            path = match[1].strip()
     date = li.select_one(".date-text")
     return BangumiCard(
         bangumi_id=identifier, title=name, day_of_week=day, day_label=_LABELS[day],
-        cover_url=_asset(str(cover.get("data-src") or cover.get("src") or "")) if cover else None,
+        cover_url=_asset(path, site),
         update_text=date.get_text(" ", strip=True) if date else "",
         updated_today=li.select_one(".num-node") is not None, rss_url=_feed(identifier),
     )
 
 
 async def _search_cards(
-    client: httpx.AsyncClient, page: BeautifulSoup, wall_cards: dict[str, BangumiCard],
+    client: httpx.AsyncClient, page: BeautifulSoup, wall_cards: dict[str, BangumiCard], *, site: str = _SITE,
 ) -> tuple[list[BangumiCard], str | None]:
     """搜索卡片缺少放送信息时，限并发读取各番剧详情补齐星期。"""
     if not page.select_one(".an-ul, .no-subscribe-bangumi, .m-search-akarin, table.table-striped"):
@@ -284,13 +383,13 @@ async def _search_cards(
         if not weekday:
             try:
                 async with limit:
-                    detail = await _read_page(client, f"/Home/Bangumi/{identifier}")
+                    detail = await _read_page(client, f"/Home/Bangumi/{identifier}", site=site)
                 weekday = _schedule(detail)
             except (httpx.HTTPError, ValueError) as exc:
                 return None, f"{_reason(exc)}，已略过无法确认放送星期的番剧。"
         if not weekday:
             return None, "部分番剧未标注放送星期，已略过。"
-        return _card(li, weekday), None
+        return _card(li, weekday, site), None
 
     rows = await asyncio.gather(*(resolve(li) for li in page.select(".an-ul > li")))
     return [card for card, _ in rows if card], next((msg for _, msg in rows if msg), None)
@@ -366,20 +465,20 @@ def _release(row: Tag, day: str) -> MediaItem | None:
     )
 
 
-def _poster(page: BeautifulSoup) -> str | None:
+def _poster(page: BeautifulSoup, site: str = _SITE) -> str | None:
     """提取详情海报的背景图或图片地址。"""
     poster = page.select_one(".bangumi-poster")
     if poster:
         match = re.search(r"""url\(\s*['"]?([^'")]+)['"]?\s*\)""", str(poster.get("style", "")), re.I)
         if match:
-            return _asset(match[1])
+            return _asset(match[1], site)
         img = poster if poster.name == "img" else poster.find("img")
         if img:
-            return _asset(str(img.get("data-src") or img.get("src") or ""))
+            return _asset(str(img.get("data-src") or img.get("data-original") or img.get("src") or ""), site)
     return None
 
 
-def _parse_detail(page: BeautifulSoup, base: BangumiDetailResponse) -> BangumiDetailResponse:
+def _parse_detail(page: BeautifulSoup, base: BangumiDetailResponse, site: str = _SITE) -> BangumiDetailResponse:
     """按文档内的分区锚点关联表格，保留左栏顺序和没有种子的组。"""
     title = page.select_one("p.bangumi-title")
     if title:
@@ -389,7 +488,7 @@ def _parse_detail(page: BeautifulSoup, base: BangumiDetailResponse) -> BangumiDe
         raise _PageError("Mikan 详情页缺少番剧标题")
     detail = base.model_copy(deep=True)
     detail.title = title.get_text(" ", strip=True)
-    detail.cover_url = _poster(page) or detail.cover_url
+    detail.cover_url = _poster(page, site) or detail.cover_url
     if detail.day_of_week == "all" and (day := _schedule(page)):
         detail.day_of_week, detail.day_label = day, _LABELS[day]
     groups = _read_groups(page, detail.bangumi_id)

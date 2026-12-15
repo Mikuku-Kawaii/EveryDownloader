@@ -145,6 +145,56 @@ async def test_image_cache_expires(desktop_api, dns, respx_mock, monkeypatch):
     assert upstream.call_count == dns.call_count == 2
 
 
+async def test_same_poster_concurrent_then_offline(desktop_api, monkeypatch):
+    """重复卡片只取一次图，过期后网络失败可读旧图，恢复后能替换。"""
+    clock, calls = [0], []
+    began, release = asyncio.Event(), asyncio.Event()
+
+    async def fetch(url, settings):
+        calls.append(str(url))
+        began.set()
+        await release.wait()
+        if len(calls) == 2:
+            raise httpx.ConnectError("离线")
+        return (b"poster" if len(calls) == 1 else b"fresh"), "image/webp"
+
+    monkeypatch.setattr(_ROUTER, "_fetch_image", fetch)
+    monkeypatch.setattr(_ROUTER, "monotonic", lambda: clock[0])
+    params = {"url": "https://cdn.example/poster", "token": _TOKEN}
+    requests = [asyncio.create_task(desktop_api.get(_PROXY_PATH, params=params)) for _ in range(4)]
+    await began.wait()
+    release.set()
+    assert all(r.content == b"poster" for r in await asyncio.gather(*requests)) and len(calls) == 1
+    clock[0] = 1801
+    stale = await desktop_api.get(_PROXY_PATH, params=params)
+    assert stale.content == b"poster" and stale.headers["cache-control"].endswith("max-age=60")
+    assert (await desktop_api.get(_PROXY_PATH, params=params)).content == b"fresh"
+
+
+async def test_mikan_static_cover_pins_usable_ipv4_with_unusable_aaaa(desktop_api, respx_mock, monkeypatch):
+    """双栈代理下按已校验的 IPv4 连接官方封面，保留 HTTPS 域名及私网地址限制。"""
+    host, path = "mikanani.me", "/images/Bangumi/202610/eb8f3663.jpg"
+    answers = ["198.18.0.119", "2001::5db3:668c"]
+
+    async def lookup(name, port, **kwargs):
+        return [(socket.AF_INET6 if ":" in addr else socket.AF_INET, socket.SOCK_STREAM, 6, "", (addr, port)) for addr in answers]
+
+    monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", lookup)
+    upstream = respx_mock.get("https://198.18.0.119" + path).respond(content=b"poster", headers={"Content-Type": "image/webp"})
+    params = {"url": "https://" + host + path, "token": _TOKEN}
+    assert (await desktop_api.get(_PROXY_PATH, params=params)).content == b"poster"
+    sent = upstream.calls.last.request
+    assert sent.headers["Host"] == host and sent.extensions["sni_hostname"] == host
+    answers.append("127.0.0.1")
+    for target in ("https://" + host + path + "?other=1", "https://other.example" + path):
+        assert (await desktop_api.get(_PROXY_PATH, params={**params, "url": target})).status_code == 403
+    answers[:] = ["198.18.0.119", "2001::5db3:668c", "fd00::1"]
+    assert (await desktop_api.get(_PROXY_PATH, params={**params, "url": params["url"] + "?v=3"})).status_code == 403
+    answers[:] = ["2001::5db3:668c"]
+    assert (await desktop_api.get(_PROXY_PATH, params={**params, "url": params["url"] + "?v=2"})).status_code == 403
+    assert upstream.call_count == 1
+
+
 @pytest.mark.parametrize("scheme", ["http", "https", "socks5"])
 async def test_image_pins_proxy_target_and_preserves_tls(desktop_api, dns, monkeypatch, scheme):
     """通过真实 HTTPX 代理传输层验证公网 IP 与原始 TLS 名称。"""
@@ -272,10 +322,10 @@ async def test_nyaa_album_art_and_timeout(respx_mock, monkeypatch):
 
 
 async def test_nyaa_limits_cover_lookups_to_first_twelve(respx_mock):
-    """最多补全十二条专辑，同时进行的 iTunes 查询不超过四次。"""
+    """单页最多补全二十四条专辑，同时进行的 iTunes 查询不超过四次。"""
     entries = "".join(
         f"<item><title>Test album {index}</title><link>https://nyaa.si/download/{index}.torrent</link></item>"
-        for index in range(13)
+        for index in range(25)
     )
     respx_mock.get("https://nyaa.si/").respond(text=f"<rss><channel>{entries}</channel></rss>")
     active = peak = 0
@@ -291,8 +341,8 @@ async def test_nyaa_limits_cover_lookups_to_first_twelve(respx_mock):
 
     upstream = respx_mock.get(_ITUNES).mock(side_effect=artwork)
     items, status = await NyaaAudioProvider().search("", {}, 1, AppSettings())
-    assert status.ok and len(items) == 13 and peak == 4
-    assert [call.request.url.params["term"] for call in upstream.calls] == [f"Test album {index}" for index in range(12)]
+    assert status.ok and len(items) == 24 and peak == 4
+    assert [call.request.url.params["term"] for call in upstream.calls] == [f"Test album {index}" for index in range(24)]
 
 
 @pytest.mark.parametrize("url", ["https://www.youtube.com/watch?v=abcde_12345", "https://youtu.be/abcde_12345"])

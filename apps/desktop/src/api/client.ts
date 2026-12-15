@@ -1,3 +1,4 @@
+import { clearAllViewCache, deleteViewCache, loadView } from '@/utils/viewCache';
 import type {
   AppSettings,
   AsmrWorkDetail,
@@ -6,6 +7,16 @@ import type {
   BangumiListResponse,
   CacheClearResponse,
   CacheStatsResponse,
+  CloudAccountTestResponse,
+  CloudAccountView,
+  CloudCatalogResponse,
+  CloudFavorite,
+  CloudFileEntry,
+  CloudHistoryEntry,
+  CloudParseResponse,
+  CloudPlatformInfo,
+  CloudResolveDownloadResponse,
+  CloudResourceSearchResponse,
   CreateTaskRequest,
   DownloadTask,
   EngineConfigureResponse,
@@ -13,6 +24,7 @@ import type {
   EngineInstallAllResponse,
   EngineListResponse,
   EngineStatus,
+  ExtractedCloudLink,
   HealthResponse,
   MovieMeta,
   RssListResponse,
@@ -59,16 +71,14 @@ export async function initApiConnection(): Promise<void> {
   }
 
   if (window.__TAURI_INTERNALS__?.invoke) {
-    try {
-      const info = (await window.__TAURI_INTERNALS__.invoke('get_sidecar_info')) as SidecarRuntime;
-      if (info?.port) {
-        cachedBaseUrl = `http://127.0.0.1:${info.port}`;
-        cachedToken = info.token ?? '';
-        return;
-      }
-    } catch {
-      // 回退到默认端口
-    }
+    const info = (await window.__TAURI_INTERNALS__.invoke('get_sidecar_info')) as SidecarRuntime;
+    if (!info?.port) throw new Error('本地服务尚未分配端口');
+    cachedBaseUrl = `http://127.0.0.1:${info.port}`;
+    cachedToken = info.token ?? '';
+    return;
+  }
+  if (window.location.protocol === 'tauri:' || window.location.hostname === 'tauri.localhost') {
+    throw new Error('桌面服务连接尚未就绪');
   }
 
   cachedBaseUrl = import.meta.env.VITE_API_BASE_URL ?? '';
@@ -79,7 +89,7 @@ export async function initApiConnection(): Promise<void> {
  * 将外部封面 URL 包装为走后端安全代理与软件内置代理的本地图片地址，
  * 彻底解决 WebView2 不走应用内代理及 B站/外站图床防盗链 403 问题。
  */
-export function buildCoverProxyUrl(rawUrl: string | null | undefined): string | null {
+export function buildCoverProxyUrl(rawUrl: string | null | undefined, retry = 0): string | null {
   if (!rawUrl) return null;
   let target = rawUrl.trim();
   if (!target) return null;
@@ -99,6 +109,7 @@ export function buildCoverProxyUrl(rawUrl: string | null | undefined): string | 
     // 忽略非标准地址解析
   }
   const qs = new URLSearchParams({ url: target });
+  if (retry) qs.set('retry', String(retry));
   if (cachedToken) {
     qs.set('token', cachedToken);
   }
@@ -137,8 +148,58 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return (await resp.json()) as T;
 }
 
+const sourceSettings = [
+  'proxy_enabled', 'proxy_url', 'proxy_follow_system', 'slskd_url', 'slskd_api_key', 'tmdb_api_key',
+  'bilibili_cookie', 'subhd_cookie', 'cloud_search_endpoint',
+] as const;
+let lastSettings: AppSettings | undefined;
+
+function rememberSettings(settings: AppSettings): AppSettings {
+  const previous = lastSettings;
+  if (previous && sourceSettings.some((key) => previous[key] !== settings[key])) clearAllViewCache();
+  lastSettings = settings;
+  return settings;
+}
+
+function rememberConfiguredSettings<T extends { settings: AppSettings }>(result: T): T {
+  rememberSettings(result.settings);
+  return result;
+}
+
+function accountsChanged<T>(result: T): T {
+  deleteViewCache('cloud:accounts');
+  deleteViewCache('cloud:platforms');
+  return result;
+}
+
+/** 原生登录窗口只向主界面返回操作回执或脱敏账号。 */
+async function cloudLoginCommand<T>(command: string, args: Record<string, unknown>): Promise<T> {
+  const invoke = window.__TAURI_INTERNALS__?.invoke;
+  if (!invoke) throw new Error('请在桌面端打开网盘登录窗口。');
+  try {
+    return await invoke(command, args) as T;
+  } catch (error) {
+    throw error instanceof Error ? error : new Error(String(error));
+  }
+}
+
+export interface MusicAccount {
+  status: 'signed_out' | 'connected' | 'expired';
+  nickname: string;
+  persistent: boolean;
+}
+export interface MusicLoginCode { id: string; qr_image: string; expires_in: number }
+const neteaseAccount = '/api/music/accounts/netease';
+
 export const api = {
-  health: () => request<HealthResponse>('/api/health'),
+  musicAccount: () => request<MusicAccount>(neteaseAccount),
+  verifyMusicAccount: () => request<MusicAccount>(neteaseAccount + '/verify', { method: 'POST' }),
+  disconnectMusic: () => request<MusicAccount>(neteaseAccount, { method: 'DELETE' }),
+  startMusicLogin: () => request<MusicLoginCode>(neteaseAccount + '/login', { method: 'POST' }),
+  pollMusicLogin: (id: string) => request<{ status: 'waiting' | 'scanned' | 'connected' | 'expired' }>(
+    neteaseAccount + '/login/' + encodeURIComponent(id)),
+  cancelMusicLogin: (id: string) => request<{ ok: boolean }>(neteaseAccount + '/login/' + encodeURIComponent(id), { method: 'DELETE' }),
+  health: (signal?: AbortSignal) => request<HealthResponse>('/api/health', { signal }),
 
   sniff: (text: string) =>
     request<SniffResponse>('/api/sniff', {
@@ -185,7 +246,7 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
-  listTasks: () => request<TasksResponse>('/api/tasks'),
+  listTasks: (signal?: AbortSignal) => request<TasksResponse>('/api/tasks', { signal }),
 
   createTask: (body: CreateTaskRequest) =>
     request<DownloadTask>('/api/tasks', {
@@ -212,6 +273,15 @@ export const api = {
   resumeAllTasks: () => request<{ affected: number }>('/api/tasks/resume-all', { method: 'POST' }),
 
   clearCompletedTasks: () => request<{ removed: number }>('/api/tasks/clear-completed', { method: 'POST' }),
+
+  clearInactiveTasks: (deleteFiles = false) =>
+    request<{ removed: number; deleted_files: number; skipped_active: number }>(
+      '/api/tasks/clear-inactive',
+      {
+        method: 'POST',
+        body: JSON.stringify({ delete_files: deleteFiles }),
+      },
+    ),
 
   listRss: () => request<RssListResponse>('/api/rss/subscriptions'),
 
@@ -244,19 +314,23 @@ export const api = {
       method: 'POST',
     }),
 
-  getSettings: () => request<AppSettings>('/api/settings'),
+  getSettings: (signal?: AbortSignal) => request<AppSettings>('/api/settings', { signal }).then(rememberSettings),
 
-  saveSettings: (settings: AppSettings) =>
+  systemProxy: (signal: AbortSignal) => request<{ address: string }>('/api/settings/system-proxy', { signal }),
+
+  saveSettings: (settings: Partial<AppSettings>) =>
     request<AppSettings>('/api/settings', {
       method: 'PUT',
       body: JSON.stringify(settings),
-    }),
+    }).then(rememberSettings),
 
-  listBangumi: (params: { day?: string; q?: string; refresh?: boolean }) => {
+  listBangumi: (params: { day?: string; q?: string; season?: string; refresh?: boolean; wait_for_refresh?: boolean }) => {
     const qs = new URLSearchParams();
     if (params.day) qs.set('day', params.day);
+    if (params.season) qs.set('season', params.season);
     if (params.q) qs.set('q', params.q);
     if (params.refresh) qs.set('refresh', 'true');
+    if (params.wait_for_refresh) qs.set('wait_for_refresh', 'true');
     return request<BangumiListResponse>(`/api/anime/bangumi?${qs.toString()}`);
   },
 
@@ -265,7 +339,7 @@ export const api = {
     return request<BangumiDetailResponse>(`/api/anime/bangumi/${encodeURIComponent(bangumiId)}${qs}`);
   },
 
-  listEngines: () => request<EngineListResponse>('/api/engines'),
+  listEngines: () => loadView('engines', () => request<EngineListResponse>('/api/engines'), false, 0),
 
   checkEngineUpdates: () =>
     request<EngineListResponse>('/api/engines/check-updates', { method: 'POST' }),
@@ -290,7 +364,7 @@ export const api = {
     request<EngineConfigureResponse>(`/api/engines/${encodeURIComponent(name)}/configure`, {
       method: 'POST',
       body: JSON.stringify(body),
-    }),
+    }).then(rememberConfiguredSettings),
 
   autoConfigure: (body?: {
     detect_proxy?: boolean;
@@ -304,7 +378,7 @@ export const api = {
         start_local_services: body?.start_local_services ?? true,
         install_missing_engines: body?.install_missing_engines ?? false,
       }),
-    }),
+    }).then(rememberConfiguredSettings),
 
   systemOpen: (target_type: SystemOpenTargetType, target = '') =>
     request<SystemOpenResponse>('/api/system/open', {
@@ -322,6 +396,8 @@ export const api = {
       body: JSON.stringify(body),
     }),
 
+  readSystemClipboard: () => request<{ text: string }>('/api/system/clipboard'),
+
   importEngineBinary: (
     name: string,
     body: { executable_path: string; launch_after_import?: boolean },
@@ -337,6 +413,117 @@ export const api = {
   cacheStats: () => request<CacheStatsResponse>('/api/cache/stats'),
 
   clearCache: () => request<CacheClearResponse>('/api/cache/clear', { method: 'POST' }),
+
+  /* ===== 文析助手（Wenxi / Cloud）网盘解析、资源搜索与多账号管理 ===== */
+  listCloudPlatforms: (refresh = false) => loadView('cloud:platforms',
+    () => request<{ platforms: CloudPlatformInfo[] }>('/api/cloud/platforms'), refresh, 60_000),
+
+  extractCloudLinks: (text: string) =>
+    request<{ links: ExtractedCloudLink[] }>('/api/cloud/extract', {
+      method: 'POST',
+      body: JSON.stringify({ text }),
+    }),
+
+  parseCloudShare: (body: {
+    url: string;
+    passcode?: string;
+    folder_id?: string;
+    account_id?: string | null;
+    save_history?: boolean;
+  }) =>
+    request<CloudParseResponse>('/api/cloud/parse', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  resolveCloudDownload: (body: {
+    platform: string;
+    share_url: string;
+    passcode?: string;
+    account_id?: string | null;
+    item: CloudFileEntry;
+  }) =>
+    request<CloudResolveDownloadResponse>('/api/cloud/resolve-download', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  cloudCatalog: (refresh = false) => {
+    const qs = refresh ? '?refresh=true' : '';
+    return request<CloudCatalogResponse>(`/api/cloud/resources/catalog${qs}`);
+  },
+
+  searchCloudResources: (params: { q: string; platform?: string; refresh?: boolean }) => {
+    const qs = new URLSearchParams({ q: params.q });
+    if (params.platform && params.platform !== 'all') qs.set('platform', params.platform);
+    if (params.refresh) qs.set('refresh', 'true');
+    return request<CloudResourceSearchResponse>(`/api/cloud/resources/search?${qs.toString()}`);
+  },
+
+  listCloudAccounts: (refresh = false) => loadView('cloud:accounts',
+    () => request<{ items: CloudAccountView[] }>('/api/cloud/accounts'), refresh, 60_000),
+
+  createCloudAccount: (body: {
+    platform: string;
+    name: string;
+    credential: string;
+    is_default?: boolean;
+  }) =>
+    request<CloudAccountView>('/api/cloud/accounts', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }).then(accountsChanged),
+
+  openCloudLogin: (platform: string, loginId: string) =>
+    cloudLoginCommand<void>('open_cloud_login', { platform, loginId }),
+
+  cancelCloudLogin: (platform: string, loginId: string) =>
+    cloudLoginCommand<void>('cancel_cloud_login', { platform, loginId }),
+
+  finishCloudLogin: (platform: string, loginId: string, name: string, isDefault: boolean) =>
+    cloudLoginCommand<string>('finish_cloud_login', { platform, loginId, name, isDefault }).then(accountsChanged),
+
+  loginCloudAccount: (body: { login_id: string; platform: string; name: string; credential: string; is_default: boolean }) =>
+    request<CloudAccountView>('/api/cloud/accounts/login', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }).then(accountsChanged),
+
+  updateCloudAccount: (
+    accountId: string,
+    body: { name?: string; credential?: string; is_default?: boolean },
+  ) =>
+    request<CloudAccountView>(`/api/cloud/accounts/${encodeURIComponent(accountId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }).then(accountsChanged),
+
+  deleteCloudAccount: (accountId: string) =>
+    request<{ ok: boolean }>(`/api/cloud/accounts/${encodeURIComponent(accountId)}`, {
+      method: 'DELETE',
+    }).then(accountsChanged),
+
+  testCloudAccount: (accountId: string) =>
+    request<CloudAccountTestResponse>(`/api/cloud/accounts/${encodeURIComponent(accountId)}/test`, {
+      method: 'POST',
+    }),
+
+  listCloudFavorites: () => request<{ items: CloudFavorite[] }>('/api/cloud/favorites'),
+
+  addCloudFavorite: (body: { title: string; platform: string; url: string; passcode?: string }) =>
+    request<CloudFavorite>('/api/cloud/favorites', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  deleteCloudFavorite: (favId: string) =>
+    request<{ ok: boolean }>(`/api/cloud/favorites/${encodeURIComponent(favId)}`, {
+      method: 'DELETE',
+    }),
+
+  listCloudHistory: () => request<{ items: CloudHistoryEntry[] }>('/api/cloud/history'),
+
+  clearCloudHistory: () => request<{ ok: boolean }>('/api/cloud/history', { method: 'DELETE' }),
 };
 
 /**
@@ -427,6 +614,17 @@ export async function isWindowMaximized(): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+/** 先交付已存周表，再在同一请求中等待后台刷新。 */
+export async function loadBangumiWeek(
+  filter: { q?: string; season?: string }, refresh: boolean, showSnapshot: (week: BangumiListResponse) => void,
+): Promise<BangumiListResponse> {
+  const params = { day: 'all', ...filter };
+  const first = await api.listBangumi({ ...params, refresh: refresh || undefined });
+  if (!first.refresh_pending) return first;
+  showSnapshot(first);
+  return api.listBangumi({ ...params, wait_for_refresh: true });
 }
 
 export async function openPathInExplorer(path: string): Promise<boolean> {

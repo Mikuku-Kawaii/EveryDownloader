@@ -11,6 +11,7 @@ from app.config import Settings
 from app.core.models import EngineType
 from app.main import create_app
 from app.providers.anime.mikan import MikanProvider
+from test_core_api import open_api
 
 pytestmark = pytest.mark.asyncio
 SITE = "https://mikanani.me"
@@ -88,6 +89,30 @@ async def test_home_cards_and_weekend_filter():
     assert sunday.cover_url is None and sunday.day_label == "星期日"
     assert weekend.total == 2 and weekend.items == [saturday, sunday]
     assert monday.total == 1 and monday.items == [first]
+
+
+async def test_season_pages_and_offline_snapshots(tmp_path, respx_mock):
+    """季度与关键词分开路由，切星期共用该季度，刷新失败保留该季度自己的历史。"""
+    base = "/api/anime/bangumi"
+    calendar = '<a data-year="2026" data-season="秋"></a><a data-year="2026" data-season="夏"></a>'
+    respx_mock.get(SITE + "/").respond(text=calendar + HOME)
+    archive = respx_mock.get(SITE + "/Home/BangumiCoverFlowByDayOfWeek",
+                             params={"year": "2026", "seasonStr": "夏"}).respond(text=HOME.replace("星期一动画", "夏季动画"))
+    async with open_api(create_app(Settings(data_dir=tmp_path, session_token=""))) as api:
+        home = (await api.get(base)).json()
+        assert home["season"] == "2026-Q4" and home["seasons"] == ["2026-Q4", "2026-Q3"]
+        params = {"season": "2026-Q3"}
+        for day in ("all", "mon"):
+            page = (await api.get(base, params={**params, "day": day})).json()
+            assert page["items"][0]["title"] == "夏季动画" and page["season"] == "2026-Q3"
+        assert archive.call_count == 1
+        assert (await api.get(base, params={**params, "q": "无效组合"})).status_code == 422
+        assert (await api.get(base, params={"season": "2026-Q5"})).status_code == 422
+        archive.respond(403)
+        stale = (await api.get(base, params={**params, "refresh": "true"})).json()
+        assert stale["is_fallback"] and stale["items"] == (await api.get(base, params=params)).json()["items"]
+        assert stale["items"][0]["title"] == "夏季动画"
+        assert (await api.get(base)).json()["items"][0]["title"] == "星期一动画"
 
 
 async def test_search_cards_use_broadcast_day_and_encoded_query():
@@ -180,9 +205,10 @@ async def test_detail_rss_after_html_challenge():
 
 async def test_offline_wall_filter_and_all_card_details():
     """逐一打开十部快照，检查封面、种子样本、分组数量及精准订阅。"""
-    with respx.mock(base_url=SITE) as mock:
-        mock.get("/").mock(side_effect=httpx.ReadTimeout)
-        mock.get("/Home/Search").respond(503)
+    with respx.mock as mock:
+        for base in (SITE, "https://mikanime.tv"):
+            mock.get(f"{base}/").mock(side_effect=httpx.ReadTimeout)
+            mock.get(f"{base}/Home/Search").respond(503)
         mikan = MikanProvider()
         wall = await mikan.list_bangumi()
         assert wall.total == len(wall.items) == 10 and wall.is_fallback and "离线" in wall.message

@@ -109,35 +109,47 @@ class RssScheduler:
                 if not sub.enabled:
                     continue
                 latest = sub.latest_episode
+                last_synced = sub.last_synced_at
                 matched = False
                 try:
                     response = await client.get(sub.feed_url)
                     if response.status_code in {401, 403, 429}:
                         raise ValueError("订阅源限制访问，请检查验证状态或代理设置")
                     response.raise_for_status()
-                    for title, payload, key in _entries(response.content, str(response.url), sub):
+                    entries = list(_entries(response.content, str(response.url), sub))
+                    first_sync_trim = sub.last_synced_at is None and len(entries) > 3
+                    trimmed_count = 0
+                    for idx, (title, payload, key) in enumerate(entries):
                         matched = True
                         state = await db.get_cache(key)
                         if state is not True:
-                            # 只在派发中断后检查历史队列；已完成的记录可跨重启和删单去重。
-                            queued = state == "pending" and await self._already_queued(db, key)
-                            if not queued:
-                                await db.set_cache(key, "pending", ttl_seconds=float("inf"))
-                                await orchestrator.create_task(CreateTaskRequest(
-                                    title=title, category="anime", provider="mikan", engine=settings.bt_engine,
-                                    engine_badge="qBittorrent · BT" if settings.bt_engine == "qbit" else "aria2c · BT",
-                                    payload=payload, options={"rss_entry_key": key, "subgroup": sub.subgroup},
-                                ))
-                                created += 1
-                            await db.set_cache(key, True, ttl_seconds=float("inf"))
+                            if first_sync_trim and idx >= 1:
+                                # 首次同步命中大量历史旧集时，仅将最新一集入队，其余历史条目记入去重缓存防轰炸
+                                await db.set_cache(key, True, ttl_seconds=float("inf"))
+                                trimmed_count += 1
+                            else:
+                                # 只在派发中断后检查历史队列；已完成的记录可跨重启和删单去重。
+                                queued = state == "pending" and await self._already_queued(db, key)
+                                if not queued:
+                                    await db.set_cache(key, "pending", ttl_seconds=float("inf"))
+                                    await orchestrator.create_task(CreateTaskRequest(
+                                        title=title, category="anime", provider="mikan", engine=settings.bt_engine,
+                                        engine_badge="qBittorrent · BT" if settings.bt_engine == "qbit" else "aria2c · BT",
+                                        payload=payload, options={"rss_entry_key": key, "subgroup": sub.subgroup},
+                                    ))
+                                    created += 1
+                                await db.set_cache(key, True, ttl_seconds=float("inf"))
                         _, _, episode = parse_anime(title)
                         previous = re.fullmatch(r"EP(\d+)", latest or "")
                         if episode is not None and (not previous or episode > int(previous[1])):
                             latest = f"EP{episode:02d}"
                     synced += 1
+                    last_synced = datetime.now(UTC)
                     status = "同步完成" if matched else "同步完成，暂无匹配剧集"
                     if latest:
                         status = f"已拉取至 {latest}"
+                    if trimmed_count:
+                        status += f"（已跳过 {trimmed_count} 条旧集）"
                     if sub.schedule_hint:
                         status += f" · {sub.schedule_hint}"
                 except Exception as exc:
@@ -153,7 +165,7 @@ class RssScheduler:
                     status = f"同步失败：{reason}"
                     logger.warning("订阅 %s 同步失败：%s", sub.id, reason)
                 await db.update_subscription(sub.id, {
-                    "latest_episode": latest, "status_text": status, "last_synced_at": datetime.now(UTC),
+                    "latest_episode": latest, "status_text": status, "last_synced_at": last_synced,
                 })
             message = f"已同步 {synced} 条 Mikan RSS 订阅"
             if failed:

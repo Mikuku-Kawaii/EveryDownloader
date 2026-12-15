@@ -28,7 +28,7 @@ async def api(tmp_path, monkeypatch):
     app = create_app(config, rss_sync=AsyncMock())
     app.include_router(system_router)
     monkeypatch.setattr(setup, "_WINDOWS", True)
-    monkeypatch.setattr(setup, "getproxies", Mock(return_value={}))
+    monkeypatch.setattr(setup.proxy, "system_proxy_url", Mock(return_value=""))
     monkeypatch.setattr(setup, "_tcp_open", AsyncMock(return_value=False))
     monkeypatch.setattr(setup.shutil, "which", Mock(return_value=None))
     monkeypatch.setattr(platform, "machine", lambda: "AMD64")
@@ -87,7 +87,7 @@ async def open_target(api, target_type, target=""):
 
 
 async def test_auto_configure_local_proxy_download_aria_and_bt(api):
-    """发现本机代理和 aria2c 后，创建下载目录并切换不可用的默认 BT 引擎。"""
+    """发现本机代理和 aria2c 后创建下载目录，保留用户选定的 qBittorrent。"""
     settings = await configure(api, bt_engine="qbit", aria2_rpc_url="http://localhost:16800/jsonrpc", aria2_rpc_secret="测试密钥")
     executable = fake_executable(api.config.bin_dir / "aria2c.exe")
 
@@ -101,9 +101,10 @@ async def test_auto_configure_local_proxy_download_aria_and_bt(api):
     assert result["ok"]
     assert result["settings"]["proxy_url"] == "http://127.0.0.1:10809"
     assert result["settings"]["proxy_enabled"] is True
-    assert result["settings"]["bt_engine"] == "aria2"
-    assert {key: actions[key]["status"] for key in ("proxy", "download_dir", "aria2c", "bt_engine")} == {
-        "proxy": "applied", "download_dir": "ok", "aria2c": "applied", "bt_engine": "applied",
+    assert result["settings"]["bt_engine"] == "qbit"
+    assert "bt_engine" not in actions
+    assert {key: actions[key]["status"] for key in ("proxy", "download_dir", "aria2c")} == {
+        "proxy": "applied", "download_dir": "ok", "aria2c": "applied",
     }
     assert {item["name"] for item in result["engines"]} == {"aria2c", "qBittorrent", "slskd", "yt-dlp", "BBDown", "ffmpeg"}
     directory = Path(settings.download_dir)
@@ -123,13 +124,14 @@ async def test_auto_configure_preserves_current_proxy_or_prefers_system(api, exi
     """手动代理可达时保留配置，否则优先使用可达的系统代理。"""
     original = "http://127.0.0.1:18080"
     await configure(api, proxy_enabled=existing, proxy_url=original)
-    setup.getproxies.return_value = {"https": "127.0.0.1:18888", "http": "http://127.0.0.1:19999"}
+    setup.proxy.system_proxy_url.return_value = "http://127.0.0.1:18888"
     setup._tcp_open.return_value = True
     result = await post(api, "/api/settings/auto-configure", {"start_local_services": False})
-    assert result["settings"]["proxy_url"] == (original if existing else "http://127.0.0.1:18888")
+    assert result["settings"]["proxy_url"] == original
+    assert result["settings"]["proxy_follow_system"] is (not existing)
     assert result["actions"][0]["status"] == expected_status
     setup._tcp_open.assert_awaited_once_with("127.0.0.1", 18080 if existing else 18888)
-    assert setup.getproxies.called is not existing
+    assert setup.proxy.system_proxy_url.called is not existing
     api.popen.assert_not_called()
 
 
@@ -178,7 +180,35 @@ async def test_auto_configure_finds_qbit_installation_without_launching(api, tmp
     assert "启动 qBittorrent" in actions["qBittorrent"]["detail"]
     assert "bt_engine" not in actions
     assert next(item["path"] for item in result["engines"] if item["name"] == "qBittorrent") == str(executable)
+    assert (await api.services.db.get_settings()).qbit_path == str(executable)
+    engines = (await api.client.get("/api/engines", headers=api.headers)).raise_for_status().json()["engines"]
+    assert next(item["path"] for item in engines if item["name"] == "qBittorrent") == str(executable)
     api.popen.assert_not_called()
+
+
+async def test_auto_configure_starts_local_slskd_and_generates_api_key(api):
+    """本地存在 slskd.exe 且未配置 API 密钥时，自动生成密钥并以回环地址和下载目录启动。"""
+    executable = fake_executable(api.config.bin_dir / "slskd.exe")
+
+    async def tcp(host, port):
+        """模拟启动后的 slskd 监听 5030 端口。"""
+        return (host, port) == ("127.0.0.1", 5030) and api.popen.called
+
+    setup._tcp_open.side_effect = tcp
+    result = await post(api, "/api/settings/auto-configure", {"detect_proxy": False})
+    actions = {item["key"]: item for item in result["actions"]}
+    assert actions["slskd"]["status"] == "applied"
+    assert "API 密钥" in actions["slskd"]["detail"]
+    api_key = result["settings"]["slskd_api_key"]
+    assert len(api_key) >= 24
+    assert (await api.services.db.get_settings()).slskd_api_key == api_key
+    args = api.popen.call_args.args[0]
+    assert args[0] == str(executable)
+    assert "--http-ip-address" in args and "127.0.0.1" in args
+    assert "--http-port" in args and "5030" in args
+    assert "--api-key" in args and api_key in args
+    assert "--downloads" in args and str(Path(result["settings"]["download_dir"]) / "slskd") in args
+    assert api.popen.call_args.kwargs["creationflags"] == setup._NO_WINDOW
 
 
 @pytest.mark.parametrize("target_type", ["download_dir", "bin_dir", "data_dir"])

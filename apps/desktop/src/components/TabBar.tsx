@@ -1,11 +1,16 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  Check,
+  ClipboardPaste,
+  Cloud,
   Copy,
   Disc3,
   Film,
+  Magnet,
   Minus,
   Moon,
   Play,
+  Plus,
   Settings,
   Square,
   Sun,
@@ -21,15 +26,19 @@ const TABS: Array<{ key: StageKey; label: string; icon: typeof Tv }> = [
   { key: 'movie', label: '电影·字幕', icon: Film },
   { key: 'audio', label: '专辑·音频', icon: Disc3 },
   { key: 'streaming', label: '流媒体', icon: Play },
+  { key: 'cloud', label: '网盘解析', icon: Cloud },
 ];
 
-function formatProxyBadge(enabled: boolean, proxyUrl: string): string {
+function formatProxyBadge(enabled: boolean, proxyUrl: string | null, followSystem: boolean): string {
   if (!enabled) return '直连模式';
+  if (followSystem && proxyUrl === null) return '跟随系统';
+  if (followSystem && !proxyUrl) return '系统 · 直连';
+  const label = followSystem ? '系统代理' : '代理';
   try {
-    const u = new URL(proxyUrl);
-    return u.port ? `代理 :${u.port}` : `代理 ${u.hostname}`;
+    const u = new URL(proxyUrl ?? '');
+    return u.port ? `${label} :${u.port}` : `${label} ${u.hostname}`;
   } catch {
-    return '代理已开';
+    return label;
   }
 }
 
@@ -44,13 +53,39 @@ export function TabBar({ maximized, onMaximizedChange }: TabBarProps) {
   const resolvedTheme = useAppStore((s) => s.resolvedTheme);
   const quickToggleTheme = useAppStore((s) => s.quickToggleTheme);
   const settings = useAppStore((s) => s.settings);
+  const systemProxyAddress = useAppStore((s) => s.systemProxyAddress);
+  const proxyAddress = settings.proxy_follow_system ? systemProxyAddress : settings.proxy_url;
   const toggleProxyQuick = useAppStore((s) => s.toggleProxyQuick);
   const openSettingsDialog = useAppStore((s) => s.openSettingsDialog);
+  const openTorrentDialog = useAppStore((s) => s.openTorrentDialog);
+  const triggerClipboardGrab = useAppStore((s) => s.triggerClipboardGrab);
+  const toggleClipboardSniff = useAppStore((s) => s.toggleClipboardSniff);
   const backendOnline = useAppStore((s) => s.backendOnline);
   const showToast = useAppStore((s) => s.showToast);
 
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const addMenuRef = useRef<HTMLDivElement | null>(null);
   const [draggingHint, setDraggingHint] = useState(false);
+  const [addMenuOpen, setAddMenuOpen] = useState(false);
+
+  // 点击外部或按 Esc 自动收起顶部 + 新建菜单
+  useEffect(() => {
+    if (!addMenuOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (addMenuRef.current && !addMenuRef.current.contains(e.target as Node)) {
+        setAddMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setAddMenuOpen(false);
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [addMenuOpen]);
 
   // 同步窗口最大化状态（窗口缩放时实时更新还原图标与外边框）
   useEffect(() => {
@@ -116,7 +151,7 @@ export function TabBar({ maximized, onMaximizedChange }: TabBarProps) {
         <div className="brand-mark" aria-hidden="true">
           <img src={appIconUrl} alt="" draggable={false} />
         </div>
-        <span className="brand-title">EveryDownloader</span>
+        <span className="brand-title">Every Downloader</span>
       </div>
 
       {/* 方案 A 物理便签页组（仅按钮本身点击切页，顶部 8px 与缝隙透传拖拽） */}
@@ -178,6 +213,81 @@ export function TabBar({ maximized, onMaximizedChange }: TabBarProps) {
             </button>
           );
         })}
+
+        {/* 标签栏末尾 + 快捷新建入口（支持 Torrent / 磁力下载与剪贴板抓取） */}
+        <div className="tabbar-add-wrap" ref={addMenuRef}>
+          <button
+            type="button"
+            className="tabbar-add-btn"
+            aria-label="新建下载或抓取剪贴板"
+            aria-haspopup="menu"
+            aria-expanded={addMenuOpen}
+            title="新建 Torrent 下载 / 抓取剪贴板"
+            onClick={() => setAddMenuOpen((v) => !v)}
+          >
+            <Plus />
+          </button>
+
+          {addMenuOpen && (
+            <div className="tabbar-add-menu view-swap-enter" role="menu" aria-label="快捷新建菜单">
+              <button
+                type="button"
+                className="tabbar-add-item"
+                role="menuitem"
+                onClick={() => {
+                  setAddMenuOpen(false);
+                  openTorrentDialog('');
+                }}
+              >
+                <span className="tabbar-add-icon">
+                  <Magnet />
+                </span>
+                <span className="tabbar-add-text">
+                  <strong>Torrent / 磁力下载</strong>
+                  <small>粘贴 magnet:?、.torrent 链接或选择种子文件</small>
+                </span>
+              </button>
+
+              <button
+                type="button"
+                className="tabbar-add-item"
+                role="menuitem"
+                onClick={() => {
+                  setAddMenuOpen(false);
+                  triggerClipboardGrab();
+                }}
+              >
+                <span className="tabbar-add-icon">
+                  <ClipboardPaste />
+                </span>
+                <span className="tabbar-add-text">
+                  <strong>抓取剪贴板链接</strong>
+                  <small>立即识别磁力、种子、流媒体或网盘分享</small>
+                </span>
+              </button>
+
+              <div className="tabbar-add-divider" role="separator" />
+
+              <button
+                type="button"
+                className="tabbar-add-item"
+                role="menuitemcheckbox"
+                aria-checked={settings.clipboard_sniff_enabled}
+                onClick={() => {
+                  void toggleClipboardSniff();
+                }}
+              >
+                <span className={`tabbar-add-check${settings.clipboard_sniff_enabled ? ' is-on' : ''}`}>
+                  {settings.clipboard_sniff_enabled && <Check />}
+                </span>
+                <span className="tabbar-add-text">
+                  <strong>自动监听剪贴板</strong>
+                  <small>{settings.clipboard_sniff_enabled ? '复制链接后自动弹出捕获提示' : '已暂停自动监听'}</small>
+                </span>
+              </button>
+            </div>
+          )}
+        </div>
       </nav>
 
       {/* 独立弹性窗口拖拽空白区：完整覆盖便签页与右侧操作区之间全部空白 */}
@@ -203,12 +313,14 @@ export function TabBar({ maximized, onMaximizedChange }: TabBarProps) {
 
         <button
           type="button"
-          className={`badge dot ${settings.proxy_enabled ? 'success' : ''}`}
+          className={`badge dot ${settings.proxy_enabled && proxyAddress ? 'success' : ''}`}
           style={{ cursor: 'pointer' }}
-          title="点击切换本地代理 / 直连模式"
+          disabled={!backendOnline}
+          title={settings.proxy_enabled && settings.proxy_follow_system && systemProxyAddress
+            ? `当前系统代理 ${systemProxyAddress}，点击切换为直连` : '点击切换代理或直连模式'}
           onClick={() => void toggleProxyQuick()}
         >
-          {formatProxyBadge(settings.proxy_enabled, settings.proxy_url)}
+          {formatProxyBadge(settings.proxy_enabled, proxyAddress, settings.proxy_follow_system)}
         </button>
 
         <button

@@ -80,7 +80,7 @@ _SUBHD = """<main>
 _ZIMUKU = """<div class="sublist">
   <table><tbody>
     <tr><td><a href="/detail/145.html">Dune.Part.Two.4K.BluRay</a></td>
-      <td><img alt="繁体" /><img title="英语" /></td><td>ASS</td></tr>
+      <td><img alt="繁体" /><img title="英语" /></td><td>ASS</td><td><a download href="/files/dune.ass">下载</a></td></tr>
     <tr data-imdb-id="tt1160419"><td><a href="/detail/147.html">Dune</a></td>
       <td>简体中文</td><td>SRT</td></tr>
     <tr><td><a href="/detail/146.html">Dune Part II</a></td><td>简体中文</td><td>SRT</td></tr>
@@ -158,6 +158,8 @@ async def test_torrent_sources_fall_back_on_timeout(provider, url, query, count)
     """超时返回明确的失败状态和不可误用的离线样本。"""
     with respx.mock as mock:
         mock.get(url).mock(side_effect=httpx.ReadTimeout)
+        if "mikanani.me" in url:
+            mock.get(url.replace("mikanani.me", "mikanime.tv")).mock(side_effect=httpx.ReadTimeout)
         items, health = await provider.search(query, {}, 1, _SETTINGS)
     assert not health.ok and len(items) == health.count == count
     assert "离线快照" in health.message
@@ -177,12 +179,15 @@ async def test_nyaa_rejects_rss_entities():
 async def test_apibay_magnet_tags_seeders_and_quality_filters():
     """读取 apibay 字段，编码标题和 Tracker，按电影画质与做种筛选。"""
     with respx.mock as mock:
-        mock.get("https://apibay.org/q.php", params={"q": _DUNE, "cat": "200"}).respond(json=_TPB)
+        route = mock.get("https://apibay.org/q.php", params={"q": _DUNE, "cat": "200"}).respond(json=_TPB)
         provider = TpbProvider()
         items, health = await provider.search(f"  {_DUNE}  ", {}, 1, _SETTINGS)
         web, _ = await provider.search(_DUNE, {"quality": "2160p WEB-DL", "min_seeders": 800}, 1, _SETTINGS)
         bluray, _ = await provider.search(_DUNE, {"quality": "1080p BluRay x265", "min_seeders": 1000}, 1, _SETTINGS)
         empty, empty_health = await provider.search(_DUNE, {"quality": "4K REMUX", "min_seeders": 700}, 1, _SETTINGS)
+        assert route.call_count == 1
+        await provider.search(_DUNE, {"refresh": True}, 1, _SETTINGS)
+        assert route.call_count == 2
     assert health.ok and health.count == 3
     assert [item.id for item in web] == ["tpb-3"] and [item.id for item in bluray] == ["tpb-2"]
     assert empty == [] and empty_health.ok
@@ -257,6 +262,7 @@ async def test_tmdb_falls_back_for_missing_key_and_failed_request():
     provider = TmdbProvider()
     with respx.mock as mock:
         mock.get(host="v3.sg.media-imdb.com").respond(json={"d": []})
+        mock.get("https://www.wikidata.org/w/api.php", params__contains={"search": "未知电影"}).respond(json={"search": []})
         offline = await provider.get_meta("沙丘２", _SETTINGS)
         interstellar = await provider.get_meta("Interstellar (2014)", _SETTINGS)
         unknown = await provider.get_meta("未知电影", _SETTINGS)
@@ -371,6 +377,17 @@ async def test_subtitle_aggregation_prefers_primary_and_falls_back_from_captcha(
     assert list(backup.provider_status) == ["subhd", "zimuku"]
     assert "人机验证" in backup.provider_status["subhd"].message and backup.provider_status["zimuku"].ok
     assert backup.items[0].id == "zimuku-145"
+
+
+async def test_metadata_only_subtitles_do_not_hide_downloadable_backup():
+    """主源仅提供字幕介绍时，返回备用源可直接绑定的字幕。"""
+    listing = _SUBHD.replace('<a href="/files/dune.ass" download>下载</a>', '')
+    with respx.mock as mock:
+        mock.get("https://subhd.tv/search/Dune%3A%20Part%20Two").respond(text=listing)
+        mock.get("https://zimuku.org/search", params={"q": _DUNE}).respond(text=_ZIMUKU)
+        result = await search_all_subtitles(_DUNE, _IMDB, "all", "zh_en", _SETTINGS)
+    assert result.primary_source == "Zimuku" and result.items[0].download_url
+    assert result.provider_status["subhd"].ok
 
 
 async def test_subtitle_aggregation_explicit_source_and_offline_snapshot(monkeypatch):

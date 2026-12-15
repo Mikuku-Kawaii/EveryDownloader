@@ -15,6 +15,7 @@ export function RssAddDialog() {
   const [subgroup, setSubgroup] = useState('LoliHouse');
   const [feedUrl, setFeedUrl] = useState('');
   const [includeRegex, setIncludeRegex] = useState('1080P');
+  const [excludeRegex, setExcludeRegex] = useState('');
   const [scheduleHint, setScheduleHint] = useState('每周更新');
   const [saving, setSaving] = useState(false);
 
@@ -50,12 +51,14 @@ export function RssAddDialog() {
         subgroup: subgroup.trim() || '全部字幕组',
         feed_url: feedUrl.trim(),
         include_regex: includeRegex.trim(),
+        exclude_regex: excludeRegex.trim(),
         schedule_hint: scheduleHint.trim() || '定时同步',
       });
       await refreshRss();
       showToast(`已添加追番订阅：${title.trim()}`, 'success');
       setTitle('');
       setFeedUrl('');
+      setExcludeRegex('');
       setOpen(false);
     } catch (err) {
       showToast(err instanceof Error ? err.message : '添加订阅失败', 'error');
@@ -128,15 +131,51 @@ export function RssAddDialog() {
             </label>
           </div>
 
-          <label className="ml-field">
-            <span>包含关键词 / 正则过滤（可选）</span>
-            <input
-              type="text"
-              value={includeRegex}
-              onChange={(e) => setIncludeRegex(e.target.value)}
-              placeholder="1080P|HEVC"
-            />
-          </label>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+            <label className="ml-field">
+              <span>包含关键词 / 正则（可选）</span>
+              <input
+                type="text"
+                value={includeRegex}
+                onChange={(e) => setIncludeRegex(e.target.value)}
+                placeholder="1080P|HEVC"
+              />
+            </label>
+            <label className="ml-field">
+              <span>排除关键词 / 正则（可选）</span>
+              <input
+                type="text"
+                value={excludeRegex}
+                onChange={(e) => setExcludeRegex(e.target.value)}
+                placeholder="繁体|CHT|720P"
+              />
+            </label>
+          </div>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+            <span style={{ fontSize: 11.5, color: 'var(--ed-text-muted)' }}>快捷过滤：</span>
+            <button
+              type="button"
+              className="filter-chip"
+              onClick={() => setIncludeRegex('1080P')}
+            >
+              仅 1080P
+            </button>
+            <button
+              type="button"
+              className="filter-chip"
+              onClick={() => setIncludeRegex('简|CHS|简繁')}
+            >
+              仅简中/双语
+            </button>
+            <button
+              type="button"
+              className="filter-chip"
+              onClick={() => setExcludeRegex('繁体|CHT|BIG5|720P')}
+            >
+              排除繁体与 720P
+            </button>
+          </div>
         </div>
 
         <div className="ml-dialog-footer">

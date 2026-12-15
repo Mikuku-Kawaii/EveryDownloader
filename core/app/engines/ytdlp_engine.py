@@ -73,10 +73,7 @@ class YtDlpEngine(ManagedEngine):
             "-P", ".", "-o", self._template(output, options.get("output_template")),
         ]
         policy = options.get("proxy_policy", payload.get("proxy_policy", "auto"))
-        if policy == "direct":
-            args += ["--proxy", ""]
-        elif settings.proxy_enabled and settings.proxy_url.strip():
-            args += ["--proxy", settings.proxy_url.strip()]
+        args += ["--proxy", "" if policy == "direct" else settings.active_proxy_url]
         if ffmpeg := self.manager.find_binary("ffmpeg"):
             args += ["--ffmpeg-location", str(ffmpeg)]
 
@@ -126,7 +123,12 @@ class YtDlpEngine(ManagedEngine):
         if selected:
             if not isinstance(selected, str) or selected.startswith("-"):
                 raise EngineError("yt-dlp 格式选择无效")
+            # 非纯音频任务若传入单个纯视频轨道编号，自动附加 +bestaudio 防止下载出无声视频
+            if not audio_only and re.fullmatch(r"[\w.-]+", selected):
+                selected = f"{selected}+bestaudio/{selected}"
             args += ["-f", selected]
+            if not audio_only and "+" in selected:
+                args += ["--merge-output-format", "mp4"]
         if options.get("download_subtitles") or options.get("write_subs"):
             args.append("--write-subs")
         if options.get("download_cover") or options.get("embed_thumbnail"):
@@ -140,7 +142,7 @@ class YtDlpEngine(ManagedEngine):
     ) -> Path:
         """执行 yt-dlp 并回报进度，暂停和取消时终止进程树。"""
         url = payload.get("url")
-        # YouTube ASMR 快捷条目用 ytsearch1: 指定关键词和单条结果。
+        # 旧版队列保存的是 ytsearch1:，新版任务在选中视频时已固定原链接。
         if not isinstance(url, str) or not re.fullmatch(r"ytsearch1:ASMR(?: [^\x00-\x1f\x7f]+)?", url):
             url = download_url(payload, "url")
         output = task_directory(task, settings)

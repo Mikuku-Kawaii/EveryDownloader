@@ -103,6 +103,9 @@ class MediaOrganizer:
                     year = year or match[1]
             name = name.replace(".", " ").strip()
             parts = ["Movies", f"{name} ({year})" if year else name]
+        elif task.category == "cloud":
+            # 两份分享可能包含同名文件，以任务编号隔开各自的归档。
+            parts = ["Cloud", task.provider, f"{task.title[:100]}-{task.id}"]
         elif task.category == "audio" and task.subtype == "asmr":
             name = re.sub(r"\s*\[(?:仅 FLAC \+ LRC|轻量 MP3|自定义目录)\]$", "", task.title)
             code = options.get("rj_code") or options.get("work_id")

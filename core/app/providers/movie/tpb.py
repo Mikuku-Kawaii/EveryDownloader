@@ -9,7 +9,9 @@ from typing import Any
 from urllib.parse import quote
 
 import httpx
+from pydantic import BaseModel
 
+from app.core.cache import ApiResponseCache, api_cache_key
 from app.core.models import (
     AppSettings, EngineType, MediaCategory, MediaDownloadPayload, MediaItem, MediaMetadata, ProviderHealth,
     format_bytes,
@@ -175,6 +177,13 @@ def _quality_tags(title: str) -> list[str]:
     return tags
 
 
+class _MovieCatalog(BaseModel):
+    """保存尚未筛选或分页的同片名结果。"""
+
+    items: list[MediaItem]
+    message: str | None = None
+
+
 class TpbProvider(BaseProvider):
     """通过 apibay JSON 接口查询电影种子。"""
 
@@ -183,11 +192,12 @@ class TpbProvider(BaseProvider):
     supported_categories = [MediaCategory.MOVIE]
     preferred_engine = EngineType.ARIA2
 
-    async def search(
-        self, query: str, filters: dict[str, Any], page: int, settings: AppSettings
-    ) -> tuple[list[MediaItem], ProviderHealth]:
-        """按片名搜索或读取热门高清电影榜，接口不可用时提供离线快照。"""
-        query = query.strip()
+    def __init__(self, cache: ApiResponseCache[BaseModel] | None = None) -> None:
+        """与接口共享缓存容量、显式刷新和清理操作。"""
+        self._cache = cache if cache is not None else ApiResponseCache[BaseModel]()
+
+    async def _fetch_catalog(self, query: str, settings: AppSettings) -> tuple[_MovieCatalog, int]:
+        """取回完整候选集，使不同画质、排序和页码复用同一份上游响应。"""
         message = None
         try:
             async with build_http_client(settings) as client:
@@ -204,16 +214,41 @@ class TpbProvider(BaseProvider):
             items = self._snapshot(query)
             message = "无法读取 The Pirate Bay，已切换至离线快照。请检查网络或代理设置"
 
+        return _MovieCatalog(items=items, message=message), 30 if message or not items else 300
+
+    async def search(
+        self, query: str, filters: dict[str, Any], page: int, settings: AppSettings
+    ) -> tuple[list[MediaItem], ProviderHealth]:
+        """先在完整候选集上筛选排序，再截取当前页并补充海报。"""
+        query = query.strip()
+        key = api_cache_key(settings, query)
+        catalog = None if filters.get("refresh") else self._cache.get("movie-catalog", key)
+        if not isinstance(catalog, _MovieCatalog):
+            catalog = await asyncio.shield(self._cache.refresh(
+                "movie-catalog", key, lambda: self._fetch_catalog(query, settings),
+            ))
+        assert isinstance(catalog, _MovieCatalog)
         quality = filters.get("quality") or ""
         minimum = _nonnegative_int(filters.get("min_seeders")) or 0
         items = [
-            item for item in items
+            item for item in catalog.items
             if _quality_matches(item, quality) and (item.seeders or 0) >= minimum
         ]
+        if match := filters.get("movie_match"):
+            items = [item for item in items if match(item)]
+            if filters.get("sort") in (None, "相关度"):
+                items.sort(key=match, reverse=True)
+        sort = str(filters.get("sort") or "").strip().casefold()
+        if sort in ("latest", "date", "published_at", "最新发布", "最新发布时间"):
+            items.sort(key=lambda item: item.published_at.timestamp() if item.published_at else float("-inf"), reverse=True)
+        elif sort in ("size", "size_asc", "体积升序", "文件体积升序"):
+            items.sort(key=lambda item: item.size_bytes if item.size_bytes is not None else float("inf"))
+        elif sort in ("seeders", "seeders_desc", "做种数优先"):
+            items.sort(key=lambda item: item.seeders if item.seeders is not None else -1, reverse=True)
         start = (page - 1) * _PAGE_SIZE
-        items = items[start:start + _PAGE_SIZE]
+        items = [item.model_copy(deep=True) for item in items[start:start + _PAGE_SIZE]]
         await _fill_movie_covers(items, settings)
-        return items, ProviderHealth(ok=message is None, count=len(items), message=message)
+        return items, ProviderHealth(ok=catalog.message is None, count=len(items), message=catalog.message)
 
     def _parse_item(self, row: dict[str, Any]) -> MediaItem | None:
         """读取种子信息并跳过接口的无结果占位条目。"""

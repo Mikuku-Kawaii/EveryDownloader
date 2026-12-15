@@ -11,11 +11,14 @@ from defusedxml.ElementTree import fromstring
 
 from app.core.models import AppSettings, AudioSubtype, EngineType, MediaCategory, MediaItem
 from app.providers.base import build_http_client
+from app.core.cache import ApiResponseCache
+from app.providers.public_catalog import CatalogReader
 from . import AlbumProvider, http_url, item_id
 
 _ITUNES = "https://itunes.apple.com/search"
 _BANGUMI = "https://api.bgm.tv/search/subject"
-_COVER_TIMEOUT = 4.0
+_COVER_TIMEOUT = 7.0
+_PAGE_SIZE = 24
 _COVER_CACHE: OrderedDict[str, str | None] = OrderedDict()
 _THEMES = ("plum", "slate", "sage", "stone", "sand")
 _FORMAT_GROUP = re.compile(
@@ -103,7 +106,7 @@ async def _ost_cover(client: httpx.AsyncClient, terms: list[str]) -> str | None:
 async def _fill_covers(items: list[MediaItem], settings: AppSettings) -> None:
     """在整页预算内并发补全封面，相同关键词复用已有结果。"""
     pending: dict[str, list[MediaItem]] = {}
-    for item in [item for item in items if not item.cover_url][:12]:
+    for item in [item for item in items if not item.cover_url][:_PAGE_SIZE]:
         term = _album_term(item.title)
         if not term:
             continue
@@ -124,8 +127,16 @@ async def _fill_covers(items: list[MediaItem], settings: AppSettings) -> None:
                 title = albums[0].title
                 async with slots:
                     cover, empty = await _itunes_album(client, _album_term(title))
-                    if empty and (terms := _ost_fallback_terms(title)):
-                        cover = await _ost_cover(client, terms)
+                    if empty:
+                        terms = _ost_fallback_terms(title)
+                        # 对含破折号的双语/副标题拆分主干词兜底检索
+                        if " - " in title:
+                            for seg in title.split(" - "):
+                                seg_clean = _album_term(seg)
+                                if seg_clean and len(seg_clean) >= 3 and seg_clean not in terms:
+                                    terms.append(seg_clean)
+                        if terms:
+                            cover = await _ost_cover(client, terms[:4])
                 _COVER_CACHE[key] = cover
                 _COVER_CACHE.move_to_end(key)
                 if len(_COVER_CACHE) > 512:
@@ -145,6 +156,10 @@ class NyaaAudioProvider(AlbumProvider):
     sample_title = "星海交响曲"
     sample_formats = ("FLAC", "24bit", "Booklet", "CUE")
 
+    def __init__(self, cache=None):
+        """分页和筛选共用站点当前订阅，避免为后续页再次请求首页。"""
+        self.cache = cache if cache is not None else ApiResponseCache()
+
     async def fetch_albums(self, query, filters, page, settings: AppSettings) -> list[MediaItem]:
         """解析 RSS 种子、做种数及标题中的音频规格。"""
         quality = str(filters.get("quality") or "").casefold()
@@ -152,11 +167,9 @@ class NyaaAudioProvider(AlbumProvider):
         if not query and filters.get("subtype") == AudioSubtype.OST:
             query = "OST"
         params = {"page": "rss", "c": "2_2" if lossy else "2_1", "q": query}
-        if page > 1:
-            params["p"] = str(page)
         async with build_http_client(settings) as client:
-            response = await client.get("https://nyaa.si/", params=params)
-            response.raise_for_status()
+            reader = CatalogReader(client, self.cache, settings, filters.get("refresh", False))
+            response = await reader.get("https://nyaa.si/", params)
         try:
             root = fromstring(response.content)
         except ParseError as exc:
@@ -203,5 +216,6 @@ class NyaaAudioProvider(AlbumProvider):
                 seeders=seeders, size_text=size, size_bytes=size_bytes,
                 metadata={"formats": tags}, download_payload={"torrent_url": torrent, "magnet": magnet},
             ))
+        items = items[(page - 1) * _PAGE_SIZE:page * _PAGE_SIZE]
         await _fill_covers(items, settings)
         return items

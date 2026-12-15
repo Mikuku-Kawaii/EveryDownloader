@@ -2,9 +2,11 @@
 
 import argparse
 import logging
+import os
 import socket
 from collections.abc import AsyncIterator, Callable
 from contextlib import AsyncExitStack, asynccontextmanager
+from threading import Thread
 from time import monotonic
 
 import uvicorn
@@ -12,26 +14,36 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel
 from starlette.exceptions import HTTPException
 
 from app import __version__
-from app.api.anime_routes import anime_router
+from app.api.anime_routes import anime_router, preload_bangumi
+from app.api.music_routes import music_router
 from app.api.cache_routes import cache_router
+from app.api.cloud_routes import cloud_router
 from app.api.router import ApiError, ApiServices, RssSync, router
 from app.api.system_routes import system_router
 from app.config import Settings
+from app.core.cache import ApiResponseCache
 from app.core.events import EventBroadcaster
-from app.core.models import EngineType
+from app.core.models import EngineType, MediaCategory
 from app.core.orchestrator import Postprocessor, TaskNotFound, TaskOrchestrator, TaskStateError
 from app.core.postprocessor import PostProcessorPipeline
 from app.core.rss_scheduler import RssScheduler
 from app.db import Database
-from app.engines.base import EngineRegistry, HttpTreeEngine
+from app.engines.base import EngineRegistry
+from app.engines.http_tree_engine import HttpTreeEngine
 from app.engines.manager import EngineManager, register_default_engines
 from app.providers import ProviderRegistry
 from app.providers.anime import MikanProvider, NyaaProvider
+from app.providers.archive import ArchiveProvider
 from app.providers.audio import register_audio_providers
-from app.providers.movie import OpenSubtitlesProvider, SubHdProvider, TmdbProvider, TpbProvider, ZimukuProvider
+from app.providers.movie.catalogs import BlenderProvider, KnabenProvider, NasaProvider, NyaaLiveProvider, YtsProvider
+from app.providers.torrent_feeds import AnimeFeedProvider
+from app.providers.movie import (
+    OpenSubtitlesProvider, SubHdProvider, TmdbProvider, TpbProvider, YifySubtitlesProvider, ZimukuProvider,
+)
 from app.providers.streaming import StreamSniffer
 
 logger = logging.getLogger(__name__)
@@ -42,16 +54,24 @@ def _error(status_code: int, code: str, detail: str, headers: dict[str, str] | N
     return JSONResponse(status_code=status_code, content={"detail": detail, "code": code}, headers=headers)
 
 
-def _default_providers() -> ProviderRegistry:
+def _default_providers(config: Settings, cache: ApiResponseCache[BaseModel]) -> ProviderRegistry:
     """注册默认的媒体搜索、字幕和解析数据源。"""
     registry = ProviderRegistry()
-    for source in (NyaaProvider(), MikanProvider(), TpbProvider()):
+    for source in (
+        NyaaProvider(), MikanProvider(),
+        AnimeFeedProvider("dmhy", "动漫花园", "https://share.dmhy.org/topics/rss/sort_id/2/rss.xml", MediaCategory.ANIME, cache),
+        AnimeFeedProvider("bangumi_moe", "萌番组", "https://bangumi.moe/rss/latest", MediaCategory.ANIME, cache),
+        AnimeFeedProvider("acgrip", "ACG.RIP", "https://acg.rip/.xml", MediaCategory.ANIME, cache),
+        AnimeFeedProvider("tokyotosho", "Tokyo Toshokan", "https://www.tokyotosho.info/rss.php?filter=1", MediaCategory.ANIME, cache),
+        TpbProvider(cache), YtsProvider(cache), KnabenProvider(cache), ArchiveProvider(MediaCategory.MOVIE, cache), BlenderProvider(cache),
+        NyaaLiveProvider(cache), NasaProvider(cache),
+    ):
         registry.register(source)
     registry.movie_meta_provider = TmdbProvider()
-    for source in (SubHdProvider(), ZimukuProvider(), OpenSubtitlesProvider()):
+    for source in (SubHdProvider(), ZimukuProvider(), OpenSubtitlesProvider(), YifySubtitlesProvider()):
         registry.register_subtitle(source)
-    register_audio_providers(registry)
-    registry.stream_sniffer = StreamSniffer()
+    register_audio_providers(registry, bin_dir=config.bin_dir, cache=cache)
+    registry.stream_sniffer = StreamSniffer(bin_dir=config.bin_dir)
     return registry
 
 
@@ -63,14 +83,16 @@ def create_app(
     postprocessor: Postprocessor | None = None,
     rss_sync: RssSync | None = None,
     on_shutdown: Callable[[], None] | None = None,
+    warm_bangumi: bool = False,
 ) -> FastAPI:
     """装配本地控制面，可注入数据源、下载引擎和处理钩子。"""
     config = config if config is not None else Settings()
-    provider_registry = providers if providers is not None else _default_providers()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         """初始化并在服务退出时依次释放调度器和数据库。"""
+        cache = ApiResponseCache[BaseModel]()
+        provider_registry = providers if providers is not None else _default_providers(config, cache)
         db = Database(config.db_path)
         engine_manager = None
         engine_registry = engines if engines is not None else EngineRegistry()
@@ -84,7 +106,7 @@ def create_app(
         orchestrator = TaskOrchestrator(db, engine_registry, EventBroadcaster(), postprocessor=processor)
         scheduler = RssScheduler(db, orchestrator) if rss_sync is None else None
         app.state.services = ApiServices(
-            db=db, orchestrator=orchestrator, providers=provider_registry, engines=engine_registry,
+            db=db, orchestrator=orchestrator, providers=provider_registry, engines=engine_registry, api_cache=cache,
             session_token=config.session_token, started_at=monotonic(),
             rss_sync=scheduler.sync_now if scheduler is not None else rss_sync, on_shutdown=on_shutdown,
             engine_manager=engine_manager, rss_scheduler=scheduler, use_default_subtitles=providers is None,
@@ -97,9 +119,13 @@ def create_app(
             if scheduler is not None:
                 cleanup.push_async_callback(scheduler.stop)
                 await scheduler.start()
+            cleanup.push_async_callback(app.state.services.api_cache.stop_refreshes)
+            cleanup.push_async_callback(app.state.services.stop_image_loads)
+            if warm_bangumi:
+                await preload_bangumi(app.state.services)
             yield
 
-    app = FastAPI(title="EveryDownloader 控制面", version=__version__, lifespan=lifespan)
+    app = FastAPI(title="Every Downloader 控制面", version=__version__, lifespan=lifespan)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=["tauri://localhost", "http://tauri.localhost"],
@@ -141,7 +167,9 @@ def create_app(
 
     app.include_router(router)
     app.include_router(anime_router)
+    app.include_router(music_router)
     app.include_router(cache_router)
+    app.include_router(cloud_router)
     app.include_router(system_router)
     return app
 
@@ -159,9 +187,10 @@ class _SidecarServer(uvicorn.Server):
 
 def main() -> None:
     """运行 FastAPI Sidecar，可由 Tauri 注入监听端口和会话 Token。"""
-    parser = argparse.ArgumentParser(description="启动 EveryDownloader 本地控制面")
+    parser = argparse.ArgumentParser(description="启动 Every Downloader 本地控制面")
     parser.add_argument("--port", type=int, help="HTTP 监听端口")
     parser.add_argument("--token", help="本次会话使用的 Token")
+    parser.add_argument("--exit-with-parent", action="store_true", help="桌面进程关闭输入管道时退出")
     args = parser.parse_args()
     settings = Settings(**{
         key: value for key, value in {"port": args.port, "session_token": args.token}.items() if value is not None
@@ -171,15 +200,26 @@ def main() -> None:
         """触发 Uvicorn 正常关闭。"""
         server.should_exit = True
 
-    sidecar = create_app(settings, on_shutdown=stop_server)
+    sidecar = create_app(settings, on_shutdown=stop_server, warm_bangumi=True)
     # stdout 只用于就绪信号，连接日志也无需记录 WebSocket 查询参数。
     server = _SidecarServer(uvicorn.Config(
         sidecar, host=settings.host, port=settings.port, access_log=False, log_level="warning",
     ))
+    if args.exit_with_parent:
+        def watch_parent() -> None:
+            """桌面进程退出后，沿正常关闭流程暂停任务并释放数据库。"""
+            try:
+                while os.read(0, 256):
+                    pass
+            except OSError:
+                pass
+            stop_server()
+
+        Thread(target=watch_parent, daemon=True).start()
     server.run()
 
 
 if __name__ == "__main__":
     main()
 else:
-    app = create_app()
+    app = create_app(warm_bangumi=True)

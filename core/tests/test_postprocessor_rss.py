@@ -363,6 +363,45 @@ async def test_rss_sync_filters_dispatch_history_and_schedule(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_first_successful_rss_sync_after_outage_skips_backlog(tmp_path):
+    """首次联网失败后重启，恢复时只下载最新一集，之后的新集正常入队。"""
+    db = Database(tmp_path / "rss.sqlite")
+    await db.open()
+    settings = AppSettings(download_dir=str(tmp_path))
+    url = "https://mikan.example/season"
+    scheduler = RssScheduler(db, TaskOrchestrator(db, EngineRegistry(), EventBroadcaster()))
+
+    def feed(latest):
+        """按最新到最旧生成不同的单集。"""
+        items = "".join(
+            f'<item><title>本季 - {n:02}</title><enclosure url="/{n}.torrent"/></item>'
+            for n in range(latest, 0, -1)
+        )
+        return f"<rss><channel>{items}</channel></rss>"
+
+    try:
+        await db.insert_subscription(RssSubscription(id="s", title="本季", feed_url=url))
+        with respx.mock:
+            route = respx.get(url).mock(return_value=httpx.Response(503))
+            assert (await scheduler.sync_all(settings)).new_tasks == 0
+            assert "失败" in (await db.get_subscription("s")).status_text
+            await db.close()
+            await db.open()
+            route.mock(return_value=httpx.Response(200, text=feed(6)))
+            assert (await scheduler.sync_all(settings)).new_tasks == 1
+            success = (await db.get_subscription("s")).last_synced_at
+            assert success is not None
+            route.mock(return_value=httpx.Response(503))
+            await scheduler.sync_all(settings)
+            assert (await db.get_subscription("s")).last_synced_at == success
+            route.mock(return_value=httpx.Response(200, text=feed(8)))
+            assert (await scheduler.sync_all(settings)).new_tasks == 2
+            assert {t.title for t in await db.list_tasks()} == {"本季 - 06", "本季 - 07", "本季 - 08"}
+    finally:
+        await db.close()
+
+
+@pytest.mark.asyncio
 async def test_rss_failure_isolation_and_retry(tmp_path):
     """无效正则和 XML 实体按订阅报告失败，派发失败的条目可再次同步。"""
     db = Database(tmp_path / "rss.sqlite")

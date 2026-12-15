@@ -82,14 +82,30 @@ def _rss_size(size: str) -> int | None:
 
 
 def _published_at(value: str) -> datetime | None:
-    """解析 RSS 日期和 Mikan 使用的 ISO 日期。"""
-    if not value:
+    """解析 RSS 日期和 Mikan 使用的 ISO / 斜杠日期（兼容非零填充月日时）。"""
+    text = value.strip()
+    if not text:
         return None
+    normalized = text.replace("/", "-")
+    match = re.fullmatch(
+        r"(\d{4})-(\d{1,2})-(\d{1,2})(?:[ T](\d{1,2}):(\d{1,2})(?::(\d{1,2}))?)?",
+        normalized,
+    )
+    if match:
+        year, month, day, hour, minute, second = match.groups()
+        try:
+            return datetime(
+                int(year), int(month), int(day),
+                int(hour or 0), int(minute or 0), int(second or 0),
+                tzinfo=_LOCAL_ZONE,
+            )
+        except ValueError:
+            return None
     try:
-        parsed = datetime.fromisoformat(value)
+        parsed = datetime.fromisoformat(normalized)
     except ValueError:
         try:
-            parsed = parsedate_to_datetime(value)
+            parsed = parsedate_to_datetime(text)
         except ValueError:
             return None
     return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=_LOCAL_ZONE)
@@ -223,6 +239,8 @@ def _filter_anime(items: list[MediaItem], filters: dict[str, Any], page: int) ->
         expected = language_tags.get(lang, (lang,))
         items = [item for item in items if any(tag in item.quality_tags for tag in expected)]
     items = [item for item in items if _quality_matches(item, filters.get("quality") or "")]
+    if minimum := filters.get("min_seeders"):
+        items = [item for item in items if item.seeders is not None and item.seeders >= minimum]
     sort = filters.get("sort")
     if sort in ("seeders", "seeders_desc", "做种数优先"):
         items.sort(key=lambda item: item.seeders if item.seeders is not None else -1, reverse=True)
@@ -282,14 +300,15 @@ class NyaaProvider(BaseProvider):
             async with build_http_client(settings) as client:
                 response = await client.get("https://nyaa.si/", params={"page": "rss", "c": "1_2", "q": query})
                 response.raise_for_status()
-            items = [item for node in _rss_items(response.content) if (item := self._parse_item(node))]
+            items = [item for node in _rss_items(response.content) if (item := self.parse_release(node, self.name))]
         except (httpx.HTTPError, ParseError, DefusedXmlException, ValueError):
             items = _anime_snapshot(self.name, _SNAPSHOT, query, filters, page)
             return items, ProviderHealth(ok=False, count=len(items), message="无法读取 Nyaa RSS，已切换至离线快照。请检查网络或代理设置")
         items = _filter_anime(items, filters, page)
         return items, ProviderHealth(ok=True, count=len(items))
 
-    def _parse_item(self, node: Element) -> MediaItem | None:
+    @staticmethod
+    def parse_release(node: Element, source: str) -> MediaItem | None:
         """读取 Nyaa RSS 条目的做种数、体积和下载参数。"""
         title = _text(node, "title")
         info_hash = _text(node, "infoHash")
@@ -301,7 +320,7 @@ class NyaaProvider(BaseProvider):
         identifier = re.search(r"/(?:view|download)/(\d+)", _text(node, "guid") or link)
         size = _text(node, "size")
         return _anime_item(
-            self.name, identifier[1] if identifier else info_hash.lower() or urlsplit(link).path.rsplit("/", 1)[-1],
+            source, identifier[1] if identifier else info_hash.lower() or urlsplit(link).path.rsplit("/", 1)[-1],
             title, size_bytes=_rss_size(size), size_text=size, seeders=_nonnegative_int(_text(node, "seeders")),
             published_at=_published_at(_text(node, "pubDate")), day=_text(node, "dayOfWeek") or _text(node, "day"),
             payload=MediaDownloadPayload(magnet=magnet, torrent_url=torrent_url),

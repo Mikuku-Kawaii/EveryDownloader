@@ -1,17 +1,19 @@
 """Mikan 番剧封面墙与详情的独立路由。"""
 
-from typing import Annotated, Literal
+import asyncio
+from typing import Annotated, Literal, cast
 
-from fastapi import APIRouter, Depends, Path
+from fastapi import APIRouter, Depends, Path, Query
 
-from app.api.router import ApiError, Services, require_token
+from app.api.router import ApiError, ApiServices, Services, require_token
 from app.core.cache import api_cache_key
-from app.core.models import BangumiDay, BangumiDetailResponse, BangumiListResponse
+from app.core.models import AppSettings, BangumiDay, BangumiDetailResponse, BangumiListResponse
 from app.providers.anime.mikan import MikanProvider
 
 anime_router = APIRouter(prefix="/api/anime", tags=["anime"], dependencies=[Depends(require_token)])
 
 DayFilter = Literal["all", "weekend", BangumiDay]
+BANGUMI_HOME_PREFIX = "mikan:bangumi:home:"
 
 
 def _mikan(services: Services) -> MikanProvider:
@@ -22,19 +24,84 @@ def _mikan(services: Services) -> MikanProvider:
     return provider
 
 
+async def _saved_home(services: ApiServices, key: str) -> BangumiListResponse | None:
+    """读取上次成功的首页，忽略无法解码的旧快照。"""
+    try:
+        saved = await services.db.get_cache(key)
+        return BangumiListResponse.model_validate(saved) if saved is not None else None
+    except ValueError:
+        return None
+
+
+def _start_wall_refresh(
+    services: ApiServices, provider: MikanProvider, settings: AppSettings, query: str, season: str = "",
+) -> tuple[asyncio.Task[BangumiListResponse], str | None]:
+    """在读取磁盘快照前登记或加入刷新，以便首屏与星期切换共用本次请求。"""
+    proxy_enabled, proxy_digest = api_cache_key(settings)
+    key = (proxy_enabled, proxy_digest, id(provider), query)
+    disk_key = None if query else f"{BANGUMI_HOME_PREFIX}{proxy_enabled}:{proxy_digest}"
+    if season:
+        key = (*key, season)
+        disk_key = f"{disk_key}:{season}"
+
+    async def fetch() -> tuple[BangumiListResponse, int]:
+        """只持久化成功的首页，断网时继续使用上次实际取得的周表。"""
+        wall = (await provider.list_bangumi("all", query, settings, season=season) if season
+                else await provider.list_bangumi("all", query, settings))
+        if wall.is_fallback:
+            snapshot = await _saved_home(services, disk_key) if disk_key else None
+            if snapshot is not None:
+                wall = snapshot.model_copy(update={
+                    "is_fallback": True, "message": "Mikan 刷新失败，已显示该目录上次成功获取的番剧。",
+                })
+            return wall, 30
+        if disk_key:
+            await services.db.set_cache(disk_key, wall.model_dump(mode="json"), ttl_seconds=7 * 86400)
+        return wall, 600
+
+    pending = services.api_cache.refresh("bangumi_list", key, fetch)
+    return cast(asyncio.Task[BangumiListResponse], pending), disk_key
+
+
+async def preload_bangumi(services: ApiServices) -> None:
+    """桌面启动时在后台刷新周表，首次界面请求可直接复用本次刷新。"""
+    provider = services.providers.get("mikan")
+    if isinstance(provider, MikanProvider):
+        settings = await services.db.get_settings()
+        services.startup_bangumi_key = api_cache_key(settings, id(provider), "")
+        _start_wall_refresh(services, provider, settings, "")
+
+
 @anime_router.get("/bangumi")
 async def list_bangumi(
-    services: Services, day: DayFilter = "all", q: str = "", refresh: bool = False,
+    services: Services, day: DayFilter = "all", q: str = "", refresh: bool = False, wait_for_refresh: bool = False,
+    season: Annotated[str | None, Query(pattern=r"^[0-9]{4}-Q[1-4]$")] = None,
 ) -> BangumiListResponse:
     """按星期或关键词查询番剧卡片，支持实时刷新。"""
     provider = _mikan(services)
     settings = await services.db.get_settings()
-    key = api_cache_key(settings, id(provider), day, q)
-    result = None if refresh else services.api_cache.get("bangumi_list", key)
-    if not isinstance(result, BangumiListResponse):
-        result = await provider.list_bangumi(day, q, settings)
-        services.api_cache.set("bangumi_list", key, result, ttl_seconds=30 if result.is_fallback else 600)
-    return result
+    query = q.strip()
+    if season and query:
+        raise ApiError(422, "INCOMPATIBLE_FILTERS", "关键词搜索覆盖所有季度，请移除季度筛选。")
+    key = api_cache_key(settings, id(provider), query)
+    if season:
+        key = (*key, season)
+    just_started = services.startup_bangumi_key == key
+    if just_started:
+        services.startup_bangumi_key = None
+    if wait_for_refresh and (updating := services.api_cache.pending("bangumi_list", key)):
+        wall = cast(BangumiListResponse, await asyncio.shield(updating))
+        return wall.for_day(day)
+    cached = services.api_cache.get("bangumi_list", key) if just_started or not refresh else None
+    if isinstance(cached, BangumiListResponse):
+        return cached.for_day(day)
+    pending, disk_key = _start_wall_refresh(services, provider, settings, query, season or "")
+    if disk_key and not refresh and not wait_for_refresh:
+        snapshot = await _saved_home(services, disk_key)
+        if snapshot is not None and not pending.done():
+            return snapshot.model_copy(update={"refresh_pending": True}).for_day(day)
+    wall = await asyncio.shield(pending)
+    return wall.for_day(day)
 
 
 @anime_router.get("/bangumi/{bangumi_id}")
@@ -47,6 +114,10 @@ async def get_bangumi_detail(
     key = api_cache_key(settings, id(provider), bangumi_id)
     result = None if refresh else services.api_cache.get("bangumi_detail", key)
     if not isinstance(result, BangumiDetailResponse):
-        result = await provider.get_bangumi_detail(bangumi_id, settings)
-        services.api_cache.set("bangumi_detail", key, result, ttl_seconds=30 if result.is_fallback else 300)
+        async def fetch() -> tuple[BangumiDetailResponse, int]:
+            """获取详情并按是否降级选择缓存时长。"""
+            detail = await provider.get_bangumi_detail(bangumi_id, settings)
+            return detail, 30 if detail.is_fallback else 300
+
+        result = await asyncio.shield(services.api_cache.refresh("bangumi_detail", key, fetch))
     return result

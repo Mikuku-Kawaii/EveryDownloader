@@ -1,12 +1,13 @@
 """管理封面的两级缓存与查询接口的短期缓存。"""
 
+import asyncio
 import json
 import logging
 import os
 import stat
 import time
 from collections import OrderedDict
-from collections.abc import Hashable
+from collections.abc import Awaitable, Callable, Hashable
 from hashlib import sha256
 from pathlib import Path
 from tempfile import mkstemp
@@ -48,15 +49,20 @@ class DiskImageCache:
         while len(self._memory) > max(0, self.memory_max_items):
             self._memory.popitem(last=False)
         self._lock = Lock()
+        self.generation = 0
+        self._disk_headroom = 0
+        self._directory_mtime: int | None = None
 
-    def get(self, url: str, *, now_monotonic: float, memory_ttl: float = _IMAGE_CACHE_TTL) -> tuple[bytes, str] | None:
+    def get(self, url: str, *, now_monotonic: float, memory_ttl: float = _IMAGE_CACHE_TTL,
+            stale_if_error: bool = False) -> tuple[bytes, str] | None:
         """命中有效的热缓存或磁盘副本，热缓存过期时触发回源。"""
         with self._lock:
             hot = self._memory.get(url)
             if hot is not None:
                 expires_at, data, media_type = hot
                 # 热缓存沿用默认到期时间，允许读取方指定不同的有效期。
-                if now_monotonic >= expires_at + (memory_ttl - _IMAGE_CACHE_TTL):
+                grace = self.disk_ttl_seconds if stale_if_error else 0
+                if now_monotonic >= expires_at + (memory_ttl - _IMAGE_CACHE_TTL) + grace:
                     # 保留过期记录，避免回源失败后的重试重新命中旧磁盘副本。
                     return None
                 self._memory.move_to_end(url)
@@ -78,7 +84,7 @@ class DiskImageCache:
                 if (
                     not isinstance(media_type, str) or not media_type.startswith("image/")
                     or not isinstance(cached_at, (int, float))
-                    or not 0 <= time.time() - cached_at < self.disk_ttl_seconds
+                    or not 0 <= time.time() - cached_at < self.disk_ttl_seconds * (2 if stale_if_error else 1)
                     or size != data_info.st_size
                 ):
                     return None
@@ -92,27 +98,37 @@ class DiskImageCache:
                 os.utime(data_path, None, follow_symlinks=os.utime not in os.supports_follow_symlinks)
             except OSError:
                 logger.debug("无法更新图片缓存的最近访问时间", exc_info=True)
-            self._remember(url, data, media_type, now_monotonic)
+            if not stale_if_error:
+                self._remember(url, data, media_type, now_monotonic)
             return data, media_type
 
-    def put(self, url: str, data: bytes, media_type: str, *, now_monotonic: float) -> None:
-        """用新图片更新缓存，并在超出磁盘容量时淘汰旧副本。"""
+    def put(self, url: str, data: bytes, media_type: str, *, now_monotonic: float,
+            generation: int | None = None) -> None:
+        """用新图片更新缓存，忽略清理前发出的请求，并在超出容量时淘汰旧副本。"""
         with self._lock:
+            if generation is not None and generation != self.generation:
+                return
             self._remember(url, data, media_type, now_monotonic)
             try:
                 data_path, metadata_path = self._paths(url)
-                # 先撤下旧元数据，避免写入中断后新图片与旧元数据被当成一对。
-                metadata_path.unlink(missing_ok=True)
                 if len(data) > _DISK_IMAGE_MAX_BYTES:
+                    metadata_path.unlink(missing_ok=True)
                     data_path.unlink(missing_ok=True)
                     return
                 self.cache_dir.mkdir(parents=True, exist_ok=True)
-                self._atomic_write(data_path, data)
-                self._atomic_write(metadata_path, json.dumps({
+                if self.cache_dir.stat().st_mtime_ns != self._directory_mtime:
+                    self._disk_headroom = 0
+                # 先撤下旧元数据，避免写入中断后新图片与旧元数据被当成一对。
+                metadata_path.unlink(missing_ok=True)
+                metadata = json.dumps({
                     "media_type": media_type, "cached_at": time.time(), "size": len(data),
-                }).encode("utf-8"))
-                self._evict_disk()
+                }).encode("utf-8")
+                self._atomic_write(data_path, data)
+                self._atomic_write(metadata_path, metadata)
+                self._evict_disk(len(data) + len(metadata))
+                self._directory_mtime = self.cache_dir.stat().st_mtime_ns
             except (OSError, RuntimeError):
+                self._disk_headroom = 0
                 logger.debug("无法更新图片磁盘缓存", exc_info=True)
 
     def stats(self) -> dict[str, int]:
@@ -127,6 +143,8 @@ class DiskImageCache:
     def clear(self) -> tuple[int, int]:
         """清空热内存，并返回删除的磁盘文件数和释放字节数。"""
         with self._lock:
+            self.generation += 1
+            self._disk_headroom = 0
             self._memory.clear()
             cleared_files = freed_bytes = 0
             for path, info in self._disk_files().items():
@@ -193,11 +211,16 @@ class DiskImageCache:
         finally:
             temporary.unlink(missing_ok=True)
 
-    def _evict_disk(self) -> None:
-        """以图片文件的修改时间排序，成对删除并降至磁盘上限的 85% 以下。"""
+    def _evict_disk(self, written: int) -> None:
+        """已知剩余容量足够时直接记账，可能超限时才统计并淘汰旧图。"""
+        # 覆写也扣除完整写入量，因此剩余容量只会低估。
+        if written <= self._disk_headroom:
+            self._disk_headroom -= written
+            return
         files = self._disk_files()
         total = sum(info.st_size for info in files.values())
         if total <= self.disk_max_bytes:
+            self._disk_headroom = self.disk_max_bytes - total
             return
         oldest_first = sorted(
             files, key=lambda path: files.get(path.with_suffix(".bin"), files[path]).st_mtime_ns,
@@ -211,6 +234,7 @@ class DiskImageCache:
                     total -= info.st_size
             if total < self.disk_max_bytes * 0.85:
                 break
+        self._disk_headroom = max(0, self.disk_max_bytes - total)
 
 
 class ApiResponseCache(Generic[_Response]):
@@ -220,6 +244,44 @@ class ApiResponseCache(Generic[_Response]):
         """初始化指定容量的响应缓存。"""
         self.max_items = max_items
         self._entries: OrderedDict[tuple[str, Hashable], tuple[float, _Response]] = OrderedDict()
+        self._pending: dict[tuple[str, Hashable], asyncio.Task[_Response]] = {}
+
+    def refresh(
+        self, namespace: str, key: Hashable, fetch: Callable[[], Awaitable[tuple[_Response, int]]],
+    ) -> asyncio.Task[_Response]:
+        """为同一资源共用一次上游请求，成功后按返回的时效写入缓存。"""
+        cache_key = (namespace, key)
+        if pending := self._pending.get(cache_key):
+            return pending
+
+        async def load() -> _Response:
+            """取回并缓存完整响应。"""
+            result, ttl = await fetch()
+            self.set(namespace, key, result, ttl_seconds=ttl)
+            return result
+
+        def finished(task: asyncio.Task[_Response]) -> None:
+            """回收请求并记录后台刷新的异常。"""
+            self._pending.pop(cache_key, None)
+            if not task.cancelled() and (error := task.exception()):
+                logger.warning("接口缓存刷新失败（%s）", namespace, exc_info=error)
+
+        task = asyncio.create_task(load())
+        self._pending[cache_key] = task
+        task.add_done_callback(finished)
+        return task
+
+    async def stop_refreshes(self) -> None:
+        """停止并等待正在写入缓存的请求，随后可清理缓存或关闭数据库。"""
+        tasks = list(self._pending.values())
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    def pending(self, namespace: str, key: Hashable) -> asyncio.Task[_Response] | None:
+        """取得指定资源正在进行的刷新，供快照读者等待同一结果。"""
+        return self._pending.get((namespace, key))
 
     def get(self, namespace: str, key: Hashable) -> _Response | None:
         """返回仍有效的响应，并将命中项移到 LRU 末尾。"""
@@ -266,5 +328,9 @@ def api_cache_key(
     settings: AppSettings, *parameters: Hashable, provider_settings: tuple[str, ...] = (),
 ) -> tuple[Hashable, ...]:
     """将查询参数与代理、数据源配置摘要合并为缓存键。"""
-    configuration = json.dumps((settings.proxy_url, *provider_settings)).encode("utf-8")
-    return (settings.proxy_enabled, sha256(configuration).hexdigest(), *parameters)
+    address, enabled = settings.proxy_url, settings.proxy_enabled
+    if enabled and settings.proxy_follow_system:
+        address = settings.active_proxy_url
+        enabled = bool(address)
+    configuration = json.dumps((address, *provider_settings)).encode("utf-8")
+    return (enabled, sha256(configuration).hexdigest(), *parameters)

@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-    一键构建 EveryDownloader 独立 Windows MSI 安装包（含免 Python 后端 Sidecar）
+    一键构建 Every Downloader 独立 Windows MSI 安装包（含免 Python 后端 Sidecar）
 #>
 $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path

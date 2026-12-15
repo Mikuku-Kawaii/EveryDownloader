@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { api } from '@/api/client';
+import { clearAllViewCache } from '@/utils/viewCache';
 import type {
   AccentName,
   AppSettings,
@@ -24,29 +25,34 @@ import {
 } from '@/utils/theme';
 
 export type StageKey = MediaCategory;
-export type FilterStageKey = 'anime' | 'movie' | 'audio' | 'asmr' | 'streaming';
+export type FilterStageKey = keyof StageFilterValues;
 
 export interface StageFilterValues {
-  anime: { resolution: string; subtitle: string; sort: string };
-  movie: { quality: string; subLang: string; minSeeders: string };
-  audio: { audioQuality: string; genre: string; extra: string };
-  asmr: { lrcOnly: string; treePreset: string; sort: string };
-  streaming: { codec: string; audio: string; proxyPolicy: string };
+  wall: { updates: string; sort: string };
+  anime: { resolution: string; subtitle: string; minSeeders: string; sort: string };
+  movie: { source: string; quality: string; subSource: string; subLang: string; minSeeders: string; sort: string };
+  audio: { source: string; kind: string; audioQuality: string; genre: string; sort: string };
+  asmr: { lrcOnly: string; duration: string; sort: string; treePreset: string };
+  streaming: { tracks: string; codec: string; audio: string; proxyPolicy: string };
+  cloud: { validity: string; passcode: string; sort: string };
 }
 
 export const DEFAULT_STAGE_FILTERS: StageFilterValues = {
-  anime: { resolution: '全部规格', subtitle: '全部字幕', sort: '做种数优先' },
-  movie: { quality: '全部画质', subLang: '简英双语优先', minSeeders: '不限' },
-  audio: { audioQuality: '全部音质', genre: '全部类别', extra: '不限' },
-  asmr: { lrcOnly: '全部作品', treePreset: '仅 FLAC + LRC（跳过 WAV）', sort: '销量 / 热度优先' },
-  streaming: { codec: 'HEVC (H.265) 优先', audio: '杜比全景声 / Hi-Res 优先', proxyPolicy: '按站点规则自动分流' },
+  wall: { updates: '全部番剧', sort: '播出顺序' },
+  anime: { resolution: '全部规格', subtitle: '全部字幕', minSeeders: '不限', sort: '做种数优先' },
+  movie: { source: 'all', quality: '全部画质', subSource: 'all', subLang: '简英双语优先', minSeeders: '不限', sort: '相关度' },
+  audio: { source: 'all', kind: 'album', audioQuality: '全部音质', genre: '全部风格', sort: '来源推荐' },
+  asmr: { lrcOnly: '全部作品', duration: '不限时长', sort: '销量 / 热度优先', treePreset: 'FLAC + LRC' },
+  streaming: { tracks: '全部轨道', codec: 'HEVC (H.265)', audio: '最高音质 (Opus / Hi-Res)', proxyPolicy: '跟随全局代理' },
+  cloud: { validity: '全部状态', passcode: '不限提取码', sort: '来源推荐' },
 };
 
 export const DEFAULT_SETTINGS: AppSettings = {
   theme: readStoredThemePreference(),
   accent: readStoredAccentPreference(),
-  proxy_enabled: true,
-  proxy_url: 'http://127.0.0.1:7897',
+  proxy_enabled: false,
+  proxy_url: '',
+  proxy_follow_system: false,
   download_dir: 'Downloads',
   max_concurrent_tasks: 3,
   clipboard_sniff_enabled: true,
@@ -56,12 +62,16 @@ export const DEFAULT_SETTINGS: AppSettings = {
   qbit_url: 'http://127.0.0.1:8080',
   qbit_username: '',
   qbit_password: '',
+  qbit_path: '',
   slskd_url: 'http://127.0.0.1:5030',
   slskd_api_key: '',
   tmdb_api_key: '',
   bilibili_cookie: '',
   subhd_cookie: '',
   rss_interval_minutes: 30,
+  cloud_search_endpoint: 'https://pan.dr7786.top',
+  cloud_github_mirror: '',
+  cloud_auto_sniff: true,
 };
 
 interface ToastState {
@@ -71,7 +81,7 @@ interface ToastState {
   visible: boolean;
 }
 
-type SearchableStage = 'anime' | 'movie' | 'audio';
+type SearchableStage = 'anime' | 'movie' | 'audio' | 'asmr';
 
 interface AppState {
   backendOnline: boolean;
@@ -86,6 +96,7 @@ interface AppState {
   stageSearchNonces: Record<SearchableStage, number>;
   sniffResult: SniffResponse | null;
   pendingStreamUrl: string | null;
+  pendingCloudShare: { url: string; passcode?: string } | null;
 
   themePref: ThemePreference;
   resolvedTheme: 'light' | 'dark';
@@ -102,17 +113,21 @@ interface AppState {
   rssCollapsed: boolean;
 
   settings: AppSettings;
+  systemProxyAddress: string | null;
+  setSystemProxyAddress: (address: string) => void;
   engines: EngineStatus[];
 
   settingsDialogOpen: boolean;
-  settingsInitialTab: 'general' | 'engines' | 'integrations';
+  settingsInitialTab: 'general' | 'engines' | 'integrations' | 'cloud';
   asmrDialogWorkId: string | null;
   asmrDialogFallbackTitle: string | null;
   rssAddDialogOpen: boolean;
+  torrentDialogOpen: boolean;
+  torrentDialogInitialInput: string;
+  clipboardGrabNonce: number;
 
   toast: ToastState;
 
-  setBackendOnline: (online: boolean) => void;
   setWsConnected: (connected: boolean) => void;
   setActiveStage: (stage: StageKey) => void;
   setAudioBranch: (branch: 'albums' | 'asmr') => void;
@@ -120,6 +135,7 @@ interface AppState {
   submitStageSearch: (stage: SearchableStage, q: string) => void;
   setSniffResult: (res: SniffResponse | null) => void;
   setPendingStreamUrl: (url: string | null) => void;
+  setPendingCloudShare: (share: { url: string; passcode?: string } | null) => void;
 
   setThemePref: (pref: ThemePreference, persist?: boolean) => void;
   quickToggleTheme: () => void;
@@ -141,11 +157,13 @@ interface AppState {
   pauseAllTasks: () => Promise<void>;
   resumeAllTasks: () => Promise<void>;
   clearCompletedTasks: () => Promise<void>;
+  clearInactiveTasks: (deleteFiles: boolean) => Promise<void>;
 
-  loadInitialData: () => Promise<void>;
+  loadInitialData: (signal: AbortSignal) => Promise<void>;
   refreshRss: () => Promise<void>;
   toggleRssCollapsed: () => void;
   toggleRssEnabled: (id: string, enabled: boolean) => Promise<void>;
+  deleteRss: (id: string) => Promise<void>;
   syncRssNow: () => Promise<void>;
 
   saveSettings: (next: AppSettings) => Promise<boolean>;
@@ -176,11 +194,15 @@ interface AppState {
     launchAfterImport?: boolean,
   ) => Promise<{ ok: boolean; message: string }>;
 
-  openSettingsDialog: (tab?: 'general' | 'engines' | 'integrations') => void;
+  openSettingsDialog: (tab?: 'general' | 'engines' | 'integrations' | 'cloud') => void;
   setSettingsDialogOpen: (open: boolean) => void;
   openAsmrDialog: (workId: string, fallbackTitle?: string) => void;
   closeAsmrDialog: () => void;
   setRssAddDialogOpen: (open: boolean) => void;
+  openTorrentDialog: (initialInput?: string) => void;
+  closeTorrentDialog: () => void;
+  triggerClipboardGrab: () => void;
+  toggleClipboardSniff: () => Promise<void>;
 
   showToast: (message: string, level?: ToastState['level']) => void;
   hideToast: () => void;
@@ -196,11 +218,12 @@ export const useAppStore = create<AppState>((set, get) => ({
   activeStage: 'anime',
   audioBranch: 'albums',
 
-  stageInputs: { anime: '', movie: '', audio: '' },
-  stageSubmittedQueries: { anime: '', movie: '', audio: '' },
-  stageSearchNonces: { anime: 0, movie: 0, audio: 0 },
+  stageInputs: { anime: '', movie: '', audio: '', asmr: '' },
+  stageSubmittedQueries: { anime: '', movie: '', audio: '', asmr: '' },
+  stageSearchNonces: { anime: 0, movie: 0, audio: 0, asmr: 0 },
   sniffResult: null,
   pendingStreamUrl: null,
+  pendingCloudShare: null,
 
   themePref: DEFAULT_SETTINGS.theme,
   resolvedTheme: resolveTheme(DEFAULT_SETTINGS.theme),
@@ -223,6 +246,13 @@ export const useAppStore = create<AppState>((set, get) => ({
   rssCollapsed: false,
 
   settings: DEFAULT_SETTINGS,
+  systemProxyAddress: null,
+  setSystemProxyAddress: (address) => {
+    const { systemProxyAddress, settings } = get();
+    if (systemProxyAddress === address) return;
+    set({ systemProxyAddress: address });
+    if (systemProxyAddress !== null && settings.proxy_enabled && settings.proxy_follow_system) clearAllViewCache();
+  },
   engines: [],
 
   settingsDialogOpen: false,
@@ -230,10 +260,12 @@ export const useAppStore = create<AppState>((set, get) => ({
   asmrDialogWorkId: null,
   asmrDialogFallbackTitle: null,
   rssAddDialogOpen: false,
+  torrentDialogOpen: false,
+  torrentDialogInitialInput: '',
+  clipboardGrabNonce: 0,
 
   toast: { id: 0, message: '', level: 'info', visible: false },
 
-  setBackendOnline: (online) => set({ backendOnline: online }),
   setWsConnected: (connected) => set({ wsConnected: connected }),
   setActiveStage: (stage) => set({ activeStage: stage, sniffResult: null }),
   setAudioBranch: (branch) => set({ audioBranch: branch }),
@@ -241,6 +273,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   setStageInput: (stage, q) =>
     set((s) => ({
       stageInputs: { ...s.stageInputs, [stage]: q },
+      sniffResult: null,
     })),
 
   submitStageSearch: (stage, q) =>
@@ -252,13 +285,14 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   setSniffResult: (res) => set({ sniffResult: res }),
   setPendingStreamUrl: (url) => set({ pendingStreamUrl: url }),
+  setPendingCloudShare: (share) => set({ pendingCloudShare: share }),
 
   setThemePref: (pref, persist = true) => {
     const resolved = applyThemePreference(pref);
     const nextSettings = { ...get().settings, theme: pref };
     set({ themePref: pref, resolvedTheme: resolved, settings: nextSettings });
     if (persist && get().backendOnline) {
-      api.saveSettings(nextSettings).catch(() => {});
+      api.saveSettings({ theme: pref }).catch(() => {});
     }
   },
 
@@ -272,7 +306,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     const nextSettings = { ...get().settings, accent };
     set({ accent, settings: nextSettings });
     if (persist && get().backendOnline) {
-      api.saveSettings(nextSettings).catch(() => {});
+      api.saveSettings({ accent }).catch(() => {});
     }
   },
 
@@ -402,34 +436,45 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
-  loadInitialData: async () => {
+  clearInactiveTasks: async (deleteFiles) => {
     try {
-      const [health, settings, tasksRes, rssRes, enginesRes] = await Promise.all([
-        api.health(),
-        api.getSettings(),
-        api.listTasks(),
-        api.listRss(),
-        api.listEngines(),
-      ]);
+      const res = await api.clearInactiveTasks(deleteFiles);
+      const activeSet = new Set(['downloading', 'resolving', 'postprocessing']);
+      set((s) => ({
+        tasks: s.tasks.filter((t) => activeSet.has(t.status)),
+      }));
+      if (res.removed === 0) {
+        get().showToast('没有可删除的非下载中任务');
+      } else {
+        const fileHint = deleteFiles && res.deleted_files > 0 ? `，已删除 ${res.deleted_files} 处源文件` : '';
+        const keepHint = res.skipped_active > 0 ? `（保留 ${res.skipped_active} 项下载中）` : '';
+        get().showToast(`已删除 ${res.removed} 项任务${fileHint}${keepHint}`, 'success');
+      }
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : '清空队列失败', 'error');
+    }
+  },
 
+  loadInitialData: async (signal) => {
+    if (!get().backendOnline) {
+      const health = await api.health(signal);
+      if (health.status !== 'ok') throw new Error('本地服务正在启动');
+      const settings = await api.getSettings(signal);
+      signal.throwIfAborted();
       const resolved = applyThemePreference(settings.theme);
       applyAccentPreference(settings.accent);
-
       set({
-        backendOnline: health.status === 'ok',
-        settings,
-        themePref: settings.theme,
-        resolvedTheme: resolved,
-        accent: settings.accent,
-        tasks: tasksRes.tasks,
-        taskSummary: tasksRes.summary,
-        rssList: rssRes.items,
-        rssIntervalMinutes: rssRes.interval_minutes,
-        engines: enginesRes.engines,
+        backendOnline: true, settings, themePref: settings.theme, resolvedTheme: resolved, accent: settings.accent,
       });
-    } catch {
-      set({ backendOnline: false });
+      void get().refreshRss();
+      void get().refreshEngines();
     }
+
+    // 首页已经可以加载。若实时快照或用户操作先更新了队列，以更新后的队列为准。
+    const previousTasks = get().tasks;
+    const tasksRes = await api.listTasks(signal);
+    signal.throwIfAborted();
+    if (get().tasks === previousTasks) get().applyTasksSnapshot(tasksRes.tasks, tasksRes.summary);
   },
 
   refreshRss: async () => {
@@ -458,6 +503,16 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
+  deleteRss: async (id) => {
+    try {
+      await api.deleteRss(id);
+      set((s) => ({ rssList: s.rssList.filter((item) => item.id !== id) }));
+      get().showToast('已删除该 RSS 追番订阅', 'info');
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : '删除订阅失败', 'error');
+    }
+  },
+
   syncRssNow: async () => {
     try {
       const res = await api.syncRss();
@@ -469,12 +524,11 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   saveSettings: async (next) => {
-    const resolved = applyThemePreference(next.theme);
-    applyAccentPreference(next.accent);
-    set({ settings: next, themePref: next.theme, resolvedTheme: resolved, accent: next.accent });
     try {
       const saved = await api.saveSettings(next);
-      set({ settings: saved });
+      const resolved = applyThemePreference(saved.theme);
+      applyAccentPreference(saved.accent);
+      set({ settings: saved, themePref: saved.theme, resolvedTheme: resolved, accent: saved.accent });
       get().showToast('设置已保存至本地数据库', 'success');
       return true;
     } catch (err) {
@@ -484,13 +538,16 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   toggleProxyQuick: async () => {
-    const cur = get().settings;
-    const next: AppSettings = { ...cur, proxy_enabled: !cur.proxy_enabled };
-    set({ settings: next });
+    const { backendOnline, settings } = get();
+    if (!backendOnline) return;
     try {
-      await api.saveSettings(next);
+      const saved = await api.saveSettings({
+        proxy_enabled: !settings.proxy_enabled,
+        proxy_follow_system: settings.proxy_follow_system || !settings.proxy_url.trim(),
+      });
+      set((s) => ({ settings: { ...s.settings, proxy_enabled: saved.proxy_enabled, proxy_follow_system: saved.proxy_follow_system } }));
       get().showToast(
-        next.proxy_enabled ? `已开启本地代理 (${next.proxy_url})` : '已切换为直连模式',
+        saved.proxy_enabled ? (saved.proxy_follow_system ? '已切换为跟随系统代理' : '已启用手动代理') : '已切换为直连模式',
         'info',
       );
     } catch (err) {
@@ -500,8 +557,9 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   refreshEngines: async () => {
     try {
+      const previous = get().engines;
       const res = await api.listEngines();
-      set({ engines: res.engines });
+      if (get().engines === previous) set({ engines: res.engines });
     } catch {
       // 静默
     }
@@ -614,6 +672,10 @@ export const useAppStore = create<AppState>((set, get) => ({
       });
       set((s) => ({
         engines: s.engines.map((e) => (e.name === res.engine.name ? res.engine : e)),
+        settings:
+          res.ok && res.engine.name === 'qBittorrent'
+            ? { ...s.settings, qbit_path: res.engine.path || executablePath }
+            : s.settings,
       }));
       get().showToast(res.message, res.ok ? 'success' : 'warn');
       return { ok: res.ok, message: res.message };
@@ -633,6 +695,26 @@ export const useAppStore = create<AppState>((set, get) => ({
   closeAsmrDialog: () => set({ asmrDialogWorkId: null, asmrDialogFallbackTitle: null }),
 
   setRssAddDialogOpen: (open) => set({ rssAddDialogOpen: open }),
+
+  openTorrentDialog: (initialInput = '') =>
+    set({ torrentDialogOpen: true, torrentDialogInitialInput: initialInput }),
+
+  closeTorrentDialog: () => set({ torrentDialogOpen: false, torrentDialogInitialInput: '' }),
+
+  triggerClipboardGrab: () => set((s) => ({ clipboardGrabNonce: s.clipboardGrabNonce + 1 })),
+
+  toggleClipboardSniff: async () => {
+    const cur = get().settings;
+    const next = { ...cur, clipboard_sniff_enabled: !cur.clipboard_sniff_enabled };
+    set({ settings: next });
+    const ok = await get().saveSettings(next);
+    if (ok) {
+      get().showToast(
+        next.clipboard_sniff_enabled ? '已开启剪贴板自动抓取' : '已关闭剪贴板自动抓取',
+        'info',
+      );
+    }
+  },
 
   showToast: (message, level = 'info') => {
     const id = ++toastSeq;

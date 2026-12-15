@@ -1,8 +1,16 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ChevronUp, FolderOpen, Pause, Play, RotateCcw, Trash2 } from 'lucide-react';
 import { openPathInExplorer } from '@/api/client';
 import { useAppStore } from '@/store/useAppStore';
 import type { DownloadTask } from '@/types/api';
+
+const TASK_STATUSES: Record<DownloadTask['status'], string> = {
+  queued: '排队中', resolving: '解析中', downloading: '下载中', postprocessing: '后处理中',
+  paused: '已暂停', completed: '已完成', failed: '失败', cancelled: '已取消',
+};
+const TASK_CATEGORIES: Record<DownloadTask['category'], string> = {
+  anime: '动画', movie: '电影', audio: '音频', streaming: '流媒体', cloud: '网盘',
+};
 
 function statusBadgeClass(status: DownloadTask['status']): string {
   switch (status) {
@@ -27,7 +35,7 @@ function statusRightText(task: DownloadTask): string {
     case 'paused':
       return `已暂停 · ${pct}`;
     case 'failed':
-      return '下载异常';
+      return task.save_path ? '后处理失败' : '下载异常';
     case 'postprocessing':
       return `后处理中 · ${pct}`;
     case 'resolving':
@@ -87,7 +95,15 @@ export function TransferDock() {
   const pauseAllTasks = useAppStore((s) => s.pauseAllTasks);
   const resumeAllTasks = useAppStore((s) => s.resumeAllTasks);
   const clearCompletedTasks = useAppStore((s) => s.clearCompletedTasks);
+  const clearInactiveTasks = useAppStore((s) => s.clearInactiveTasks);
   const showToast = useAppStore((s) => s.showToast);
+
+  const [clearConfirmOpen, setClearConfirmOpen] = useState(false);
+  const [deleteSourceFiles, setDeleteSourceFiles] = useState(false);
+  const [clearingAll, setClearingAll] = useState(false);
+  const [taskTerm, setTaskTerm] = useState('');
+  const [taskStatus, setTaskStatus] = useState('');
+  const [taskCategory, setTaskCategory] = useState('');
 
   // 点击外部画布或按 Esc 自动收起传输坞
   useEffect(() => {
@@ -114,8 +130,37 @@ export function TransferDock() {
     tasks.find((t) => ['downloading', 'postprocessing', 'resolving', 'queued'].includes(t.status)) ??
     tasks[0] ??
     null;
+  const headlineStatus = leadTask
+    ? `${summary.active_count} 项进行中 · ${Math.round(leadTask.progress)}%`
+    : `磁盘剩余 ${summary.free_disk_text}`;
 
   const hasCompleted = tasks.some((t) => t.status === 'completed' || t.status === 'cancelled');
+  const needle = taskTerm.trim().normalize('NFKC').toLocaleLowerCase();
+  const filtered = Boolean(needle || taskStatus || taskCategory);
+  const visibleTasks = filtered ? tasks.filter((task) => (!taskStatus || task.status === taskStatus) &&
+    (!taskCategory || task.category === taskCategory) &&
+    `${task.title} ${task.provider} ${task.engine_badge}`.normalize('NFKC').toLocaleLowerCase().includes(needle)) : tasks;
+  const inactiveCount = tasks.filter(
+    (t) => !['downloading', 'resolving', 'postprocessing'].includes(t.status),
+  ).length;
+
+  useEffect(() => {
+    if (!expanded) {
+      setClearConfirmOpen(false);
+      setDeleteSourceFiles(false);
+    }
+  }, [expanded]);
+
+  const handleConfirmClearAll = async () => {
+    setClearingAll(true);
+    try {
+      await clearInactiveTasks(deleteSourceFiles);
+      setClearConfirmOpen(false);
+      setDeleteSourceFiles(false);
+    } finally {
+      setClearingAll(false);
+    }
+  };
 
   const handleOpenFolder = async (savePath: string | null) => {
     if (!savePath) return;
@@ -159,6 +204,16 @@ export function TransferDock() {
                 </button>
                 <button
                   type="button"
+                  className="ml-button sm danger-ghost"
+                  onClick={() => setClearConfirmOpen((v) => !v)}
+                  disabled={inactiveCount === 0}
+                  title="删除除正在下载外的所有任务"
+                >
+                  <Trash2 style={{ width: 13, height: 13 }} />
+                  <span>清空队列</span>
+                </button>
+                <button
+                  type="button"
                   className="ml-button sm ghost"
                   onClick={() => void resumeAllTasks()}
                   disabled={!tasks.some((t) => t.status === 'paused')}
@@ -179,6 +234,74 @@ export function TransferDock() {
               </div>
             </div>
 
+            {clearConfirmOpen && inactiveCount > 0 && (
+              <div
+                className="view-swap-enter"
+                style={{
+                  padding: '9px 16px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 12,
+                  flexWrap: 'wrap',
+                  background: 'var(--ed-status-danger-bg)',
+                  borderBottom: '1px solid var(--ed-border-subtle)',
+                  fontSize: 12,
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: 14, flexWrap: 'wrap' }}>
+                  <strong style={{ color: 'var(--ed-status-danger)' }}>
+                    将删除除正在下载外的 {inactiveCount} 项任务
+                  </strong>
+                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, cursor: 'pointer', color: 'var(--ed-text-primary)' }}>
+                    <input
+                      type="checkbox"
+                      checked={deleteSourceFiles}
+                      onChange={(e) => setDeleteSourceFiles(e.target.checked)}
+                    />
+                    <span>同时删除已下载的源文件</span>
+                  </label>
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <button
+                    type="button"
+                    className="ml-button sm"
+                    disabled={clearingAll}
+                    onClick={() => {
+                      setClearConfirmOpen(false);
+                      setDeleteSourceFiles(false);
+                    }}
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="button"
+                    className="ml-button sm primary"
+                    style={{ background: 'var(--ed-status-danger)', borderColor: 'var(--ed-status-danger)' }}
+                    disabled={clearingAll}
+                    onClick={() => void handleConfirmClearAll()}
+                  >
+                    {clearingAll ? '清空中…' : '确认删除'}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {tasks.length > 0 && <div className="search-with-label dock-search">
+              <label>查找任务 <input type="search" value={taskTerm} onChange={(e) => setTaskTerm(e.target.value)} placeholder="标题、来源或引擎" /></label>
+              <label>任务状态 <select value={taskStatus} onChange={(e) => setTaskStatus(e.target.value)}>
+                <option value="">全部状态</option>
+                {Object.entries(TASK_STATUSES).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+              </select></label>
+              <label>媒体分类 <select value={taskCategory} onChange={(e) => setTaskCategory(e.target.value)}>
+                <option value="">全部分类</option>
+                {Object.entries(TASK_CATEGORIES).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+              </select></label>
+              {filtered && <><span role="status">显示 {visibleTasks.length} 项</span>
+                <button type="button" className="ml-button sm ghost" onClick={() => {
+                  setTaskTerm(''); setTaskStatus(''); setTaskCategory('');
+                }}>重置筛选</button></>}
+            </div>}
             <div className="dock-task-list">
               {tasks.length === 0 ? (
                 <div className="empty-state" style={{ padding: '22px 12px' }}>
@@ -186,32 +309,29 @@ export function TransferDock() {
                   <small style={{ fontSize: 12 }}>在上方任意便签页点击下载，或直接粘贴链接即粘即下</small>
                 </div>
               ) : (
-                tasks.map((task) => {
+                !visibleTasks.length ? <div className="empty-state">没有符合条件的传输任务</div> : visibleTasks.map((task) => {
                   const isActive = ['queued', 'resolving', 'downloading', 'postprocessing'].includes(task.status);
+                  const statusText = statusRightText(task);
+                  const detail = task.error_message || task.detail_text ||
+                    (task.save_path ? `归档路径：${task.save_path}` : '正在准备下载目录');
                   return (
                     <div key={task.id} className="dock-task-item">
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
-                          <span className={`badge dot ${statusBadgeClass(task.status)}`}>{task.engine_badge}</span>
-                          <strong
-                            style={{
-                              fontSize: 12.5,
-                              whiteSpace: 'nowrap',
-                              overflow: 'hidden',
-                              textOverflow: 'ellipsis',
-                            }}
-                            title={task.title}
-                          >
+                      <div className="dock-task-header">
+                        <div className="dock-task-identity">
+                          <span className={`badge dot ${statusBadgeClass(task.status)}`} title={task.engine_badge}>
+                            <span className="dock-ellipsis">{task.engine_badge}</span>
+                          </span>
+                          <strong className="dock-ellipsis" title={task.title}>
                             {task.title}
                           </strong>
                         </div>
 
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
-                          <span className="mono" style={{ fontSize: 12, color: 'var(--ed-text-secondary)', marginRight: 4 }}>
-                            {statusRightText(task)}
-                          </span>
+                        <span className="dock-task-status dock-ellipsis mono" title={statusText}>
+                          {statusText}
+                        </span>
 
-                          {task.save_path && task.status === 'completed' && (
+                        <div className="dock-task-actions">
+                          {task.save_path && (task.status === 'completed' || task.status === 'failed') && (
                             <button
                               type="button"
                               className="icon-btn-30"
@@ -274,8 +394,8 @@ export function TransferDock() {
 
                       <BenchoProgressBar progress={task.progress} status={task.status} />
 
-                      <div style={{ fontSize: 11.5, color: task.status === 'failed' ? 'var(--ed-status-danger)' : 'var(--ed-text-muted)' }}>
-                        {task.error_message || task.detail_text || (task.save_path ? `归档路径：${task.save_path}` : '正在准备下载目录')}
+                      <div className="dock-ellipsis" title={detail} style={{ fontSize: 11.5, color: task.status === 'failed' ? 'var(--ed-status-danger)' : 'var(--ed-text-muted)' }}>
+                        {detail}
                       </div>
                     </div>
                   );
@@ -298,17 +418,15 @@ export function TransferDock() {
             }
           }}
         >
-          <span className={`badge dot ${summary.active_count > 0 ? 'success' : ''}`}>
-            ↓ {summary.total_speed_text}
+          <span className={`badge dot ${summary.active_count > 0 ? 'success' : ''}`} title={summary.total_speed_text}>
+            <span className="dock-ellipsis">↓ {summary.total_speed_text}</span>
           </span>
 
           <div className="dock-headline">
             <div className="dock-headline-top">
-              <strong>{leadTask ? leadTask.title : '传输坞空闲 · 等待下载任务'}</strong>
-              <span className="mono" style={{ color: 'var(--ed-text-muted)', flexShrink: 0 }}>
-                {leadTask
-                  ? `${summary.active_count} 项进行中 · ${Math.round(leadTask.progress)}%`
-                  : `磁盘剩余 ${summary.free_disk_text}`}
+              <strong className="dock-ellipsis" title={leadTask?.title}>{leadTask ? leadTask.title : '传输坞空闲 · 等待下载任务'}</strong>
+              <span className="dock-ellipsis mono" title={headlineStatus}>
+                {headlineStatus}
               </span>
             </div>
             <BenchoProgressBar
@@ -318,10 +436,12 @@ export function TransferDock() {
             />
           </div>
 
-          <span className="ml-button sm" aria-hidden="true">
+          <span className="dock-expand-hint" aria-hidden="true">
             <span>{expanded ? '收起队列' : '展开队列'}</span>
             <ChevronUp
               style={{
+                width: 14,
+                height: 14,
                 transition: 'transform 200ms ease',
                 transform: expanded ? 'rotate(180deg)' : 'rotate(0deg)',
               }}

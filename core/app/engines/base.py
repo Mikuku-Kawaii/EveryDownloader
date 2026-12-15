@@ -68,6 +68,8 @@ def validate_download_response(response: httpx.Response, target: Path, url: str)
         target.suffix.lower() in _MEDIA_SUFFIXES or Path(unquote(urlsplit(url).path)).suffix.lower() in _MEDIA_SUFFIXES
     )):
         raise EngineError("下载源返回了网页或人机验证，请检查 Cookie、代理设置或更换下载源")
+    if response.status_code in (202, 204, 205):
+        raise EngineError(f"下载源尚未返回文件（HTTP {response.status_code}），请稍后重试或重新获取链接")
 
 
 class BaseEngine(ABC):

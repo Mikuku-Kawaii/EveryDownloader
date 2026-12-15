@@ -15,6 +15,7 @@ from io import BytesIO
 from pathlib import Path
 from time import monotonic
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from urllib.parse import parse_qs
 
 import httpx
@@ -55,6 +56,21 @@ class Progress:
         self.updates.append(update)
         if update.downloaded_bytes or update.speed_bps:
             self.started.set()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="复现 Windows 版 aria2 的路径限制")
+def test_aria2_short_directory_retries_metadata_and_keeps_partial_files(tmp_path):
+    """新任务和只留下种子的失败任务使用短目录，有实际下载进度的旧任务仍可续传。"""
+    settings = AppSettings(download_dir=str(tmp_path))
+    task = make_task(EngineType.ARIA2).model_copy(update={"title": "长标题" * 28})
+    short = tmp_path / task.id
+    old = task_directory(task, settings, legacy=True)
+    assert task_directory(task, settings) == short
+    old.mkdir()
+    (old / "source.torrent").write_bytes(b"meta")
+    assert task_directory(task, settings) == short
+    (old / "episode.mkv.aria2").write_bytes(b"partial")
+    assert task_directory(task, settings) == old
 
 
 @pytest.mark.asyncio
@@ -162,6 +178,25 @@ async def test_http_download_rejects_challenge_pages(tmp_path, engine_class, sta
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("engine_class", [BasicHttpTreeEngine, HttpTreeEngine])
+@pytest.mark.parametrize("status", [202, 204, 205])
+async def test_http_download_waits_for_file_response(tmp_path, engine_class, status):
+    """文件尚未就绪的成功状态不能写成成品，之后的正常响应能重试。"""
+    settings = AppSettings(download_dir=str(tmp_path))
+    task = make_task()
+    url = "https://media.example/track.flac"
+    payload = {"url": url}
+    with respx.mock as mock:
+        route = mock.get(url).respond(status, content=b"pending" if status == 202 else b"")
+        with pytest.raises(EngineError, match=str(status)):
+            await engine_class().download(task, payload, {}, settings, Progress(), asyncio.Event(), asyncio.Event())
+        assert not any(path.is_file() for path in tmp_path.rglob("*"))
+        route.respond(200, content=b"media")
+        path = await engine_class().download(task, payload, {}, settings, Progress(), asyncio.Event(), asyncio.Event())
+        assert path.read_bytes() == b"media"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("engine_class", [BasicHttpTreeEngine, HttpTreeEngine])
 @pytest.mark.parametrize(("body", "message"), [(b"abc", "不完整"), (b"abcdefg", "超出")])
 async def test_http_download_checks_declared_size_against_body(tmp_path, engine_class, body, message):
     """缺少 Content-Length 时仍核对实际收到的字节数。"""
@@ -235,7 +270,31 @@ async def test_http_tree_rejects_unsafe_paths_before_downloading(tmp_path, paths
 
 
 @pytest.mark.asyncio
-async def test_aria2_rpc_resume_and_cancel(tmp_path):
+async def test_aria2_local_reports_magnet_wait_and_exact_payload_bytes(tmp_path, monkeypatch):
+    """本地磁链没有百分比时也报告等待状态，下载结束补齐最后的字节数。"""
+    engine = Aria2Engine(EngineManager(tmp_path))
+    monkeypatch.setattr(engine, "require_binary", lambda: tmp_path / "aria2c")
+    progress = Progress()
+
+    async def transfer(args, output, name, consume):
+        assert "--human-readable=false" in args
+        await consume("[#aabbcc 0B/0B CN:0 SD:0 DL:0B]")
+        await consume("[#abcd12 0B/655360B(0%) CN:0 SD:0 DL:0B]")
+        await consume("[#abcd12 163840B/655360B(25%) CN:3 SD:1 DL:164004B ETA:2s]")
+
+    monkeypatch.setattr("app.engines.aria2_engine.run_cli", transfer)
+    await engine._download_local("magnet:?xt=urn:btih:" + "ab" * 20, tmp_path, AppSettings(), progress)
+    metadata, idle, active, done = progress.updates
+    assert metadata.speed_bps == 0 and "元数据" in metadata.detail_text
+    assert idle.total_bytes == 655360 and "寻找可用节点" in idle.detail_text
+    assert active.downloaded_bytes == 163840 and active.speed_bps == 164004 and active.progress == 25
+    assert "3 个节点" in active.detail_text and "1 个做种" in active.detail_text
+    assert done.downloaded_bytes == done.total_bytes == 655360
+
+
+@pytest.mark.asyncio
+async def test_aria2_rpc_resume_and_cancel(tmp_path, monkeypatch):
+    monkeypatch.setattr("app.engines.aria2_engine._POLL_SECONDS", 0.01)
     settings = AppSettings(download_dir=str(tmp_path), aria2_rpc_secret="rpc-test-secret")
     engine = Aria2Engine(EngineManager(tmp_path / "bin"))
     task = make_task(EngineType.ARIA2)
@@ -262,7 +321,7 @@ async def test_aria2_rpc_resume_and_cancel(tmp_path):
             assert params[0] == gid
         if method == "aria2.tellStatus":
             if state is None:
-                return httpx.Response(200, json={"error": {"code": 1, "message": f"GID {gid} is not found"}})
+                return httpx.Response(400, json={"error": {"code": 1, "message": f"GID {gid} is not found"}})
             return httpx.Response(200, json={"result": {
                 "status": state, "totalLength": "20", "completedLength": "10",
                 "downloadSpeed": "5", "files": [{"path": str(output / "track.flac")}],
@@ -277,22 +336,61 @@ async def test_aria2_rpc_resume_and_cancel(tmp_path):
 
     with respx.mock as mock:
         mock.post(settings.aria2_rpc_url).mock(side_effect=rpc)
-        for signal in ("pause", "cancel"):
+        for signal in ("external", "pause", "cancel"):
             progress = Progress()
             async with asyncio.timeout(4):
                 worker = asyncio.create_task(engine.download(
                     task, {"magnet": url}, {}, settings, progress, asyncio.Event(), asyncio.Event(),
                 ))
                 await progress.started.wait()
-                await getattr(engine, signal)(task.id)
+                if signal == "external":
+                    state = "paused"
+                else:
+                    await getattr(engine, signal)(task.id)
                 with pytest.raises(asyncio.CancelledError):
                     await worker
             assert progress.updates[0].progress == 50
             assert progress.updates[0].speed_bps == 5
             assert progress.updates[0].eta_seconds == 2
+            if signal == "external":
+                assert progress.updates[-1].status_hint == "paused" and progress.updates[-1].speed_bps == 0
     assert methods.count("aria2.addUri") == 1
     assert {"aria2.pause", "aria2.unpause", "aria2.remove"} <= set(methods)
     assert state == "removed"
+
+
+@pytest.mark.asyncio
+async def test_aria2_lost_submission_reply_does_not_start_a_second_download(tmp_path, monkeypatch):
+    """RPC 入队回执丢失时保留固定 GID 供重试接管，避免本地进程重复写盘。"""
+    settings = AppSettings(download_dir=str(tmp_path))
+    engine = Aria2Engine(EngineManager(tmp_path / "bin"))
+    monkeypatch.setattr(engine.manager, "find_binary", lambda _: tmp_path / "aria2c.exe")
+    local = AsyncMock()
+    monkeypatch.setattr(engine, "_download_local", local)
+    accepted = []
+
+    def upstream(request):
+        """模拟服务端接受任务后断开连接。"""
+        body = json.loads(request.content)
+        if body["method"] == "aria2.getVersion":
+            return httpx.Response(200, json={"result": {"version": "1.37.0"}})
+        if body["method"] == "aria2.addUri":
+            accepted.append(body["params"][-1]["gid"])
+            raise httpx.ReadError("回执丢失", request=request)
+        if accepted:
+            return httpx.Response(200, json={"result": {"status": "paused"}})
+        return httpx.Response(400, json={"error": {"code": 1, "message": "GID is not found"}})
+
+    task = make_task(EngineType.ARIA2)
+    with respx.mock as mock:
+        mock.post(settings.aria2_rpc_url).mock(side_effect=upstream)
+        with pytest.raises(EngineError, match="RPC"):
+            await engine.download(
+                task, {"url": "https://example.test/audio.flac"}, {}, settings, Progress(),
+                asyncio.Event(), asyncio.Event(),
+            )
+    assert accepted == [engine._gid(task.id)]
+    local.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -332,6 +430,7 @@ async def test_qbit_webui_v2_tag_login_and_resume(tmp_path):
         values = parse_qs(request.content.decode())
         assert values["tags"] == [tag] and values["savepath"] == [str(output)] and values["urls"] == [url]
         assert values["autoTMM"] == ["false"]
+        assert values["paused"] == values["stopped"] == ["false"]
         state = "downloading"
         return httpx.Response(200, text="Ok.")
 
@@ -462,6 +561,49 @@ def test_ytdlp_presets_and_single_video(tmp_path, quality, selector_parts, episo
     assert selector != quality and all(part in selector for part in selector_parts)
     assert ("-x" in args) == (quality in {"audio_only", "audio"})
     assert "--no-playlist" in args and not {"-I", "--playlist-items"}.intersection(args)
+
+
+def test_ytdlp_single_video_format_appends_bestaudio_and_mp4_merge(tmp_path):
+    """非纯音频任务传入单个纯视频轨道 ID 时自动补齐 +bestaudio 并合并为 MP4。"""
+    engine = YtDlpEngine(EngineManager(tmp_path / "bin"))
+    video_args = engine.build_command(
+        Path("yt-dlp"), "https://youtu.be/aBcDeFg1234", tmp_path,
+        {"quality_id": "137"}, {}, AppSettings(),
+    )
+    assert video_args[video_args.index("-f") + 1] == "137+bestaudio/137"
+    assert video_args[video_args.index("--merge-output-format") + 1] == "mp4"
+
+    paired_args = engine.build_command(
+        Path("yt-dlp"), "https://youtu.be/aBcDeFg1234", tmp_path,
+        {"quality_id": "401+bestaudio/401"}, {}, AppSettings(),
+    )
+    assert paired_args[paired_args.index("-f") + 1] == "401+bestaudio/401"
+    assert paired_args[paired_args.index("--merge-output-format") + 1] == "mp4"
+
+    audio_args = engine.build_command(
+        Path("yt-dlp"), "https://youtu.be/aBcDeFg1234", tmp_path,
+        {"quality_id": "251"}, {"audio_only": True}, AppSettings(),
+    )
+    assert audio_args[audio_args.index("-f") + 1] == "251"
+    assert "--merge-output-format" not in audio_args
+
+
+def test_bt_engines_extract_torrent_base64():
+    """aria2 与 qBittorrent 均可校验并解析前端上传的 .torrent Base64 载荷。"""
+    import base64
+
+    raw = b"d8:announce15:http://t.local/e"
+    b64 = base64.b64encode(raw).decode("ascii")
+    assert Aria2Engine._extract_torrent_base64({"torrent_base64": b64}) == b64
+    assert Aria2Engine._extract_torrent_base64({}) is None
+    with pytest.raises(EngineError, match="无效"):
+        Aria2Engine._extract_torrent_base64({"torrent_base64": "!!!not-base64!!!"})
+
+    fname, decoded = QbitEngine._extract_torrent_file({
+        "torrent_base64": b64, "torrent_filename": "demo",
+    })
+    assert fname == "demo.torrent" and decoded == raw
+    assert QbitEngine._extract_torrent_file({}) is None
 
 
 def test_bbdown_command_and_progress(tmp_path):
@@ -620,7 +762,7 @@ def _zip_asset(entries):
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("name", "repo", "tag", "filename", "version", "flag"), [
     ("aria2c", "aria2/aria2", "release-1.37.0", "aria2-1.37.0-win-64bit-build1.zip", "1.37.0", "--version"),
-    ("BBDown", "nilaoda/BBDown", "1.6.3", "BBDown_1.6.3_20240814_win-x64.zip", "1.6.3", "--version"),
+    ("BBDown", "nilaoda/BBDown", "1.6.3", "BBDown_1.6.3_20240814_win-x64.zip", "1.6.3", "--help"),
     ("ffmpeg", "GyanD/codexffmpeg", "8.1.1", "ffmpeg-8.1.1-essentials_build.zip", "8.1.1", "-version"),
     ("ffmpeg", "GyanD/codexffmpeg", "2025-12-02", "ffmpeg-2025-12-02-essentials_build.zip", "2025-12-02", "-version"),
     ("slskd", "slskd/slskd", "0.26.2", "slskd-0.26.2-win-x64.zip", "0.26.2", "--version"),

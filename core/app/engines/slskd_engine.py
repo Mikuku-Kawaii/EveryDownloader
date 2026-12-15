@@ -19,7 +19,7 @@ from app.engines.manager import ManagedEngine, finish, result_path
 
 _POLL_SECONDS = 1.0
 _SETUP = "无法连接 slskd，请在设置中检查服务地址和 API 密钥"
-_DESTINATION = "请将 slskd 的下载目录配置在 EveryDownloader 下载目录内，并确保 Sidecar 可以访问"
+_DESTINATION = "请将 slskd 的下载目录配置在 Every Downloader 下载目录内，并确保 Sidecar 可以访问"
 
 
 class SlskdEngine(ManagedEngine):
