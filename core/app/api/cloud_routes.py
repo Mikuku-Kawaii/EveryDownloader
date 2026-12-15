@@ -284,7 +284,8 @@ async def resource_search(
         raise ApiError(422, "INVALID_CLOUD_PLATFORM", "请选择有效的资源平台。")
     settings = await services.db.get_settings()
     if selected in LIBRARIES:
-        return await _library(services, settings, refresh, selected, keyword)
+        library = await _library(services, settings, refresh, selected, keyword)
+        return library.model_copy(update={"items": _covers(request, services, library.items)})
     primary = _resources(services, settings, refresh, ("search", keyword, selected), CloudSearchResponse(),
                          lambda: search_resources(settings, keyword, selected, refresh=refresh))
     extras = [_library(services, settings, refresh, p, keyword) for p in LIBRARIES] if selected == "all" else []

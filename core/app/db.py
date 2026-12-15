@@ -2,18 +2,30 @@
 
 import asyncio
 import json
+import logging
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from time import time
-from typing import Any
+from typing import Any, Literal
 from uuid import uuid4
 
 import aiosqlite
 from pydantic import SecretStr
 
-from app.core.models import AppSettings, CloudFavorite, CloudHistoryEntry, DownloadTask, RssSubscription, TaskStatus
-from app.core.music_credentials import PERSISTENT, crypt_session
+from app.core.models import (
+    SENSITIVE_SETTING_FIELDS,
+    AppSettings,
+    CloudFavorite,
+    CloudHistoryEntry,
+    DownloadTask,
+    RssSubscription,
+    TaskStatus,
+)
+from app.core.vault import PERSISTENT, VaultError, crypt_bytes, decrypt_secret, encrypt_secret, needs_migration
+
+logger = logging.getLogger(__name__)
 
 
 _SCHEMA = """
@@ -37,12 +49,23 @@ CREATE TABLE IF NOT EXISTS tasks (
     detail_text TEXT NOT NULL,
     save_path TEXT,
     error_message TEXT,
+    error_code TEXT,
+    recovery_action TEXT,
+    sub_files TEXT NOT NULL DEFAULT '[]',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     payload_json TEXT NOT NULL,
     options_json TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS tasks_status_created_idx ON tasks(status, created_at, id);
+CREATE TABLE IF NOT EXISTS task_artifacts (
+    task_id TEXT NOT NULL,
+    path TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('staging', 'archived')),
+    PRIMARY KEY (task_id, path, kind),
+    FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS task_artifacts_path_idx ON task_artifacts(path);
 CREATE TABLE IF NOT EXISTS settings (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     settings_json TEXT NOT NULL
@@ -50,6 +73,11 @@ CREATE TABLE IF NOT EXISTS settings (
 CREATE TABLE IF NOT EXISTS rss_subscriptions (
     id TEXT PRIMARY KEY,
     subscription_json TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS rss_seen_entries (
+    entry_key TEXT PRIMARY KEY,
+    state TEXT NOT NULL,
+    updated_at REAL NOT NULL
 );
 CREATE TABLE IF NOT EXISTS music_accounts (
     provider TEXT PRIMARY KEY,
@@ -125,8 +153,15 @@ class CloudAccountRecord:
 
     @classmethod
     def from_row(cls, row: aiosqlite.Row) -> "CloudAccountRecord":
-        """将 SQLite 布尔标记转换为账号记录。"""
-        return cls(**{**dict(row), "is_default": bool(row["is_default"])})
+        """将 SQLite 布尔标记与加密凭证转换为内存账号记录。"""
+        data = dict(row)
+        raw_cred = data.get("credential", "")
+        try:
+            credential = decrypt_secret(raw_cred)
+        except VaultError:
+            logger.warning("网盘账号 %s 的本地凭证无法解密", data.get("id"))
+            credential = ""
+        return cls(**{**data, "credential": credential, "is_default": bool(data["is_default"])})
 
 
 class Database:
@@ -136,6 +171,7 @@ class Database:
         self.path = path
         self._connection: aiosqlite.Connection | None = None
         self._rss_lock = asyncio.Lock()
+        self._cache_writes = 0
         self.music_nickname = ""
         self.music_session: SecretStr | None = None
         self.music_expired = False
@@ -149,30 +185,101 @@ class Database:
         return self._connection
 
     async def open(self) -> None:
-        """初始化数据库，并在首次启动时写入默认设置。"""
+        """初始化数据库，并在首次启动时写入默认设置、执行表迁移和敏感信息加固。"""
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._connection = await aiosqlite.connect(self.path, isolation_level=None)
         self.connection.row_factory = aiosqlite.Row
         try:
             async with self.connection.executescript(
-                "PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;" + _SCHEMA
+                "PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000; PRAGMA synchronous=NORMAL;"
+                + _SCHEMA
             ):
                 pass
+            await self._migrate_tasks_columns()
             await self._execute(
                 "INSERT OR IGNORE INTO settings (id, settings_json) VALUES (1, ?)",
-                (AppSettings().model_dump_json(),),
+                (self._serialize_settings(AppSettings()),),
             )
+            await self._migrate_settings_secrets()
+            await self._migrate_cloud_secrets()
+            await self._migrate_rss_seen_cache()
+            await self.purge_expired_cache()
             record = await self._fetchone("SELECT nickname, credential FROM music_accounts WHERE provider='netease'")
             if record and PERSISTENT:
                 self.music_nickname = record["nickname"]
                 try:
-                    self.music_session = SecretStr(crypt_session(record["credential"], decrypt=True).decode())
+                    self.music_session = SecretStr(crypt_bytes(record["credential"], decrypt=True).decode())
                     self.music_revision = uuid4().hex
-                except (OSError, UnicodeError):
+                except (OSError, UnicodeError, VaultError):
                     self.music_expired = True
         except BaseException:
             await self.close()
             raise
+
+    async def _migrate_tasks_columns(self) -> None:
+        """为旧版数据库补充任务错误恢复和子文件进度列。"""
+        async with self.connection.execute("PRAGMA table_info(tasks)") as cursor:
+            existing = {row["name"] for row in await cursor.fetchall()}
+        migrations = (
+            ("error_code", "ALTER TABLE tasks ADD COLUMN error_code TEXT"),
+            ("recovery_action", "ALTER TABLE tasks ADD COLUMN recovery_action TEXT"),
+            ("sub_files", "ALTER TABLE tasks ADD COLUMN sub_files TEXT NOT NULL DEFAULT '[]'"),
+        )
+        for column, ddl in migrations:
+            if column not in existing:
+                await self._execute(ddl)
+
+    async def _migrate_settings_secrets(self) -> None:
+        """将旧版明文存储的应用设置密钥自动迁移为 DPAPI 密文。"""
+        row = await self._fetchone("SELECT settings_json FROM settings WHERE id = 1")
+        if row is None:
+            return
+        try:
+            raw = json.loads(row["settings_json"])
+        except ValueError:
+            return
+        if not isinstance(raw, dict):
+            return
+        if any(needs_migration(str(raw.get(field) or "")) for field in SENSITIVE_SETTING_FIELDS):
+            settings = self._deserialize_settings(row["settings_json"])
+            await self.save_settings(settings)
+
+    async def _migrate_cloud_secrets(self) -> None:
+        """将旧版明文网盘账号凭证自动迁移为 DPAPI 密文。"""
+        if not PERSISTENT:
+            return
+        async with self.connection.execute("SELECT id, credential FROM cloud_accounts") as cursor:
+            rows = await cursor.fetchall()
+        for row in rows:
+            raw = row["credential"]
+            if needs_migration(raw):
+                await self._execute(
+                    "UPDATE cloud_accounts SET credential = ? WHERE id = ?",
+                    (encrypt_secret(raw), row["id"]),
+                )
+
+    async def _migrate_rss_seen_cache(self) -> None:
+        """将混存在 media_cache 中的 Mikan RSS 去重标记迁出到独立表。"""
+        async with self.connection.execute(
+            "SELECT key, value_json FROM media_cache WHERE key LIKE 'mikan:rss:%'"
+        ) as cursor:
+            rows = await cursor.fetchall()
+        now = time()
+        for row in rows:
+            try:
+                value = json.loads(row["value_json"])
+            except ValueError:
+                value = True
+            state = "pending" if value == "pending" else "done"
+            await self._execute(
+                """
+                INSERT INTO rss_seen_entries (entry_key, state, updated_at) VALUES (?, ?, ?)
+                ON CONFLICT(entry_key) DO UPDATE SET state = excluded.state, updated_at = excluded.updated_at
+                """,
+                (row["key"], state, now),
+            )
+        if rows:
+            await self._execute("DELETE FROM media_cache WHERE key LIKE 'mikan:rss:%'")
 
     async def close(self) -> None:
         """关闭 SQLite 连接。"""
@@ -201,12 +308,33 @@ class Database:
             (TaskStatus.PAUSED, datetime.now(UTC).isoformat()),
         )
 
+    @staticmethod
+    def _task_column_values(task: DownloadTask) -> dict[str, Any]:
+        """将任务模型序列化为适配 SQLite 列类型的字段映射。"""
+        values = task.model_dump(mode="json")
+        values["sub_files"] = json.dumps(values.get("sub_files") or [], ensure_ascii=False)
+        return values
+
+    @staticmethod
+    def _task_from_row(row: aiosqlite.Row) -> DownloadTask:
+        """从 SQLite 行反序列化任务模型，兼容子文件 JSON 列。"""
+        data = dict(row)
+        raw_sub = data.get("sub_files")
+        if isinstance(raw_sub, str):
+            try:
+                data["sub_files"] = json.loads(raw_sub)
+            except ValueError:
+                data["sub_files"] = []
+        elif raw_sub is None:
+            data["sub_files"] = []
+        return DownloadTask.model_validate(data)
+
     async def insert_task(
         self, task: DownloadTask, payload: dict[str, Any], options: dict[str, Any]
     ) -> None:
         """保存新任务及其下载参数。"""
         columns = (*_TASK_COLUMNS, "payload_json", "options_json")
-        values = task.model_dump(mode="json")
+        values = self._task_column_values(task)
         placeholders = ", ".join("?" for _ in columns)
         await self._execute(
             f"INSERT INTO tasks ({', '.join(columns)}) VALUES ({placeholders})",
@@ -220,7 +348,7 @@ class Database:
     async def update_task(self, task: DownloadTask) -> None:
         """保存任务进度和状态，保留创建时的下载参数。"""
         columns = _TASK_COLUMNS[1:]
-        values = task.model_dump(mode="json")
+        values = self._task_column_values(task)
         assignments = ", ".join(f"{column} = ?" for column in columns)
         await self._execute(
             f"UPDATE tasks SET {assignments} WHERE id = ?",
@@ -230,12 +358,12 @@ class Database:
     async def get_task(self, task_id: str) -> DownloadTask | None:
         """按 ID 读取一个任务。"""
         row = await self._fetchone(f"SELECT {', '.join(_TASK_COLUMNS)} FROM tasks WHERE id = ?", (task_id,))
-        return DownloadTask.model_validate(dict(row)) if row is not None else None
+        return self._task_from_row(row) if row is not None else None
 
     async def list_tasks(self, status: TaskStatus | None = None, *, limit: int | None = None) -> list[DownloadTask]:
         """按创建顺序读取任务，派发队列时只取可以执行的前几项。"""
         sql = f"SELECT {', '.join(_TASK_COLUMNS)} FROM tasks"
-        parameters = ()
+        parameters: tuple[Any, ...] = ()
         if status is not None:
             sql += " WHERE status = ?"
             parameters = (status,)
@@ -244,7 +372,60 @@ class Database:
             sql += " LIMIT ?"
             parameters += (min(limit, 2**63 - 1),)
         async with self.connection.execute(sql, parameters) as cursor:
-            return [DownloadTask.model_validate(dict(row)) for row in await cursor.fetchall()]
+            return [self._task_from_row(row) for row in await cursor.fetchall()]
+
+    async def add_task_artifact(
+        self, task_id: str, path: str | Path, kind: Literal["staging", "archived"]
+    ) -> None:
+        """登记单条任务产物路径，避免清理时误删共享媒体库。"""
+        await self._execute(
+            "INSERT OR IGNORE INTO task_artifacts (task_id, path, kind) VALUES (?, ?, ?)",
+            (task_id, str(path), kind),
+        )
+
+    async def add_task_artifacts(
+        self, task_id: str, paths: Iterable[str | Path], kind: Literal["staging", "archived"]
+    ) -> None:
+        """批量登记任务独占产物路径。"""
+        rows = [(task_id, str(p), kind) for p in paths]
+        if not rows:
+            return
+        await self.connection.executemany(
+            "INSERT OR IGNORE INTO task_artifacts (task_id, path, kind) VALUES (?, ?, ?)",
+            rows,
+        )
+
+    async def list_task_artifacts(
+        self, task_id: str, *, kind: Literal["staging", "archived"] | None = None
+    ) -> list[tuple[str, str]]:
+        """查询任务登记的独占产物清单。"""
+        if kind is None:
+            sql = "SELECT path, kind FROM task_artifacts WHERE task_id = ?"
+            params: tuple[Any, ...] = (task_id,)
+        else:
+            sql = "SELECT path, kind FROM task_artifacts WHERE task_id = ? AND kind = ?"
+            params = (task_id, kind)
+        async with self.connection.execute(sql, params) as cursor:
+            return [(row["path"], row["kind"]) for row in await cursor.fetchall()]
+
+    async def delete_task_artifacts(
+        self, task_id: str, *, kind: Literal["staging", "archived"] | None = None
+    ) -> None:
+        """清理任务产物登记记录。"""
+        if kind is None:
+            await self._execute("DELETE FROM task_artifacts WHERE task_id = ?", (task_id,))
+        else:
+            await self._execute(
+                "DELETE FROM task_artifacts WHERE task_id = ? AND kind = ?", (task_id, kind)
+            )
+
+    async def has_other_task_artifact(self, path: str | Path, exclude_task_id: str) -> bool:
+        """检查是否仍有其他任务引用同一磁盘路径。"""
+        row = await self._fetchone(
+            "SELECT 1 FROM task_artifacts WHERE path = ? AND task_id != ? LIMIT 1",
+            (str(path), exclude_task_id),
+        )
+        return row is not None
 
     async def task_activity(self, statuses: frozenset[TaskStatus]) -> tuple[int, float]:
         """按状态索引统计活动任务及总速率，避免载入历史下载记录。"""
@@ -287,12 +468,38 @@ class Database:
             "DELETE FROM tasks WHERE status IN (?, ?)", (TaskStatus.COMPLETED, TaskStatus.CANCELLED),
         )
 
+    @staticmethod
+    def _serialize_settings(settings: AppSettings) -> str:
+        """加密敏感配置字段后生成持久化 JSON。"""
+        data = settings.model_dump(mode="json")
+        for field_name in SENSITIVE_SETTING_FIELDS:
+            plain = str(data.get(field_name) or "")
+            data[f"has_{field_name}"] = bool(plain)
+            data[field_name] = encrypt_secret(plain)
+        return json.dumps(data, ensure_ascii=False)
+
+    @staticmethod
+    def _deserialize_settings(raw_json: str) -> AppSettings:
+        """读取持久化 JSON 并解密敏感字段供控制面内部使用。"""
+        data = json.loads(raw_json)
+        if isinstance(data, dict):
+            for field_name in SENSITIVE_SETTING_FIELDS:
+                stored = str(data.get(field_name) or "")
+                try:
+                    plain = decrypt_secret(stored)
+                except VaultError:
+                    logger.warning("应用设置字段 %s 无法解密，已按空值处理", field_name)
+                    plain = ""
+                data[field_name] = plain
+                data[f"has_{field_name}"] = bool(plain)
+        return AppSettings.model_validate(data)
+
     async def get_settings(self) -> AppSettings:
-        """读取持久化的应用设置。"""
+        """读取持久化的应用设置（敏感字段在内存中保持可用明文）。"""
         row = await self._fetchone("SELECT settings_json FROM settings WHERE id = 1")
         if row is None:
             raise RuntimeError("应用设置尚未初始化")
-        settings = AppSettings.model_validate_json(row["settings_json"])
+        settings = self._deserialize_settings(row["settings_json"])
         settings._netease_session = self.music_session
         settings._music_revision = self.music_revision
         return settings
@@ -300,7 +507,7 @@ class Database:
     async def save_music_session(self, cookie: str = "", nickname: str = "", *, expired: bool = False) -> None:
         """原子替换账号凭据，并切换权限搜索结果的缓存版本。"""
         if cookie and PERSISTENT:
-            encrypted = crypt_session(cookie.encode())
+            encrypted = crypt_bytes(cookie.encode())
             await self._execute("INSERT OR REPLACE INTO music_accounts VALUES ('netease', ?, ?)", (nickname, encrypted))
         else:
             await self._execute("DELETE FROM music_accounts WHERE provider='netease'")
@@ -310,9 +517,9 @@ class Database:
         self.music_revision = uuid4().hex
 
     async def save_settings(self, settings: AppSettings) -> None:
-        """保存应用设置。"""
+        """加密敏感凭证并保存应用设置。"""
         await self._execute(
-            "UPDATE settings SET settings_json = ? WHERE id = 1", (settings.model_dump_json(),)
+            "UPDATE settings SET settings_json = ? WHERE id = 1", (self._serialize_settings(settings),)
         )
 
     async def list_subscriptions(self) -> list[RssSubscription]:
@@ -335,6 +542,16 @@ class Database:
             "INSERT INTO rss_subscriptions (id, subscription_json) VALUES (?, ?)",
             (subscription.id, subscription.model_dump_json()),
         )
+
+    async def create_or_get_subscription(self, subscription: RssSubscription) -> RssSubscription:
+        """在锁保护下原子去重并新增 RSS 订阅，消除并发 TOCTOU。"""
+        normalized_url = subscription.feed_url.strip()
+        async with self._rss_lock:
+            for existing in await self.list_subscriptions():
+                if existing.feed_url.strip() == normalized_url:
+                    return existing
+            await self.insert_subscription(subscription)
+            return subscription
 
     async def update_subscription(self, sub_id: str, changes: dict[str, Any]) -> RssSubscription | None:
         """合并订阅的指定字段，保留其他字段及同步状态。"""
@@ -382,14 +599,15 @@ class Database:
         return CloudAccountRecord.from_row(row) if row is not None else None
 
     async def insert_cloud_account(self, account: CloudAccountRecord) -> bool:
-        """原子插入账号。重试同一登录时跳过插入及其默认账号触发器。"""
+        """原子插入加密后的网盘账号。重试同一登录时跳过插入及其默认账号触发器。"""
+        encrypted = encrypt_secret(account.credential)
         return bool(await self._execute(
             """
             INSERT INTO cloud_accounts (id, platform, name, credential, is_default, created_at, updated_at)
             SELECT ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM cloud_accounts WHERE id = ?)
             """,
             (
-                account.id, account.platform, account.name, account.credential,
+                account.id, account.platform, account.name, encrypted,
                 account.is_default, account.created_at, account.updated_at, account.id,
             ),
         ))
@@ -397,14 +615,15 @@ class Database:
     async def update_cloud_account(
         self, account_id: str, *, name: str | None, credential: str | None, is_default: bool | None,
     ) -> CloudAccountRecord | None:
-        """原子更新指定字段，保留未提交的名称、凭证或默认标记。"""
+        """原子更新指定字段并加密保存新凭证，保留未提交的名称、凭证或默认标记。"""
+        encrypted = encrypt_secret(credential) if credential is not None else None
         row = await self._fetchone(
             """
             UPDATE cloud_accounts SET name = COALESCE(?, name), credential = COALESCE(?, credential),
                 is_default = COALESCE(?, is_default), updated_at = ?
             WHERE id = ? RETURNING *
             """,
-            (name, credential, is_default, datetime.now(UTC).isoformat(), account_id),
+            (name, encrypted, is_default, datetime.now(UTC).isoformat(), account_id),
         )
         return CloudAccountRecord.from_row(row) if row is not None else None
 
@@ -444,8 +663,36 @@ class Database:
         """清空全部网盘解析历史。"""
         await self._execute("DELETE FROM cloud_history")
 
+    async def set_rss_seen(self, entry_key: str, state: bool | str) -> None:
+        """写入或更新 RSS 条目去重状态（独立表，不受接口缓存清理影响）。"""
+        stored = "pending" if state == "pending" else "done"
+        await self._execute(
+            """
+            INSERT INTO rss_seen_entries (entry_key, state, updated_at) VALUES (?, ?, ?)
+            ON CONFLICT(entry_key) DO UPDATE SET state=excluded.state, updated_at=excluded.updated_at
+            """,
+            (entry_key, stored, time()),
+        )
+
+    async def get_rss_seen(self, entry_key: str) -> bool | str | None:
+        """读取 RSS 条目去重状态（兼容尚未清理的旧 media_cache 记录）。"""
+        row = await self._fetchone(
+            "SELECT state FROM rss_seen_entries WHERE entry_key = ?", (entry_key,)
+        )
+        if row is not None:
+            return "pending" if row["state"] == "pending" else True
+        legacy = await self.get_cache(entry_key)
+        if legacy is not None:
+            await self.set_rss_seen(entry_key, legacy)
+            await self._execute("DELETE FROM media_cache WHERE key = ?", (entry_key,))
+        return legacy
+
+    async def purge_expired_cache(self) -> int:
+        """清理已过期的 media_cache 记录，防止缓存表无限膨胀。"""
+        return await self._execute("DELETE FROM media_cache WHERE expires_at <= ?", (time(),))
+
     async def set_cache(self, key: str, value: Any, ttl_seconds: float) -> None:
-        """缓存 JSON 值并设置保留时长。"""
+        """缓存 JSON 值并设置保留时长，定期回收过期条目。"""
         await self._execute(
             """
             INSERT INTO media_cache (key, value_json, expires_at) VALUES (?, ?, ?)
@@ -453,6 +700,9 @@ class Database:
             """,
             (key, json.dumps(value, ensure_ascii=False), time() + ttl_seconds),
         )
+        self._cache_writes += 1
+        if self._cache_writes % 32 == 0:
+            await self.purge_expired_cache()
 
     async def get_cache(self, key: str) -> Any:
         """读取未过期的缓存值。"""

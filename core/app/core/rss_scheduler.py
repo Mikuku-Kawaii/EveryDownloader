@@ -121,24 +121,24 @@ class RssScheduler:
                     trimmed_count = 0
                     for idx, (title, payload, key) in enumerate(entries):
                         matched = True
-                        state = await db.get_cache(key)
+                        state = await db.get_rss_seen(key)
                         if state is not True:
                             if first_sync_trim and idx >= 1:
-                                # 首次同步命中大量历史旧集时，仅将最新一集入队，其余历史条目记入去重缓存防轰炸
-                                await db.set_cache(key, True, ttl_seconds=float("inf"))
+                                # 首次同步命中大量历史旧集时，仅将最新一集入队，其余历史条目记入去重表防轰炸
+                                await db.set_rss_seen(key, True)
                                 trimmed_count += 1
                             else:
                                 # 只在派发中断后检查历史队列；已完成的记录可跨重启和删单去重。
                                 queued = state == "pending" and await self._already_queued(db, key)
                                 if not queued:
-                                    await db.set_cache(key, "pending", ttl_seconds=float("inf"))
+                                    await db.set_rss_seen(key, "pending")
                                     await orchestrator.create_task(CreateTaskRequest(
                                         title=title, category="anime", provider="mikan", engine=settings.bt_engine,
                                         engine_badge="qBittorrent · BT" if settings.bt_engine == "qbit" else "aria2c · BT",
                                         payload=payload, options={"rss_entry_key": key, "subgroup": sub.subgroup},
                                     ))
                                     created += 1
-                                await db.set_cache(key, True, ttl_seconds=float("inf"))
+                                await db.set_rss_seen(key, True)
                         _, _, episode = parse_anime(title)
                         previous = re.fullmatch(r"EP(\d+)", latest or "")
                         if episode is not None and (not previous or episode > int(previous[1])):

@@ -238,13 +238,18 @@ class DiskImageCache:
 
 
 class ApiResponseCache(Generic[_Response]):
-    """按接口和查询参数存储有独立时效的内存响应。"""
+    """按接口命名空间独立隔离容量并存储短期内存响应。"""
 
-    def __init__(self, max_items: int = 128) -> None:
-        """初始化指定容量的响应缓存。"""
+    def __init__(self, max_items: int = 128, *, namespace_limits: dict[str, int] | None = None) -> None:
+        """初始化默认命名空间容量和可选的各命名空间独立配额。"""
         self.max_items = max_items
-        self._entries: OrderedDict[tuple[str, Hashable], tuple[float, _Response]] = OrderedDict()
+        self._namespace_limits = dict(namespace_limits or {})
+        self._buckets: dict[str, OrderedDict[Hashable, tuple[float, _Response]]] = {}
         self._pending: dict[tuple[str, Hashable], asyncio.Task[_Response]] = {}
+
+    def _limit_for(self, namespace: str) -> int:
+        """返回指定命名空间允许缓存的最大条目数。"""
+        return max(1, self._namespace_limits.get(namespace, self.max_items))
 
     def refresh(
         self, namespace: str, key: Hashable, fetch: Callable[[], Awaitable[tuple[_Response, int]]],
@@ -284,44 +289,56 @@ class ApiResponseCache(Generic[_Response]):
         return self._pending.get((namespace, key))
 
     def get(self, namespace: str, key: Hashable) -> _Response | None:
-        """返回仍有效的响应，并将命中项移到 LRU 末尾。"""
-        cache_key = (namespace, key)
-        entry = self._entries.get(cache_key)
+        """返回仍有效的响应，并将命中项移到对应命名空间 LRU 末尾。"""
+        bucket = self._buckets.get(namespace)
+        if bucket is None:
+            return None
+        entry = bucket.get(key)
         if entry is None:
             return None
         expires_at, response = entry
         if time.monotonic() >= expires_at:
-            del self._entries[cache_key]
+            del bucket[key]
+            if not bucket:
+                del self._buckets[namespace]
             return None
-        self._entries.move_to_end(cache_key)
+        bucket.move_to_end(key)
         return response
 
     def set(self, namespace: str, key: Hashable, response: _Response, *, ttl_seconds: float) -> None:
-        """覆写响应，并优先移除过期项以腾出容量。"""
+        """在独立命名空间桶内覆写响应，优先移除过期项，超限时只淘汰本命名空间最旧项。"""
         now = time.monotonic()
-        self._drop_expired(now)
-        cache_key = (namespace, key)
-        self._entries[cache_key] = (now + ttl_seconds, response)
-        self._entries.move_to_end(cache_key)
-        if len(self._entries) > self.max_items:
-            self._entries.popitem(last=False)
+        self._drop_expired(now, namespace=namespace)
+        bucket = self._buckets.setdefault(namespace, OrderedDict())
+        bucket[key] = (now + ttl_seconds, response)
+        bucket.move_to_end(key)
+        limit = self._limit_for(namespace)
+        while len(bucket) > limit:
+            bucket.popitem(last=False)
 
     def count(self) -> int:
-        """返回当前仍有效的响应数量。"""
+        """返回全部命名空间中当前仍有效的响应数量。"""
         self._drop_expired(time.monotonic())
-        return len(self._entries)
+        return sum(len(bucket) for bucket in self._buckets.values())
 
     def clear(self) -> int:
-        """清空响应缓存，并返回清理前的有效项数。"""
+        """清空所有命名空间响应缓存，并返回清理前的有效项数。"""
         count = self.count()
-        self._entries.clear()
+        self._buckets.clear()
         return count
 
-    def _drop_expired(self, now: float) -> None:
-        """移除已到期的响应。"""
-        for cache_key, (expires_at, _) in list(self._entries.items()):
-            if now >= expires_at:
-                del self._entries[cache_key]
+    def _drop_expired(self, now: float, *, namespace: str | None = None) -> None:
+        """移除已到期的响应并回收空命名空间桶。"""
+        targets = (namespace,) if namespace is not None else tuple(self._buckets)
+        for name in targets:
+            bucket = self._buckets.get(name)
+            if bucket is None:
+                continue
+            for key, (expires_at, _) in list(bucket.items()):
+                if now >= expires_at:
+                    del bucket[key]
+            if not bucket:
+                del self._buckets[name]
 
 
 def api_cache_key(

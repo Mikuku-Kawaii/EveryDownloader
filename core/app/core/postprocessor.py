@@ -7,6 +7,7 @@ import shutil
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
 from app.config import safe_join, sanitize_filename
@@ -17,6 +18,9 @@ from app.core.subtitle_binder import MAX_SUBTITLE_BYTES, SUBTITLE_TYPES, Subtitl
 from app.db import Database
 from app.engines.base import ProgressCallback, ProgressUpdate
 from app.providers.base import build_http_client
+
+if TYPE_CHECKING:
+    from app.engines.manager import EngineManager
 
 
 @dataclass(frozen=True)
@@ -51,11 +55,17 @@ async def _file_io(function, *args, **kwargs):
 class PostProcessorPipeline:
     """可直接注入 TaskOrchestrator 的异步后处理器。"""
 
-    def __init__(self, db: Database | None = None) -> None:
+    def __init__(self, db: Database | None = None, engine_manager: "EngineManager | None" = None) -> None:
         self.db = db
+        self.engine_manager = engine_manager
         self.binder = SubtitleBinder()
         self.tagger = AudioTagger()
         self.organizer = MediaOrganizer()
+
+    async def _record_archived(self, task_id: str, artifacts: list[Path]) -> None:
+        """若已绑定数据库，则登记任务生成的独占归档文件清单。"""
+        if self.db is not None and artifacts:
+            await self.db.add_task_artifacts(task_id, artifacts, "archived")
 
     async def run(
         self, task: DownloadTask, downloaded_path: Path, options: dict, settings: AppSettings,
@@ -76,10 +86,16 @@ class PostProcessorPipeline:
         if streaming and any(options.get(key) for key in (
             "audio_only", "audio_path", "mux", "transcode", "output_format"
         )):
-            return await self._stream(task, source, options, settings)
+            result, artifacts = await self._stream(task, source, options, settings)
+            await self._record_archived(task.id, artifacts)
+            return result
         if task.category == "audio" and task.subtype != "asmr" and options.get("auto_tag", True):
-            return await _file_io(self._album, task, source, options, settings)
-        return await _file_io(self.organizer.organize, task, source, options, settings)
+            result, artifacts = await _file_io(self._album, task, source, options, settings)
+            await self._record_archived(task.id, artifacts)
+            return result
+        result, artifacts = await _file_io(self.organizer.organize_with_artifacts, task, source, options, settings)
+        await self._record_archived(task.id, artifacts)
+        return result
 
     async def _movie_subtitles(
         self, task: DownloadTask, source: Path, options: dict, settings: AppSettings
@@ -93,7 +109,8 @@ class PostProcessorPipeline:
         local = info.get("path") or options.get("subtitle_path")
         if info and not local and (not url or info.get("requires_manual_verify")):
             # 旧版本会将仅供展示的在线字幕也加入下载任务。
-            archive = await _file_io(self.organizer.organize, task, source, options, settings)
+            archive, artifacts = await _file_io(self.organizer.organize_with_artifacts, task, source, options, settings)
+            await self._record_archived(task.id, artifacts)
             reason = "需要人工验证" if info.get("requires_manual_verify") else "没有下载地址"
             return ArchivedMovie(archive, f"正片已归档，所选字幕{reason}，未绑定外挂字幕")
         if not (url or local or options.get("auto_bind_subtitle")):
@@ -129,7 +146,11 @@ class PostProcessorPipeline:
                     await _file_io(self.organizer.archive_file, track, sibling)
                 # 同名源字幕可能属于做种文件，归档时使用转换后的副本。
                 companions[sibling] = track
-            return await _file_io(self.organizer.organize, task, source, options, settings, companions=companions)
+            archive, artifacts = await _file_io(
+                self.organizer.organize_with_artifacts, task, source, options, settings, companions=companions
+            )
+            await self._record_archived(task.id, artifacts)
+            return archive
 
     @staticmethod
     async def _fetch_subtitle(url: str, info: dict, scratch: Path, settings: AppSettings) -> Path:
@@ -151,8 +172,8 @@ class PostProcessorPipeline:
                     output.write(chunk)
         return target
 
-    def _album(self, task: DownloadTask, source: Path, options: dict, settings: AppSettings) -> Path:
-        """在独立副本写入标签，BT 做种文件始终保持原始字节。"""
+    def _album(self, task: DownloadTask, source: Path, options: dict, settings: AppSettings) -> tuple[Path, list[Path]]:
+        """在独立副本写入标签，BT 做种文件始终保持原始字节，并返回归档文件列表。"""
         directory = self.organizer.directory(task, source, options, settings)
         if source.is_dir() and directory.is_relative_to(source):
             raise ValueError("专辑归档目录不能位于源目录之内")
@@ -162,6 +183,7 @@ class PostProcessorPipeline:
         if source.is_file() and album_cover and album_cover != source:
             files.append(album_cover)
         directory.mkdir(parents=True, exist_ok=True)
+        archived: list[Path] = []
         with TemporaryDirectory(dir=settings.download_dir) as scratch:
             for file in files:
                 target = safe_join(directory, *(sanitize_filename(p) for p in file.relative_to(root).parts))
@@ -173,14 +195,17 @@ class PostProcessorPipeline:
                                              album_root=root)
                     if tagged and not filecmp.cmp(file, copy, shallow=False):
                         prepared = copy
-                self.organizer.archive_file(prepared, target)
+                archived.append(self.organizer.archive_file(prepared, target))
                 if file.suffix.lower() in AUDIO_TYPES:
                     # 归档可能是临时文件的硬链接，下首同名曲目必须创建新文件。
                     copy.unlink()
-        return directory if source.is_dir() else safe_join(directory, sanitize_filename(source.name))
+        result = directory if source.is_dir() else safe_join(directory, sanitize_filename(source.name))
+        return result, archived
 
-    async def _stream(self, task: DownloadTask, source: Path, options: dict, settings: AppSettings) -> Path:
-        """处理分离的音视频或提取音轨，合集中的附属文件按原层次归档。"""
+    async def _stream(
+        self, task: DownloadTask, source: Path, options: dict, settings: AppSettings
+    ) -> tuple[Path, list[Path]]:
+        """处理分离的音视频或提取音轨，合集中的附属文件按原层次归档，并返回归档文件列表。"""
         root = Path(settings.download_dir)
         base = source if source.is_dir() else source.parent
         files = await asyncio.to_thread(lambda: list(media_files(source)))
@@ -205,6 +230,7 @@ class PostProcessorPipeline:
                 if not audio and len(tracks) != 1:
                     raise ValueError(f"无法确定 {video.name} 的独立音轨，请指定 audio_path")
                 pairs[video] = audio or tracks[0]
+        archived: list[Path] = []
         with TemporaryDirectory(dir=root) as scratch:
             for file in files:
                 if file in pairs.values():
@@ -215,17 +241,24 @@ class PostProcessorPipeline:
                     prepared = await self._ffmpeg(file, pairs.get(file), options, Path(scratch))
                 relative = file.relative_to(base).with_name(prepared.name)
                 target = safe_join(directory, *(sanitize_filename(p) for p in relative.parts))
-                await _file_io(self.organizer.archive_file, prepared, target)
+                archived.append(await _file_io(self.organizer.archive_file, prepared, target))
                 if prepared != file:
                     prepared.unlink()
                 if source.is_file():
-                    return target
-        return directory
+                    return target, archived
+        return directory, archived
 
-    @staticmethod
-    async def _ffmpeg(video: Path, audio: Path | None, options: dict, scratch: Path) -> Path:
+    def _resolve_ffmpeg(self) -> str | None:
+        """优先从引擎池 bin_dir 查找 FFmpeg，其次回退到系统 PATH。"""
+        if self.engine_manager is not None:
+            binary = self.engine_manager.find_binary("ffmpeg")
+            if binary is not None:
+                return str(binary)
+        return shutil.which("ffmpeg")
+
+    async def _ffmpeg(self, video: Path, audio: Path | None, options: dict, scratch: Path) -> Path:
         """使用本地文件和独立参数调用 FFmpeg，取消时回收子进程。"""
-        exe = shutil.which("ffmpeg")
+        exe = self._resolve_ffmpeg()
         if not exe:
             raise RuntimeError("需要 FFmpeg 才能完成音视频处理，请安装 FFmpeg 后重试")
         audio_only = options.get("audio_only")

@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import re
 import shutil
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -16,6 +17,9 @@ from app.core.models import (
     AppSettings,
     CreateTaskRequest,
     DownloadTask,
+    EngineType,
+    MediaCategory,
+    RecoveryAction,
     TaskStatus,
     TaskSummary,
     TasksResponse,
@@ -26,6 +30,7 @@ from app.db import Database
 from app.core.organizer import VIDEO_TYPES, checked_source, media_files
 from app.core.postprocessor import ArchivedMovie
 from app.engines.base import BaseEngine, EngineError, EngineRegistry, ProgressUpdate
+from app.engines.manager import task_directory
 
 logger = logging.getLogger(__name__)
 
@@ -34,6 +39,8 @@ _PAUSABLE_STATUSES = _ACTIVE_STATUSES | {TaskStatus.QUEUED}
 _RETRYABLE_STATUSES = frozenset({TaskStatus.FAILED, TaskStatus.CANCELLED})
 _STOP_HINTS = _RETRYABLE_STATUSES | {TaskStatus.PAUSED}
 _PROGRESS_INTERVAL = 0.25
+_DISK_CACHE_TTL = 5.0
+_SHARED_MEDIA_ROOTS = frozenset({"anime", "movies", "streaming", "audio", "cloud", "slskd"})
 
 Postprocessor = Callable[[DownloadTask, Path, dict[str, Any], AppSettings], Awaitable[Path | ArchivedMovie | None]]
 
@@ -97,6 +104,42 @@ def _saved_movie(task: DownloadTask, settings: AppSettings) -> tuple[Path, int] 
     return (source, size) if size and size >= (task.total_bytes or 0) else None
 
 
+def _classify_error(exc: Exception, task: DownloadTask) -> tuple[str, str, RecoveryAction]:
+    """将引擎或后处理异常映射为稳定的中文错误提示、错误码与恢复入口。"""
+    if isinstance(exc, EngineError):
+        message = str(exc)
+        explicit_code = exc.error_code
+        explicit_action = exc.recovery_action
+    elif isinstance(exc, RuntimeError) and "FFmpeg" in str(exc):
+        message = str(exc)
+        explicit_code = "ENGINE_MISSING"
+        explicit_action = "open_settings:engines"
+    else:
+        message = "文件后处理失败，请检查后处理设置后重试" if task.status == TaskStatus.POSTPROCESSING else "任务执行失败，请检查下载设置后重试"
+        explicit_code = None
+        explicit_action = None
+
+    if explicit_code and explicit_action:
+        return message, explicit_code, explicit_action
+
+    low = message.casefold()
+    if re.search(r"未找到|不可用|核心引擎池|ffmpeg", message, re.I):
+        return message, explicit_code or "ENGINE_MISSING", explicit_action or "open_settings:engines"
+    if re.search(r"人机验证|验证码|风控|captcha|challenge", low):
+        return message, explicit_code or "CAPTCHA_REQUIRED", explicit_action or "manual_verify"
+    if re.search(r"下载权限|网易云|qq 音乐", message, re.I) or task.provider in {"netease", "qqmusic"} and re.search(r"权限|登录|401|403", message):
+        return message, explicit_code or "AUTH_EXPIRED", explicit_action or "relogin:music"
+    if (task.engine == EngineType.BBDOWN or "b 站" in low or "bbdown" in low) and re.search(r"cookie|登录|401|403", low):
+        return message, explicit_code or "AUTH_EXPIRED", explicit_action or "relogin:bilibili"
+    if task.category == MediaCategory.CLOUD and re.search(r"401|403|410|凭证|账号|登录|过期|失效", low):
+        return message, explicit_code or "AUTH_EXPIRED", explicit_action or "relogin:cloud"
+    if "代理" in message and not re.search(r"cookie|人机验证|网页", message):
+        return message, explicit_code or "PROXY_ERROR", explicit_action or "open_settings:proxy"
+    if re.search(r"rpc|webui|slskd", low):
+        return message, explicit_code or "ENGINE_UNAVAILABLE", explicit_action or "open_settings:engines"
+    return message, explicit_code or "DOWNLOAD_FAILED", explicit_action or "retry"
+
+
 class TaskOrchestrator:
     """调度下载与后处理，并按提交顺序发布持久化状态。"""
 
@@ -113,25 +156,59 @@ class TaskOrchestrator:
         self.postprocessor = postprocessor
         self._lock = asyncio.Lock()
         self._commands = asyncio.Lock()
+        self._disk_lock = asyncio.Lock()
         self._active: dict[str, _Execution] = {}
         self._slots = asyncio.Semaphore(0)
         self._limit = 0
         self._closing = False
+        self._download_dir = "Downloads"
+        self._disk_cache: tuple[str, float, int] | None = None
+        self._disk_refresh_task: asyncio.Task[None] | None = None
 
     async def start(self) -> None:
         """恢复上次中断的任务，重新调度持久化队列。"""
         async with self._lock:
             await self.db.recover_interrupted_tasks()
             settings = await self.db.get_settings()
+            self._download_dir = settings.download_dir
             self._set_limit_locked(settings.max_concurrent_tasks)
             await self._dispatch_locked()
+        await self._get_free_disk(self._download_dir)
 
     async def save_settings(self, settings: AppSettings) -> None:
         """保存设置并立即按新并发上限派发等待中的任务。"""
         async with self._commands, self._lock:
             await self.db.save_settings(settings)
+            self._download_dir = settings.download_dir
+            self._disk_cache = None
             self._set_limit_locked(settings.max_concurrent_tasks)
             await self._dispatch_locked()
+
+    async def _get_free_disk(self, download_dir: str | None = None) -> int:
+        """在独立异步锁下以 5 秒 TTL 缓存查询磁盘剩余空间，避免阻塞状态锁。"""
+        target = download_dir or self._download_dir
+        cached = self._disk_cache
+        if cached is not None and cached[0] == target and monotonic() < cached[1]:
+            return cached[2]
+        async with self._disk_lock:
+            target = download_dir or self._download_dir
+            cached = self._disk_cache
+            if cached is not None and cached[0] == target and monotonic() < cached[1]:
+                return cached[2]
+            free = await asyncio.to_thread(_free_disk_bytes, target)
+            self._disk_cache = (target, monotonic() + _DISK_CACHE_TTL, free)
+            return free
+
+    def _schedule_disk_refresh(self) -> None:
+        """在状态锁内发现磁盘缓存过期时，于锁外后台刷新，不阻塞高频进度广播。"""
+        if self._closing:
+            return
+        if self._disk_refresh_task is not None and not self._disk_refresh_task.done():
+            return
+        try:
+            self._disk_refresh_task = asyncio.create_task(self._get_free_disk())
+        except RuntimeError:
+            pass
 
     def _set_limit_locked(self, limit: int) -> None:
         """重算可用并发槽位，正在运行的任务继续执行。"""
@@ -163,15 +240,26 @@ class TaskOrchestrator:
                     self._slots.release()
             await self._dispatch_locked()
 
-    async def _summary_locked(self, tasks: list[DownloadTask] | None = None) -> TaskSummary:
-        """统计执行中的任务和下载目录所在磁盘的剩余空间。"""
+    async def _summary_locked(
+        self, tasks: list[DownloadTask] | None = None, *, free_disk_bytes: int | None = None
+    ) -> TaskSummary:
+        """统计执行中的任务，并复用 5 秒 TTL 缓存返回磁盘剩余空间（绝不在 _lock 内阻塞查盘）。"""
         if tasks is None:
             active_count, total_speed = await self.db.task_activity(_ACTIVE_STATUSES)
         else:
             active = [task for task in tasks if task.status in _ACTIVE_STATUSES]
             active_count, total_speed = len(active), sum(task.speed_bps for task in active)
-        settings = await self.db.get_settings()
-        free = await asyncio.to_thread(_free_disk_bytes, settings.download_dir)
+        if free_disk_bytes is not None:
+            free = free_disk_bytes
+        else:
+            cached = self._disk_cache
+            if cached is not None and cached[0] == self._download_dir:
+                free = cached[2]
+                if monotonic() >= cached[1]:
+                    self._schedule_disk_refresh()
+            else:
+                free = 0
+                self._schedule_disk_refresh()
         return TaskSummary(
             active_count=active_count,
             total_speed_bps=total_speed,
@@ -182,23 +270,26 @@ class TaskOrchestrator:
 
     async def get_summary(self) -> TaskSummary:
         """返回当前任务统计。"""
+        free = await self._get_free_disk()
         async with self._lock:
-            return await self._summary_locked()
+            return await self._summary_locked(free_disk_bytes=free)
 
-    async def _list_locked(self) -> TasksResponse:
+    async def _list_locked(self, *, free_disk_bytes: int | None = None) -> TasksResponse:
         """读取一致的任务列表和统计。"""
         tasks = await self.db.list_tasks()
-        return TasksResponse(tasks=tasks, summary=await self._summary_locked(tasks))
+        return TasksResponse(tasks=tasks, summary=await self._summary_locked(tasks, free_disk_bytes=free_disk_bytes))
 
     async def list_tasks(self) -> TasksResponse:
         """返回任务列表和统计。"""
+        free = await self._get_free_disk()
         async with self._lock:
-            return await self._list_locked()
+            return await self._list_locked(free_disk_bytes=free)
 
     async def subscribe(self) -> asyncio.Queue[Event | None]:
         """在同一状态锁下读取快照并订阅后续事件。"""
+        free = await self._get_free_disk()
         async with self._lock:
-            return await self.events.connect(await self._list_locked())
+            return await self.events.connect(await self._list_locked(free_disk_bytes=free))
 
     async def _require_task(self, task_id: str) -> DownloadTask:
         """读取任务，或报告任务不存在。"""
@@ -224,6 +315,7 @@ class TaskOrchestrator:
 
     async def create_task(self, request: CreateTaskRequest) -> DownloadTask:
         """持久化新任务及其输入，再异步派发下载。"""
+        free = await self._get_free_disk()
         async with self._commands, self._lock:
             self._ensure_running()
             now = datetime.now(UTC)
@@ -234,7 +326,7 @@ class TaskOrchestrator:
                 **request.model_dump(exclude={"payload", "options"}),
             )
             await self.db.insert_task(task, request.payload, request.options)
-            await self.events.task_update(task, await self._summary_locked())
+            await self.events.task_update(task, await self._summary_locked(free_disk_bytes=free))
             await self._dispatch_locked()
             return task
 
@@ -295,7 +387,7 @@ class TaskOrchestrator:
 
     async def _queue_locked(self, task: DownloadTask, *, reset: bool = False) -> DownloadTask:
         """清理错误信息，将任务重新放入下载队列。"""
-        fields: dict[str, Any] = {"error_message": None}
+        fields: dict[str, Any] = {"error_message": None, "error_code": None, "recovery_action": None}
         if reset and not (task.status == TaskStatus.FAILED and task.category == "movie" and task.save_path):
             fields.update(
                 progress=0.0, downloaded_bytes=0, total_bytes=None, files_done=0,
@@ -329,8 +421,8 @@ class TaskOrchestrator:
             await self._dispatch_locked()
             return task
 
-    async def delete_task(self, task_id: str) -> None:
-        """停止任务执行并删除队列记录。"""
+    async def delete_task(self, task_id: str, *, delete_files: bool = False) -> None:
+        """停止任务执行并删除队列记录，按需安全清理该任务的独占产物与临时目录。"""
         async with self._commands:
             async with self._lock:
                 task = await self._require_task(task_id)
@@ -354,39 +446,111 @@ class TaskOrchestrator:
                         await engine.cancel(task_id)
                     except Exception:
                         logger.exception("引擎取消已暂停任务失败：%s", task_id)
+            if delete_files:
+                settings = await self.db.get_settings()
+                await self._delete_exclusive_artifacts(task, Path(settings.download_dir))
+            free = await self._get_free_disk()
             async with self._lock:
                 await self.db.delete_task(task_id)
-                await self.events.task_deleted(task_id, await self._summary_locked())
+                await self.events.task_deleted(task_id, await self._summary_locked(free_disk_bytes=free))
 
     async def clear_completed(self) -> int:
         """清理已完成和已取消的任务记录，并广播最新任务快照。"""
+        free = await self._get_free_disk()
         async with self._commands, self._lock:
             removed = await self.db.clear_completed()
-            snapshot = await self._list_locked()
+            snapshot = await self._list_locked(free_disk_bytes=free)
             await self.events.broadcast({"type": "snapshot", **snapshot.model_dump(mode="json")})
             return removed
 
     @staticmethod
-    def _delete_task_files(save_path: str | None, download_root: Path) -> bool:
-        """安全删除位于下载根目录内的单个任务文件或任务目录，严防路径穿越。"""
-        if not save_path:
+    def _prune_empty_parents(start: Path, root: Path) -> None:
+        """向上清理因移除任务产物而变空的归档子目录，永不越过下载根目录。"""
+        current = start
+        while current != root and current.is_relative_to(root):
+            try:
+                if current.is_dir() and not any(current.iterdir()):
+                    current.rmdir()
+                    current = current.parent
+                else:
+                    break
+            except OSError:
+                break
+
+    @classmethod
+    def _delete_task_files_sync(
+        cls,
+        task_id: str,
+        exclusive_artifacts: list[tuple[str, str]],
+        legacy_save_path: str | None,
+        download_root: Path,
+    ) -> bool:
+        """只删除该任务在产物清单中登记的独占文件及独占临时目录，绝不误删共享媒体库目录。"""
+        root = download_root.resolve()
+        deleted = False
+        if exclusive_artifacts:
+            for raw_path, kind in exclusive_artifacts:
+                try:
+                    target = Path(raw_path).resolve()
+                    if target == root or not target.is_relative_to(root) or not target.exists():
+                        continue
+                    if kind == "archived":
+                        if target.is_file() or target.is_symlink():
+                            target.unlink()
+                            deleted = True
+                            cls._prune_empty_parents(target.parent, root)
+                    elif kind == "staging":
+                        is_task_dir = target.name == task_id or target.name.endswith(f"-{task_id}")
+                        if target.is_file() or target.is_symlink():
+                            target.unlink()
+                            deleted = True
+                            cls._prune_empty_parents(target.parent, root)
+                        elif target.is_dir() and is_task_dir and target.name.casefold() not in _SHARED_MEDIA_ROOTS:
+                            shutil.rmtree(target)
+                            deleted = True
+                            cls._prune_empty_parents(target.parent, root)
+                except OSError:
+                    logger.warning("删除任务独占产物失败：%s", raw_path)
+            return deleted
+
+        # 兼容无产物清单记录的旧任务：只删除单文件或明确带有任务 ID 后缀的隔离目录。
+        if not legacy_save_path:
             return False
         try:
-            root = download_root.resolve()
-            target = Path(save_path).resolve()
+            target = Path(legacy_save_path).resolve()
             if target == root or not target.is_relative_to(root) or not target.exists():
                 return False
-            if target.is_dir():
-                shutil.rmtree(target)
-            else:
+            if target.is_file() or target.is_symlink():
                 target.unlink()
-            return True
+                cls._prune_empty_parents(target.parent, root)
+                return True
+            if target.is_dir() and (target.name == task_id or target.name.endswith(f"-{task_id}")):
+                shutil.rmtree(target)
+                cls._prune_empty_parents(target.parent, root)
+                return True
         except OSError:
-            logger.warning("删除任务源文件失败：%s", save_path)
+            logger.warning("删除旧任务源文件失败：%s", legacy_save_path)
+        return False
+
+    async def _delete_exclusive_artifacts(self, task: DownloadTask, download_root: Path) -> bool:
+        """过滤掉仍被其他任务引用的共享路径后，安全删除当前任务的独占产物。"""
+        artifacts = await self.db.list_task_artifacts(task.id)
+        exclusive: list[tuple[str, str]] = []
+        for path, kind in artifacts:
+            if not await self.db.has_other_task_artifact(path, exclude_task_id=task.id):
+                exclusive.append((path, kind))
+        legacy_path = None
+        if not artifacts and task.save_path:
+            if not await self.db.has_other_task_artifact(task.save_path, exclude_task_id=task.id):
+                legacy_path = task.save_path
+        if not exclusive and not legacy_path:
             return False
+        return await asyncio.to_thread(
+            self._delete_task_files_sync, task.id, exclusive, legacy_path, download_root
+        )
 
     async def clear_inactive(self, *, delete_files: bool = False) -> tuple[int, int, int]:
-        """删除除正在下载/处理中之外的所有任务，可选同时安全删除源文件。"""
+        """删除除正在下载/处理中之外的所有任务，可选按产物清单安全删除独占文件与残留临时目录。"""
         async with self._commands:
             async with self._lock:
                 all_tasks = await self.db.list_tasks()
@@ -412,13 +576,13 @@ class TaskOrchestrator:
                             await engine.cancel(task.id)
                         except Exception:
                             logger.exception("清理队列时取消已暂停任务失败：%s", task.id)
-                if delete_files and task.save_path:
-                    if await asyncio.to_thread(self._delete_task_files, task.save_path, download_root):
-                        deleted_files += 1
+                if delete_files and await self._delete_exclusive_artifacts(task, download_root):
+                    deleted_files += 1
 
+            free = await self._get_free_disk()
             async with self._lock:
                 removed = await self.db.delete_tasks([task.id for task in removable])
-                snapshot = await self._list_locked()
+                snapshot = await self._list_locked(free_disk_bytes=free)
                 await self.events.broadcast({"type": "snapshot", **snapshot.model_dump(mode="json")})
                 return removed, deleted_files, skipped_active
 
@@ -461,6 +625,9 @@ class TaskOrchestrator:
                     if execution.task.status in _PAUSABLE_STATUSES:
                         await self._pause_locked(execution.task)
             await asyncio.gather(*(self._stop_execution(execution) for execution in executions))
+            if self._disk_refresh_task is not None and not self._disk_refresh_task.done():
+                self._disk_refresh_task.cancel()
+                await asyncio.gather(self._disk_refresh_task, return_exceptions=True)
 
     async def _progress(self, execution: _Execution, update: ProgressUpdate) -> None:
         """合并最近进度，并按间隔或状态变更发布。"""
@@ -513,6 +680,16 @@ class TaskOrchestrator:
                 settings = await self.db.get_settings()
                 payload, options = await self.db.get_task_inputs(task_id)
 
+            if execution.task.engine != EngineType.SLSKD:
+                try:
+                    staging = task_directory(execution.task, settings)
+                    await self.db.add_task_artifact(task_id, staging, "staging")
+                    if execution.task.engine == EngineType.ARIA2:
+                        legacy_staging = task_directory(execution.task, settings, legacy=True)
+                        if legacy_staging != staging:
+                            await self.db.add_task_artifact(task_id, legacy_staging, "staging")
+                except EngineError:
+                    pass
             saved = await asyncio.to_thread(_saved_movie, execution.task, settings) if execution.task.save_path else None
             if saved:
                 path, size = saved
@@ -520,7 +697,11 @@ class TaskOrchestrator:
                 engine = execution.engine
                 if engine is None or not await engine.is_available():
                     name = self.engines.display_name(execution.task.engine)
-                    raise EngineError(f"下载引擎 {name} 不可用，请安装或配置后重试")
+                    raise EngineError(
+                        f"下载引擎 {name} 不可用，请安装或配置后重试",
+                        error_code="ENGINE_MISSING",
+                        recovery_action="open_settings:engines",
+                    )
                 async with self._lock:
                     if execution.stopping:
                         return
@@ -540,6 +721,8 @@ class TaskOrchestrator:
             if execution.stopping:
                 return
             path = self._result_path(path, settings)
+            if execution.task.engine != EngineType.SLSKD and path.is_file():
+                await self.db.add_task_artifact(task_id, path, "staging")
             receipt = ""
             postprocessor = self.postprocessor
             if postprocessor is not None:
@@ -557,6 +740,13 @@ class TaskOrchestrator:
                 if processed is not None:
                     path = self._result_path(processed, settings)
 
+            if not await self.db.list_task_artifacts(task_id, kind="archived"):
+                if path.is_file():
+                    await self.db.add_task_artifact(task_id, path, "archived")
+                elif execution.task.engine == EngineType.SLSKD and path.is_dir():
+                    # Soulseek 未经过后处理器时直接返回共享目录，不把共享目录登记为可删除产物
+                    pass
+
             async with self._lock:
                 if not execution.stopping:
                     execution.task = await self._transition_locked(
@@ -569,17 +759,17 @@ class TaskOrchestrator:
                 if not execution.stopping and execution.task.status in _ACTIVE_STATUSES:
                     execution.task = await self._transition_locked(execution.task, TaskStatus.CANCELLED)
         except Exception as exc:
-            message = "任务执行失败，请检查下载设置后重试"
-            if isinstance(exc, EngineError):
-                message = str(exc)
-            else:
+            if not isinstance(exc, EngineError):
                 logger.exception("任务执行失败：%s", task_id)
-                if execution.task.status == TaskStatus.POSTPROCESSING:
-                    message = "文件后处理失败，请检查后处理设置后重试"
+            message, error_code, recovery_action = _classify_error(exc, execution.task)
             async with self._lock:
                 if not execution.stopping and execution.task.status in _ACTIVE_STATUSES:
                     execution.task = await self._transition_locked(
-                        execution.task, TaskStatus.FAILED, error_message=message
+                        execution.task,
+                        TaskStatus.FAILED,
+                        error_message=message,
+                        error_code=error_code,
+                        recovery_action=recovery_action,
                     )
         finally:
             await self._release(execution)

@@ -109,7 +109,8 @@ async def test_auto_configure_local_proxy_download_aria_and_bt(api):
     assert {item["name"] for item in result["engines"]} == {"aria2c", "qBittorrent", "slskd", "yt-dlp", "BBDown", "ffmpeg"}
     directory = Path(settings.download_dir)
     assert directory.is_dir() and not list(directory.iterdir())
-    assert (await api.services.db.get_settings()).model_dump(mode="json") == result["settings"]
+    assert result["settings"]["aria2_rpc_secret"] == "" and result["settings"]["has_aria2_rpc_secret"] is True
+    assert (await api.services.db.get_settings()).redacted().model_dump(mode="json") == result["settings"]
     assert api.popen.call_args.args == ([
         str(executable), "--enable-rpc", "--rpc-listen-all=false", "--rpc-listen-port=16800",
         f"--dir={directory}", "--continue=true", "--rpc-secret=测试密钥",
@@ -199,9 +200,9 @@ async def test_auto_configure_starts_local_slskd_and_generates_api_key(api):
     actions = {item["key"]: item for item in result["actions"]}
     assert actions["slskd"]["status"] == "applied"
     assert "API 密钥" in actions["slskd"]["detail"]
-    api_key = result["settings"]["slskd_api_key"]
+    assert result["settings"]["slskd_api_key"] == "" and result["settings"]["has_slskd_api_key"] is True
+    api_key = (await api.services.db.get_settings()).slskd_api_key
     assert len(api_key) >= 24
-    assert (await api.services.db.get_settings()).slskd_api_key == api_key
     args = api.popen.call_args.args[0]
     assert args[0] == str(executable)
     assert "--http-ip-address" in args and "127.0.0.1" in args
@@ -226,7 +227,7 @@ async def test_open_standard_directory(api, target_type):
 
 @pytest.mark.parametrize("fallback", [False, True])
 async def test_open_config_file_exports_latest_utf8_json(api, fallback):
-    """覆盖旧设置导出，保留完整字段，并支持在资源管理器中定位。"""
+    """覆盖旧设置导出，脱敏隐藏密码/密钥/Cookie 绝不写出明文凭证。"""
     settings = await configure(api, theme="深色", qbit_password="测试密码", tmdb_api_key="测试密钥", subhd_cookie="测试 Cookie")
     path = api.config.data_dir / "settings.json"
     path.write_text("{}", encoding="utf-8")
@@ -234,10 +235,12 @@ async def test_open_config_file_exports_latest_utf8_json(api, fallback):
         api.startfile.side_effect = OSError("没有文件关联")
     result = await open_target(api, "config_file")
     assert result["ok"] and result["opened_path"] == str(path)
-    assert "密码" in result["message"] and "密钥" in result["message"]
+    assert "脱敏" in result["message"] and "密码" in result["message"]
     content = path.read_text(encoding="utf-8")
     assert '\n  "theme": "深色"' in content
-    assert json.loads(content) == settings.model_dump(mode="json")
+    for secret in ("测试密码", "测试密钥", "测试 Cookie"):
+        assert secret not in content
+    assert json.loads(content) == settings.redacted().model_dump(mode="json")
     api.startfile.assert_called_once_with(str(path))
     if fallback:
         api.popen.assert_called_once_with(["explorer.exe", "/select,", str(path)])
@@ -313,16 +316,34 @@ async def test_open_invalid_url(api, url):
 
 
 async def test_open_existing_paths_and_reject_missing_paths(api, tmp_path):
-    """通过文件关联或资源管理器打开现有路径，拒绝无效路径。"""
-    document = tmp_path / "文档.txt"
+    """仅允许通过资源管理器打开或定位下载目录/数据目录内的安全路径，拒绝目录外、UNC 与可执行脚本。"""
+    settings = await api.services.db.get_settings()
+    download_dir = Path(settings.download_dir)
+    download_dir.mkdir(parents=True, exist_ok=True)
+    document = download_dir / "文档.txt"
     document.write_text("测试", encoding="utf-8")
     assert (await open_target(api, "path", str(document)))["opened_path"] == str(document)
-    api.startfile.assert_called_once_with(str(document))
-    assert (await open_target(api, "path", str(document.parent)))["opened_path"] == str(document.parent)
-    api.popen.assert_called_once_with(["explorer.exe", str(document.parent)])
-    for target in (str(tmp_path / "缺失"), str(tmp_path / "子目录" / ".." / "文档.txt"), "", "bad\x00path"):
+    api.popen.assert_called_once_with(["explorer.exe", "/select,", str(document)])
+    api.startfile.assert_not_called()
+    assert (await open_target(api, "path", str(download_dir)))["opened_path"] == str(download_dir)
+    assert api.popen.call_args.args == (["explorer.exe", str(download_dir)],)
+
+    outside = tmp_path / "越界文档.txt"
+    outside.write_text("不允许", encoding="utf-8")
+    for suffix in (".exe", ".bat", ".cmd", ".ps1", ".lnk", ".vbs", ".msi"):
+        script = download_dir / f"evil{suffix}"
+        script.write_text("x", encoding="utf-8")
+        assert not (await open_target(api, "path", str(script)))["ok"]
+    for target in (
+        str(outside),
+        r"\\127.0.0.1\c$\Windows\System32\cmd.exe",
+        str(download_dir / "缺失"),
+        str(download_dir / "子目录" / ".." / "文档.txt"),
+        "",
+        "bad\x00path",
+    ):
         assert not (await open_target(api, "path", target))["ok"]
-    assert api.startfile.call_count == api.popen.call_count == 1
+    assert api.startfile.call_count == 0 and api.popen.call_count == 2
 
 
 @pytest.mark.parametrize("mode,path", [

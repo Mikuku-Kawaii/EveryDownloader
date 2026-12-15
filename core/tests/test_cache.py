@@ -35,7 +35,7 @@ _HEADERS = {"X-ED-Token": _TOKEN}
 _IMAGE_URL = "https://cdn.example/cover.png"
 _PROXY_PATH = "/api/proxy/image"
 _BANGUMI_PATH = "/api/anime/bangumi"
-_ROUTER = import_module("app.api.router")
+_ROUTER = import_module("app.api.proxy_routes")
 
 
 def _digest(url):
@@ -237,21 +237,26 @@ def test_interrupted_image_update_is_a_cold_miss(tmp_path, monkeypatch):
 
 
 def test_response_cache_namespace_capacity_and_expiry(monkeypatch):
-    """验证命名空间隔离、LRU 顺序、到期边界和清空计数。"""
+    """验证命名空间独立容量配额、LRU 顺序、到期边界和清空计数。"""
     now = [0.0]
     monkeypatch.setattr(cache_module, "time", SimpleNamespace(monotonic=lambda: now[0]))
     cache = ApiResponseCache(max_items=2)
-    cache.set("list", "id", "列表", ttl_seconds=30)
-    cache.set("detail", "id", "详情", ttl_seconds=300)
-    assert cache.get("list", "id") == "列表"
-    cache.set("detail", "new", "新详情", ttl_seconds=300)
-    assert cache.get("detail", "id") is None
-    assert cache.count() == 2
+    cache.set("list", "id1", "列表1", ttl_seconds=30)
+    cache.set("list", "id2", "列表2", ttl_seconds=30)
+    cache.set("detail", "id1", "详情1", ttl_seconds=300)
+    cache.set("detail", "id2", "详情2", ttl_seconds=300)
+    # detail 桶满后只淘汰 detail 内最旧项，绝不挤出 list 命名空间
+    assert cache.get("detail", "id1") == "详情1"
+    cache.set("detail", "id3", "详情3", ttl_seconds=300)
+    assert cache.get("detail", "id2") is None
+    assert cache.get("detail", "id1") == "详情1"
+    assert cache.get("list", "id1") == "列表1"
+    assert cache.count() == 4
 
     now[0] = 30.0
-    assert cache.get("list", "id") is None
-    assert cache.clear() == 1
-    assert cache.count() == 0 and cache.get("detail", "new") is None
+    assert cache.get("list", "id1") is None
+    assert cache.clear() == 2
+    assert cache.count() == 0 and cache.get("detail", "id3") is None
 
 
 @pytest_asyncio.fixture
@@ -484,7 +489,7 @@ async def test_partial_search_with_successful_items_keeps_normal_ttl(cache_api, 
     calls["search"].return_value = _upstream_response("search", "银河")
     params = {"category": "anime"}
     response = (await client.get("/api/search", params=params)).raise_for_status().json()
-    assert response["is_fallback"] and response["total"] == 1
+    assert not response["is_fallback"] and response["total"] == 1
     now[0] = 299.0
     assert (await client.get("/api/search", params=params)).raise_for_status().json() == response
     calls["search"].assert_awaited_once()

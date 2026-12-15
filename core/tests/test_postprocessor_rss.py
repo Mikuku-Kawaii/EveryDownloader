@@ -428,3 +428,40 @@ async def test_rss_failure_isolation_and_retry(tmp_path):
             assert "同步失败" in (await db.get_subscription("xml")).status_text
     finally:
         await db.close()
+
+
+@pytest.mark.asyncio
+async def test_postprocessor_uses_engine_manager_bin_dir_ffmpeg(tmp_path, monkeypatch):
+    """P1-1：PostProcessorPipeline 注入 EngineManager 时优先使用 bin_dir 内置 FFmpeg，无需系统 PATH。"""
+    from app.engines.manager import EngineManager
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    ffmpeg_bin = bin_dir / ("ffmpeg.exe" if os.name == "nt" else "ffmpeg")
+    ffmpeg_bin.write_bytes(b"MZ")
+    ffmpeg_bin.chmod(0o755)
+    monkeypatch.setattr(shutil, "which", lambda _: None)
+
+    base = tmp_path / "下载"
+    base.mkdir()
+    video = base / "clip.mp4"
+    video.touch()
+    audio = base / "track.m4a"
+    audio.touch()
+    calls = []
+
+    async def create(*args, **kwargs):
+        calls.append(args)
+        Path(args[-1]).write_bytes(b"muxed")
+        return AsyncMock(returncode=0, communicate=AsyncMock(return_value=(b"", b"")))
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", create)
+    pipeline = PostProcessorPipeline(engine_manager=EngineManager(bin_dir))
+    target = await pipeline.run(
+        task("streaming", "clip", provider="youtube"),
+        video,
+        {"audio_path": audio.name, "author": "作者"},
+        AppSettings(download_dir=str(tmp_path)),
+    )
+    assert Path(calls[0][0]) == ffmpeg_bin
+    assert target == tmp_path / "Streaming/YouTube/作者/clip.mkv"

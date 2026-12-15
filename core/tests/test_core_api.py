@@ -277,7 +277,7 @@ async def test_settings_persist_and_validate(config):
 
 @pytest.mark.asyncio
 async def test_qbit_settings_survive_preference_saves_and_restart(config):
-    """模拟启动时保存旧偏好、局部更新、重启以及主动清除 WebUI 密码。"""
+    """验证敏感凭证脱敏展示、局部保存保留密码、显式重置不被误吞以及 PATCH null 清空密钥。"""
     connection = {
         "qbit_url": "http://localhost:18080", "qbit_username": "测试用户",
         "qbit_password": "测试密码", "qbit_path": str(config.data_dir / "qbittorrent.exe"),
@@ -285,19 +285,40 @@ async def test_qbit_settings_survive_preference_saves_and_restart(config):
     route = "/api/engines/qBittorrent/configure"
     async with open_api(create_app(config)) as client:
         initial = (await client.get("/api/settings")).json()
-        (await client.post(route, json={
+        assert initial["accent"] == "sakura"
+        assert initial["has_qbit_password"] is False
+        configured = (await client.post(route, json={
             "settings_patch": connection, "set_as_default_bt": True, "test_connection": False,
-        })).raise_for_status()
-        for patch in ({"rss_interval_minutes": 11}, {**initial, "theme": "light"}):
-            saved = (await client.put("/api/settings", json=patch)).raise_for_status().json()
-            assert {field: saved[field] for field in connection} == connection
+        })).raise_for_status().json()["settings"]
+        assert configured["qbit_password"] == "" and configured["has_qbit_password"] is True
+        assert configured["qbit_url"] == connection["qbit_url"] and configured["bt_engine"] == "qbit"
+
+        # 局部更新非 qbit 字段，或回传脱敏空串时，保留既有 qbit 配置与密码
+        for method, patch in (
+            ("put", {"rss_interval_minutes": 11}),
+            ("patch", {"theme": "light", "qbit_password": ""}),
+        ):
+            saved = (await getattr(client, method)("/api/settings", json=patch)).raise_for_status().json()
+            assert saved["qbit_url"] == connection["qbit_url"]
+            assert saved["qbit_username"] == connection["qbit_username"]
+            assert saved["qbit_path"] == connection["qbit_path"]
+            assert saved["qbit_password"] == "" and saved["has_qbit_password"] is True
             assert saved["bt_engine"] == "qbit"
+
+    if sys.platform == "win32":
+        assert "测试密码".encode() not in config.db_path.read_bytes()
+
     async with open_api(create_app(config)) as client:
         assert (await client.get("/api/settings")).json() == saved
-        cleared = (await client.post(route, json={
-            "settings_patch": {"qbit_password": ""}, "test_connection": False,
-        })).raise_for_status().json()["settings"]
-        assert cleared["qbit_password"] == "" and cleared["qbit_username"] == connection["qbit_username"]
+        # PATCH 显式传 null 清空密钥
+        cleared = (await client.patch("/api/settings", json={"qbit_password": None})).raise_for_status().json()
+        assert cleared["qbit_password"] == "" and cleared["has_qbit_password"] is False
+        assert cleared["qbit_username"] == connection["qbit_username"]
+        # PUT 显式传默认值重置 qBittorrent 时不再被误吞
+        reset = (await client.put("/api/settings", json={**initial, "theme": "light"})).raise_for_status().json()
+        assert reset["bt_engine"] == "aria2"
+        assert reset["qbit_url"] == "http://127.0.0.1:8080"
+        assert reset["qbit_username"] == ""
 
 
 @pytest.mark.asyncio
@@ -850,3 +871,147 @@ def test_environment_settings(monkeypatch, tmp_path):
     monkeypatch.setenv("ED_BIN_DIR", str(tmp_path / "指定引擎目录"))
     config = Settings()
     assert config.db_path.name == "指定数据库.sqlite" and config.bin_dir.name == "指定引擎目录"
+
+
+@pytest.mark.asyncio
+async def test_task_artifacts_preserve_shared_media_dirs_and_reclaim_staging(config):
+    """P0-1：删除或清理任务时仅删除 task_artifacts 记录的独占文件，绝不误删共享媒体目录并回收失败 staging。"""
+    class EpisodeEngine(ControlledEngine):
+        async def download(self, task, payload, options, settings, on_progress, cancel_event, pause_event):
+            staging = safe_join(Path(settings.download_dir), f"{sanitize_filename(task.title)[:100]}-{task.id}")
+            staging.mkdir(parents=True, exist_ok=True)
+            if payload.get("fail"):
+                (staging / "partial.part").write_bytes(b"broken")
+                raise orchestrator_module.EngineError("下载失败测试")
+            ep_file = staging / payload["filename"]
+            ep_file.write_bytes(str(payload["content"]).encode("utf-8"))
+            return ep_file
+
+    app = app_with_engine(config, EpisodeEngine())
+    async with open_api(app) as client:
+        settings = await set_download_settings(client, config)
+        dl_root = Path(settings["download_dir"])
+
+        ep1 = await submit(client, title="[ANi] 星之旅 - 01 [1080P]", payload={"filename": "ep01.mkv", "content": "ep1"})
+        await wait_for_task(client, ep1, "completed")
+        ep2 = await submit(client, title="[ANi] 星之旅 - 02 [1080P]", payload={"filename": "ep02.mkv", "content": "ep2"})
+        await wait_for_task(client, ep2, "completed")
+        failed = await submit(client, title="[ANi] 星之旅 - 03 [1080P]", payload={"fail": True})
+        failed_task = await wait_for_task(client, failed, "failed")
+        assert failed_task["error_code"] == "DOWNLOAD_FAILED"
+        assert failed_task["recovery_action"] == "retry"
+
+        season_dir = dl_root / "Anime" / "星之旅" / "Season 01"
+        assert (season_dir / "ep01.mkv").is_file()
+        assert (season_dir / "ep02.mkv").is_file()
+        failed_staging = dl_root / f"{sanitize_filename('[ANi] 星之旅 - 03 [1080P]')[:100]}-{failed}"
+        assert (failed_staging / "partial.part").is_file()
+
+        # 通过 DELETE ?delete_files=true 删除 ep1，仅删除 ep01.mkv，保留共享 Season 01 目录与 ep02.mkv
+        (await client.delete(f"/api/tasks/{ep1}", params={"delete_files": True})).raise_for_status()
+        assert not (season_dir / "ep01.mkv").exists()
+        assert (season_dir / "ep02.mkv").is_file()
+        assert season_dir.is_dir()
+
+        # clear_inactive(delete_files=True) 回收 failed 的残余 staging 并删除 ep2 及空目录
+        cleared = (await client.post("/api/tasks/clear-inactive", json={"delete_files": True})).raise_for_status().json()
+        assert cleared == {"removed": 2, "deleted_files": 2, "skipped_active": 0}
+        assert not failed_staging.exists()
+        assert not (season_dir / "ep02.mkv").exists()
+        assert not season_dir.exists()
+
+
+@pytest.mark.asyncio
+async def test_vault_encrypts_and_migrates_legacy_plaintext(config):
+    """P0-3：DB 自动迁移旧版明文凭证为 DPAPI 密文，并校验 PRAGMA、rss_seen_entries 与 media_cache 清理。"""
+    from app.core.vault import PERSISTENT, is_protected
+
+    db = Database(config.db_path)
+    await db.open()
+    try:
+        async with db.connection.execute("PRAGMA busy_timeout") as cursor:
+            assert (await cursor.fetchone())[0] == 5000
+        legacy_settings = AppSettings(tmdb_api_key="legacy-tmdb-key", subhd_cookie="legacy-cookie").model_dump_json()
+        await db._execute("UPDATE settings SET settings_json = ? WHERE id = 1", (legacy_settings,))
+        await db._execute(
+            "INSERT INTO cloud_accounts VALUES ('acc-legacy', 'quark', '旧账号', 'legacy-cloud-cookie', 1, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')"
+        )
+        await db.set_cache("expired-key", {"a": 1}, ttl_seconds=-10)
+        await db.set_cache("mikan:rss:legacy-entry", True, ttl_seconds=999999)
+    finally:
+        await db.close()
+
+    await db.open()
+    try:
+        loaded = await db.get_settings()
+        assert loaded.tmdb_api_key == "legacy-tmdb-key"
+        assert loaded.subhd_cookie == "legacy-cookie"
+        assert loaded.has_tmdb_api_key and loaded.has_subhd_cookie
+        account = await db.get_cloud_account("acc-legacy")
+        assert account is not None and account.credential == "legacy-cloud-cookie"
+        assert await db.get_cache("expired-key") is None
+        assert await db.get_rss_seen("mikan:rss:legacy-entry") is True
+
+        if PERSISTENT:
+            settings_row = await db._fetchone("SELECT settings_json FROM settings WHERE id=1")
+            assert settings_row is not None
+            assert "legacy-tmdb-key" not in settings_row["settings_json"]
+            assert "legacy-cookie" not in settings_row["settings_json"]
+            assert "dpapi:v1:" in settings_row["settings_json"]
+            row = await db._fetchone("SELECT credential FROM cloud_accounts WHERE id='acc-legacy'")
+            assert row is not None and is_protected(row["credential"])
+            assert "legacy-cloud-cookie" not in row["credential"]
+    finally:
+        await db.close()
+
+
+@pytest.mark.asyncio
+async def test_new_contract_endpoints_and_concurrent_rss(config, respx_mock):
+    """验证新增的 5 个契约接口、ASMR 非法 work_id 400、并发 RSS 去重与错误恢复映射。"""
+    class StubProvider(BaseProvider):
+        name = "stub_anime"
+        display_name = "Stub Anime"
+        supported_categories = [MediaCategory.ANIME]
+        preferred_engine = EngineType.ARIA2
+
+        async def search(self, query, filters, page, settings):
+            return [
+                MediaItem(
+                    id="stub-1", provider=self.name, category=MediaCategory.ANIME,
+                    title=f"结果 {query}", preferred_engine=self.preferred_engine,
+                    cover_url="https://cdn.example/poster.jpg",
+                )
+            ], ProviderHealth(ok=True, count=1, status="healthy")
+
+    registry = ProviderRegistry()
+    registry.register(StubProvider())
+    app = create_app(config, providers=registry)
+    respx_mock.get(url__regex=r".*").respond(404)
+
+    async with open_api(app) as client:
+        health = (await client.get("/api/providers/health")).raise_for_status().json()
+        assert health["ok"] and health["summary"]["total"] == 1
+        assert health["providers"][0]["id"] == "stub_anime" and health["providers"][0]["status"] == "healthy"
+
+        probed = (await client.post("/api/providers/stub_anime/probe")).raise_for_status().json()
+        assert probed["ok"] and probed["provider"]["count"] == 1 and probed["provider"]["latency_ms"] >= 0
+        assert (await client.post("/api/providers/unknown_id/probe")).status_code == 404
+
+        unified = (await client.get("/api/search/unified", params={"q": "芙莉莲", "limit_per_category": 2})).raise_for_status().json()
+        assert unified["query"] == "芙莉莲" and len(unified["groups"]["anime"]) == 1
+        assert set(unified["groups"]) == {"anime", "movie", "audio", "public_library"}
+
+        discover = (await client.get("/api/streaming/discover", params={"source": "bilibili"})).raise_for_status().json()
+        assert discover["source"] == "bilibili" and "items" in discover
+
+        bad_asmr = await client.get("/api/asmr/not-a-valid-rj!/tracks")
+        assert bad_asmr.status_code == 400 and bad_asmr.json()["code"] == "INVALID_WORK_ID"
+
+        # 并发创建相同 feed_url 的 RSS 订阅时不会产生重复记录（TOCTOU 修复）
+        subs = await asyncio.gather(*(
+            client.post("/api/rss/subscriptions", json={"title": "追番", "feed_url": "https://mikan.example/same.xml"})
+            for _ in range(5)
+        ))
+        ids = {r.raise_for_status().json()["id"] for r in subs}
+        assert len(ids) == 1
+        assert len((await client.get("/api/rss/subscriptions")).json()["items"]) == 1

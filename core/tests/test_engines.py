@@ -976,7 +976,7 @@ async def test_engine_configure_api_saves_patch_and_checks_webui(tmp_path, monke
             })
             assert response.status_code == 200
             result = response.json()
-            expected = {**original, **patch, "bt_engine": "qbit"}
+            expected = {**original, **patch, "qbit_password": "", "has_qbit_password": True, "bt_engine": "qbit"}
             assert result["ok"] and result["connected"]
             assert result["engine"]["name"] == "qBittorrent" and result["engine"]["version"] == "5.1.0"
             assert result["settings"] == expected and "连接成功" in result["message"]
@@ -987,7 +987,6 @@ async def test_engine_configure_api_saves_patch_and_checks_webui(tmp_path, monke
             })
             assert skipped.status_code == 200 and skipped.json()["ok"] and not skipped.json()["connected"]
             assert login.call_count == version.call_count == 1
-            expected["qbit_password"] = "changed"
             assert skipped.json()["settings"] == expected
 
             failed = await client.post("/api/engines/qBittorrent/configure", json={"settings_patch": {}})
@@ -999,3 +998,152 @@ async def test_engine_configure_api_saves_patch_and_checks_webui(tmp_path, monke
             invalid = await client.post("/api/engines/qbit/configure", json={"settings_patch": invalid_patch})
             assert invalid.status_code == 422 and invalid.json()["code"] == "VALIDATION_ERROR"
         assert (await client.get("/api/settings")).json() == expected
+
+
+@pytest.mark.asyncio
+async def test_process_scope_separate_stderr_keeps_stdout_json_clean():
+    """P0-2：process_scope(..., separate_stderr=True) 独立捕获 stderr，避免 yt-dlp 警告污染 stdout JSON。"""
+    script = "import sys, json; sys.stderr.write('WARNING: JS runtime missing\\n'); sys.stdout.write(json.dumps({'ok': True}))"
+    async with engine_manager_module.process_scope(
+        [sys.executable, "-c", script], separate_stderr=True
+    ) as proc:
+        stdout, stderr = await proc.communicate()
+    assert json.loads(stdout.decode("utf-8")) == {"ok": True}
+    assert b"WARNING: JS runtime missing" in stderr
+
+
+def test_streaming_engines_normalize_chinese_labels_and_bbdown_proxy_audio_only(tmp_path, monkeypatch):
+    """P1-2：YtDlpEngine 与 BBDownEngine 兼容旧中文编码/代理文案；BBDown 支持代理环境变量与 quality_id=audio_only。"""
+    settings = AppSettings(proxy_enabled=True, proxy_url="http://127.0.0.1:7897", bilibili_cookie="SESSDATA=ok")
+    yt = YtDlpEngine(EngineManager(tmp_path / "bin"))
+    yt_args = yt.build_command(
+        Path("yt-dlp.exe"), "https://youtu.be/abc", tmp_path,
+        {"quality_id": "1080p", "prefer_codec": "HEVC (H.265)", "prefer_audio": "无损 FLAC", "proxy_policy": "强制直连"},
+        {}, settings,
+    )
+    assert yt_args[yt_args.index("--proxy") + 1] == ""
+    assert yt_args[yt_args.index("-S") + 1] == "vcodec:hevc,acodec:flac"
+
+    bb = BBDownEngine(EngineManager(tmp_path / "bin"))
+    bb_args = bb.build_command(
+        Path("BBDown.exe"), "https://www.bilibili.com/video/BV1xx411c7mD", tmp_path,
+        {"quality_id": "audio_only"}, {"prefer_codec": "H.264 (AVC)"}, settings,
+    )
+    assert "--audio-only" in bb_args
+    assert bb_args[bb_args.index("-e") + 1] == "avc"
+
+    proxy_env = bb.build_env({"proxy_policy": "强制代理"}, {}, settings)
+    assert proxy_env["HTTPS_PROXY"] == "http://127.0.0.1:7897"
+    direct_env = bb.build_env({}, {"proxy_policy": "强制直连"}, settings)
+    assert "HTTPS_PROXY" not in direct_env and direct_env["NO_PROXY"] == "*"
+
+
+@pytest.mark.asyncio
+async def test_aria2_skips_socks5_and_prefetches_torrent_locally(tmp_path, monkeypatch):
+    """P1-4：Aria2Engine 不向 aria2c 透传 socks5://，且本地降级模式先经 httpx 预取 .torrent。"""
+    settings = AppSettings(download_dir=str(tmp_path), proxy_enabled=True, proxy_url="socks5://127.0.0.1:1080")
+    engine = Aria2Engine(EngineManager(tmp_path / "bin"))
+    monkeypatch.setattr(engine, "require_binary", lambda: tmp_path / "aria2c.exe")
+    torrent_bytes = b"d8:announce16:http://t.local/ann"
+    captured_args = []
+
+    async def fake_cli(args, output, name, consume, **kwargs):
+        captured_args.extend(args)
+        assert (output / ".ed-upload.torrent").read_bytes() == torrent_bytes
+
+    monkeypatch.setattr("app.engines.aria2_engine.run_cli", fake_cli)
+    with respx.mock as mock:
+        mock.get("https://nyaa.si/download/123.torrent").respond(200, content=torrent_bytes)
+        await engine._download_local("https://nyaa.si/download/123.torrent", tmp_path / "out", settings, Progress())
+    assert not any(a.startswith("--all-proxy=") for a in captured_args)
+    assert captured_args[-1].endswith(".ed-upload.torrent")
+
+
+@pytest.mark.asyncio
+async def test_qbit_prefetches_torrent_and_normalizes_negative_total_size(tmp_path, monkeypatch):
+    """P1-4：QbitEngine 经 httpx 预取 .torrent 文件上传，并将 metaDL 的 total_size <= 0 归一化为 None。"""
+    monkeypatch.setattr("app.engines.qbit_engine._POLL_SECONDS", 0.01)
+    settings = AppSettings(download_dir=str(tmp_path))
+    engine = QbitEngine(EngineManager(tmp_path / "bin"))
+    task = make_task(EngineType.QBIT)
+    output = task_directory(task, settings)
+    tag = f"ed-{task.id}"
+    torrent_bytes = b"d8:announce16:http://t.local/ann"
+    base = settings.qbit_url + "/api/v2"
+    polls = 0
+
+    def info(request):
+        nonlocal polls
+        polls += 1
+        if polls == 1:
+            return httpx.Response(200, json=[])
+        if polls == 2:
+            return httpx.Response(200, json=[{
+                "tags": tag, "state": "metaDL", "hash": "a" * 40, "progress": 0.0,
+                "dlspeed": 0, "total_size": -1, "completed": 0, "num_seeds": 0, "eta": -1,
+                "save_path": str(output),
+            }])
+        return httpx.Response(200, json=[{
+            "tags": tag, "state": "uploading", "hash": "a" * 40, "progress": 1.0,
+            "dlspeed": 0, "total_size": 100, "completed": 100, "num_seeds": 2, "eta": 0,
+            "save_path": str(output),
+        }])
+
+    progress = Progress()
+    with respx.mock as mock:
+        mock.get("https://nyaa.si/download/999.torrent").respond(200, content=torrent_bytes)
+        add = mock.post(base + "/torrents/add").respond(200, text="Ok.")
+        mock.get(base + "/torrents/info").mock(side_effect=info)
+        await engine.download(
+            task, {"torrent_url": "https://nyaa.si/download/999.torrent"}, {}, settings,
+            progress, asyncio.Event(), asyncio.Event(),
+        )
+    assert b'filename="999.torrent"' in add.calls.last.request.content
+    assert progress.updates[0].total_bytes is None
+    assert progress.updates[0].downloaded_bytes == 0
+
+
+@pytest.mark.asyncio
+async def test_http_tree_selected_files_retry_and_cloud_reresolve(tmp_path, monkeypatch):
+    """HttpTreeEngine 支持 options.selected_files 过滤、指数退避续传及 cloud 403 直链重解析。"""
+    settings = AppSettings(download_dir=str(tmp_path))
+    engine = HttpTreeEngine(retry_delays=(0.01, 0.02))
+    task = make_task()
+    payload = {
+        "files": [
+            {"path": "01.flac", "url": "https://media.example/01.flac", "size_bytes": 6},
+            {"path": "02.flac", "url": "https://media.example/02.flac", "size_bytes": 6},
+        ]
+    }
+    with respx.mock as mock:
+        r1 = mock.get("https://media.example/01.flac").mock(side_effect=[
+            httpx.Response(503),
+            httpx.Response(200, content=b"abcdef"),
+        ])
+        r2 = mock.get("https://media.example/02.flac").respond(200, content=b"unused")
+        result = await engine.download(
+            task, payload, {"selected_files": ["01.flac"]}, settings, Progress(), asyncio.Event(), asyncio.Event()
+        )
+    assert r1.call_count == 2 and not r2.called
+    assert result.name == "01.flac" and result.read_bytes() == b"abcdef"
+
+    # cloud 任务遇到 403 签名过期时重新 resolve 获取新地址并完成下载
+    cloud_task = task.model_copy(update={"id": "tsk-cloud", "category": MediaCategory.CLOUD, "provider": "quark"})
+
+    class FakeDriver:
+        def __init__(self, client, cred):
+            pass
+
+        async def resolve(self, link, item):
+            return SimpleNamespace(ok=True, download_url="https://cdn.example/fresh.bin", headers={})
+
+    monkeypatch.setitem(__import__("app.engines.http_tree_engine", fromlist=["_CLOUD_DRIVERS"])._CLOUD_DRIVERS, "quark", FakeDriver)
+    with respx.mock as mock:
+        mock.get("https://cdn.example/expired.bin").respond(403)
+        mock.get("https://cdn.example/fresh.bin").respond(200, content=b"cloud-ok")
+        saved = await engine.download(
+            cloud_task,
+            {"url": "https://cdn.example/expired.bin", "path": "doc.bin", "share_url": "https://pan.quark.cn/s/abc123", "id": "f1"},
+            {}, settings, Progress(), asyncio.Event(), asyncio.Event(),
+        )
+    assert saved.read_bytes() == b"cloud-ok"
