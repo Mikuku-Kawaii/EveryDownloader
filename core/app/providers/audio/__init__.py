@@ -98,7 +98,7 @@ class AlbumProvider(BaseProvider):
 
 
 def register_audio_providers(registry: ProviderRegistry, bin_dir: Path | None = None, *, cache=None) -> None:
-    """注册专辑、音声和 YouTube 视频来源。"""
+    """注册专辑、OST、ASMR、播客与有声书全部音频来源。"""
     from .asmr_one import AsmrOneProvider
     from .asmr_feeds import AsmrFeedProvider
     from .bandcamp import BandcampProvider
@@ -106,6 +106,13 @@ def register_audio_providers(registry: ProviderRegistry, bin_dir: Path | None = 
     from .youtube_music import YoutubeMusicProvider
     from .game_music import OcRemixProvider, ZopharProvider
     from .khinsider import KhinsiderProvider
+    from .new_sources import (
+        DeezerProvider,
+        HearthisProvider,
+        KnabenAudioProvider,
+        LibriVoxProvider,
+        OpenverseAudioProvider,
+    )
     from .nyaa_audio import NyaaAudioProvider
     from .slskd_search import SlskdSearchProvider
     from app.providers.archive import ArchiveProvider
@@ -113,11 +120,35 @@ def register_audio_providers(registry: ProviderRegistry, bin_dir: Path | None = 
 
     asmr = AsmrOneProvider(bin_dir)
     for provider in (
-        NyaaAudioProvider(cache), KhinsiderProvider(), BandcampProvider(cache), SlskdSearchProvider(), asmr, asmr.youtube,
-        AnimeFeedProvider("dmhy_music", "动漫花园音乐", "https://share.dmhy.org/topics/rss/sort_id/43/rss.xml", MediaCategory.AUDIO, cache),
-        ZopharProvider(cache), OcRemixProvider(cache), ArchiveProvider(MediaCategory.AUDIO, cache),
-        ChineseMusicProvider("netease", cache), ChineseMusicProvider("qqmusic", cache), YoutubeMusicProvider(cache),
-        AsmrFeedProvider("youtube_channels", cache), AsmrFeedProvider("podcasts", cache),
+        NyaaAudioProvider(cache),
+        KhinsiderProvider(),
+        BandcampProvider(cache),
+        SlskdSearchProvider(),
+        asmr,
+        asmr.youtube,
+        AnimeFeedProvider(
+            "dmhy_music",
+            "动漫花园音乐",
+            (
+                "https://share.dmhy.org/topics/rss/sort_id/43/rss.xml",
+                "https://dmhy.anoneko.com/topics/rss/sort_id/43/rss.xml",
+            ),
+            MediaCategory.AUDIO,
+            cache,
+        ),
+        ZopharProvider(cache),
+        OcRemixProvider(cache),
+        ArchiveProvider(MediaCategory.AUDIO, cache),
+        ChineseMusicProvider("netease", cache),
+        ChineseMusicProvider("qqmusic", cache),
+        YoutubeMusicProvider(cache),
+        AsmrFeedProvider("youtube_channels", cache),
+        AsmrFeedProvider("podcasts", cache),
+        LibriVoxProvider(cache),
+        DeezerProvider(cache),
+        OpenverseAudioProvider(cache),
+        HearthisProvider(cache),
+        KnabenAudioProvider(cache),
     ):
         registry.register(provider)
     registry.asmr_provider = asmr

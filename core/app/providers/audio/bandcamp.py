@@ -1,16 +1,18 @@
-"""Bandcamp 专辑搜索与官方 Discover JSON 接口。"""
+"""Bandcamp 官方 Discover JSON 发现流（/search 已启用 JS 验证，标注仅 Discover）。"""
 
 import asyncio
 import re
+from typing import Any
 from urllib.parse import urlsplit
 
 import httpx
 from pydantic import BaseModel
 
-from app.core.models import AppSettings, AudioSubtype, EngineType, MediaCategory, MediaItem
 from app.core.cache import ApiResponseCache, api_cache_key
+from app.core.models import AppSettings, AudioSubtype, EngineType, MediaCategory, MediaItem, ProviderHealth
 from app.providers.base import build_http_client
-from . import AlbumProvider, html_page, http_url, item_id
+from app.providers.runtime import build_health
+from . import AlbumProvider, failure_message, http_url, item_id
 
 _COVER_THEMES = ("plum", "slate", "sage", "stone", "sand")
 _DISCOVER_API = "https://bandcamp.com/api/discover/1/discover_web"
@@ -45,6 +47,8 @@ class _DiscoverPage(BaseModel):
 
 
 class BandcampProvider(AlbumProvider):
+    """Bandcamp 专辑发现源（仅 Discover API 浏览与标签检索，下载经由 yt-dlp）。"""
+
     name = "bandcamp"
     display_name = "Bandcamp"
     preferred_engine = EngineType.YTDLP
@@ -54,22 +58,40 @@ class BandcampProvider(AlbumProvider):
         """按网络设置、筛选标签和上游游标复用 Discover 分页。"""
         self.cache = cache if cache is not None else ApiResponseCache()
 
+    async def search(
+        self, query: str, filters: dict[str, Any], page: int, settings: AppSettings
+    ) -> tuple[list[MediaItem], ProviderHealth]:
+        """覆盖默认搜索状态，显式标注仅 Discover 模式与非匹配降级提示。"""
+        if filters.get("subtype") == AudioSubtype.ASMR:
+            return [], build_health(ok=True, count=0, status="healthy")
+        try:
+            items = await self.fetch_albums(query.strip(), filters, page, settings)
+        except (httpx.HTTPError, httpx.InvalidURL, ValueError, TimeoutError) as exc:
+            sample = MediaItem(
+                id=f"{self.name}-sample", provider=self.name, category=MediaCategory.AUDIO,
+                subtype=self.subtype, title=f"{self.sample_title}（离线示例）",
+                subtitle=self.display_name, preferred_engine=self.preferred_engine,
+                quality_tags=list(self.sample_formats),
+                metadata={"formats": list(self.sample_formats), "access_mode": "discover_only"},
+            )
+            items = [sample] if page == 1 and query.strip().casefold() in self.sample_title.casefold() else []
+            return items, build_health(
+                ok=False, count=len(items), status="offline", is_fallback=True, message=failure_message(exc),
+            )
+        return items, build_health(
+            ok=True,
+            count=len(items),
+            status="degraded",
+            message="Bandcamp 仅支持 Discover 风格流浏览；特定专辑可复制链接到链接解析台下载",
+        )
+
     async def fetch_albums(self, query, filters, page, settings: AppSettings) -> list[MediaItem]:
-        """优先读取搜索页，若站点返回 JS 空壳或空查询则自动切换至官方 Discover API。"""
+        """直接使用官方 Discover POST API，避免 /search 触发 JS 验证页。"""
         async with build_http_client(settings) as client:
-            items = []
-            if query:
-                params = {"q": query, "item_type": "a"}
-                if page > 1:
-                    params["page"] = str(page)
-                response = await client.get("https://bandcamp.com/search", params=params)
-                items = self._parse_search_html(html_page(response), str(response.url))
-            if not items:
-                items = await self._fetch_discover(client, query, filters, page, settings)
-        return items
+            return await self._fetch_discover(client, query, filters, page, settings)
 
     def _parse_search_html(self, soup, base_url: str) -> list[MediaItem]:
-        """解析 Bandcamp 搜索页的静态专辑结果。"""
+        """保留静态页面解析辅助逻辑。"""
         items: list[MediaItem] = []
         for row in soup.select(".searchresult"):
             link = row.select_one(".heading a[href]")
@@ -91,7 +113,7 @@ class BandcampProvider(AlbumProvider):
                 cover_url=http_url(url, artwork), cover_word=(artist or title or "Bandcamp").upper()[:14],
                 cover_theme=_COVER_THEMES[int(album_id[-8:], 16) % len(_COVER_THEMES)],
                 preferred_engine=self.preferred_engine,
-                metadata={"artist": artist}, download_payload={"url": url},
+                metadata={"artist": artist, "access_mode": "discover_only"}, download_payload={"url": url},
             ))
         return items
 
@@ -145,20 +167,20 @@ class BandcampProvider(AlbumProvider):
             cover_url = f"https://f4.bcbits.com/img/a{image_id}_16.jpg" if image_id else None
             album_id = item_id(self.name, url)
             genre = str(row.get("bandGenre") or "").strip()
-            quality_tags = ["FLAC / MP3"] + ([genre] if genre else [])
+            quality_tags = ["Discover", "FLAC / MP3"] + ([genre] if genre else [])
             items.append(MediaItem(
                 id=album_id,
                 provider=self.name,
                 category=MediaCategory.AUDIO,
                 subtype=AudioSubtype.OST if filters.get("subtype") == AudioSubtype.OST else self.subtype,
                 title=title,
-                subtitle=artist or genre or "Bandcamp 独立专辑",
+                subtitle=artist or genre or "Bandcamp Discover",
                 cover_url=cover_url,
                 cover_word=(artist or title or "Bandcamp").upper()[:14],
                 cover_theme=_COVER_THEMES[int(album_id[-8:], 16) % len(_COVER_THEMES)],
                 quality_tags=quality_tags,
                 preferred_engine=self.preferred_engine,
-                metadata={"artist": artist, "formats": ["FLAC", "MP3"]},
+                metadata={"artist": artist, "formats": ["FLAC", "MP3"], "access_mode": "discover_only"},
                 download_payload={"url": url},
             ))
         if q_lower and q_lower not in tags:

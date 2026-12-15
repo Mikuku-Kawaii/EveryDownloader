@@ -126,6 +126,9 @@ def _query(parts: SplitResult) -> dict[str, str]:
     return {key.casefold(): value for key, value in parse_qsl(parts.query)}
 
 
+_HF_RESERVED = {"datasets", "models", "spaces", "docs", "blog", "login", "join", "settings", "organizations", "pricing", "enterprise"}
+
+
 def _share_id(platform: str, parts: SplitResult) -> str | None:
     """按平台读取分享编号，不从外部跳转参数中提取路径。"""
     routes = _parts(parts)
@@ -133,8 +136,17 @@ def _share_id(platform: str, parts: SplitResult) -> str | None:
         match = re.fullmatch(r"/details/([A-Za-z0-9_-][A-Za-z0-9_.-]*)/?", parts.path)
         return match[1] if match else None
     if platform == "huggingface":
-        match = re.fullmatch(r"/datasets/([\w-]+/[\w-][\w.-]*)/?", parts.path, re.ASCII)
-        return match[1] if match else None
+        if match := re.fullmatch(r"/datasets/([\w-]+/[\w-][\w.-]*)/?", parts.path, re.ASCII):
+            return match[1]
+        if match := re.fullmatch(r"/([\w-]+/[\w-][\w.-]*)/?", parts.path, re.ASCII):
+            owner = match[1].split("/", 1)[0].casefold()
+            if owner not in _HF_RESERVED:
+                return "models:" + match[1]
+        return None
+    if platform == "modelscope":
+        if match := re.fullmatch(r"/models/([\w-]+/[\w-][\w.-]*)(?:/(?:summary|files))?/?", parts.path, re.ASCII):
+            return match[1]
+        return None
     if platform == "github":
         return (parts.hostname or "") + parts.path.rstrip("/") if github_address(parts) else None
     if platform == "lanzou":

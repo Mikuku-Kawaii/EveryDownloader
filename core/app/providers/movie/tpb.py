@@ -2,7 +2,6 @@
 
 import asyncio
 import re
-from collections import OrderedDict
 from datetime import datetime, timezone
 from hashlib import sha256
 from typing import Any
@@ -23,7 +22,13 @@ from app.providers.movie.tmdb import _API, _IMDB_SUGGESTION, _POSTER, _is_dune_p
 _PAGE_SIZE = 25
 _COVER_TIMEOUT = 4.0
 _THEMES = ("slate", "stone", "sand", "plum", "sage")
-_MOVIE_COVER_CACHE: OrderedDict[tuple[str, str], tuple[str, str | None]] = OrderedDict()
+
+
+class _MoviePoster(BaseModel):
+    """托管于 ApiResponseCache 的电影海报记录。"""
+
+    url: str
+    imdb_id: str | None = None
 _RELEASE_TAG = re.compile(
     r"\b(?:2160p|1080[pi]|720p|480p|4k|uhd|blu[ -]?ray|bdrip|web[ -]?(?:dl|rip)|"
     r"[hx][ -]?26[45]|hevc|remux|hdr(?:10\+?)?|dolby vision|atmos)\b", re.I,
@@ -98,8 +103,10 @@ async def _movie_poster(
     return None
 
 
-async def _fill_movie_covers(items: list[MediaItem], settings: AppSettings) -> None:
-    """当前页内合并同片发行版，限时查询前十六部影片并复用高清海报。"""
+async def _fill_movie_covers(
+    items: list[MediaItem], settings: AppSettings, cache: ApiResponseCache[BaseModel] | None = None,
+) -> None:
+    """当前页内合并同片发行版，限时查询前十六部影片并复用统一缓存中的高清海报。"""
     groups: dict[tuple[str, str], list[MediaItem]] = {}
     for item in items:
         if item.cover_url:
@@ -120,9 +127,9 @@ async def _fill_movie_covers(items: list[MediaItem], settings: AppSettings) -> N
 
     pending = {}
     for index, (key, group) in enumerate(groups.items()):
-        if key in _MOVIE_COVER_CACHE:
-            _MOVIE_COVER_CACHE.move_to_end(key)
-            apply(group, _MOVIE_COVER_CACHE[key])
+        cached = cache.get("movie-cover", api_cache_key(settings, *key)) if cache is not None else None
+        if isinstance(cached, _MoviePoster):
+            apply(group, (cached.url, cached.imdb_id))
         elif index < 16:
             pending[key] = group
     if not pending:
@@ -141,10 +148,13 @@ async def _fill_movie_covers(items: list[MediaItem], settings: AppSettings) -> N
                     )
                 if poster:
                     apply(group, poster)
-                    _MOVIE_COVER_CACHE[key] = poster
-                    _MOVIE_COVER_CACHE.move_to_end(key)
-                    if len(_MOVIE_COVER_CACHE) > 512:
-                        _MOVIE_COVER_CACHE.popitem(last=False)
+                    if cache is not None:
+                        cache.set(
+                            "movie-cover",
+                            api_cache_key(settings, *key),
+                            _MoviePoster(url=poster[0], imdb_id=poster[1]),
+                            ttl_seconds=1800,
+                        )
 
             # 单个上游请求失败不应中断本页其余影片的查询。
             await asyncio.gather(*(fetch(key, group) for key, group in pending.items()), return_exceptions=True)
@@ -247,7 +257,7 @@ class TpbProvider(BaseProvider):
             items.sort(key=lambda item: item.seeders if item.seeders is not None else -1, reverse=True)
         start = (page - 1) * _PAGE_SIZE
         items = [item.model_copy(deep=True) for item in items[start:start + _PAGE_SIZE]]
-        await _fill_movie_covers(items, settings)
+        await _fill_movie_covers(items, settings, self._cache)
         return items, ProviderHealth(ok=catalog.message is None, count=len(items), message=catalog.message)
 
     def _parse_item(self, row: dict[str, Any]) -> MediaItem | None:

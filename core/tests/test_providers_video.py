@@ -262,6 +262,8 @@ async def test_tmdb_falls_back_for_missing_key_and_failed_request():
     provider = TmdbProvider()
     with respx.mock as mock:
         mock.get(host="v3.sg.media-imdb.com").respond(json={"d": []})
+        mock.get(host="v3-cinemeta.strem.io").respond(404)
+        mock.get(host="api.tvmaze.com").respond(json=[])
         mock.get("https://www.wikidata.org/w/api.php", params__contains={"search": "未知电影"}).respond(json={"search": []})
         offline = await provider.get_meta("沙丘２", _SETTINGS)
         interstellar = await provider.get_meta("Interstellar (2014)", _SETTINGS)
@@ -269,6 +271,8 @@ async def test_tmdb_falls_back_for_missing_key_and_failed_request():
     with respx.mock as mock:
         mock.get("https://api.themoviedb.org/3/search/movie").mock(side_effect=httpx.ConnectTimeout)
         mock.get(host="v3.sg.media-imdb.com").mock(side_effect=httpx.ConnectTimeout)
+        mock.get(host="v3-cinemeta.strem.io").mock(side_effect=httpx.ConnectTimeout)
+        mock.get(host="api.tvmaze.com").mock(side_effect=httpx.ConnectTimeout)
         failed = await provider.get_movie_meta("Dune Part Two", AppSettings(tmdb_api_key="test-key"))
     assert offline == failed and offline.is_fallback and offline.imdb_id == _IMDB
     assert offline.year == 2024 and offline.poster_code == "DUNE II" and offline.overview
@@ -300,53 +304,29 @@ async def test_subhd_requires_manual_verification(status):
     assert not health.ok and health.count == 0 and "人机验证" in health.message
 
 
-async def test_zimuku_scores_releases_and_ignores_other_imdb_ids():
-    """读取 Zimuku 的 ASS、SRT 和语言标签，并按匹配得分排序。"""
+async def test_zimuku_default_blocked_and_live_probe():
+    """Zimuku 默认标记 blocked 引导至替代源，手动探针可检测 WAF 404 或正常解析。"""
     with respx.mock as mock:
-        mock.get("https://zimuku.org/search", params={"q": _DUNE}).respond(text=_ZIMUKU)
         items, health = await ZimukuProvider().search(_DUNE, _IMDB, None, _SETTINGS)
-    assert health.ok and health.count == 2
-    assert [(item.id, item.format, item.language) for item in items] == [
-        ("zimuku-145", "ASS", "繁英双语"), ("zimuku-146", "SRT", "简体中文"),
-    ]
-    assert 0 <= items[1].match_score < items[0].match_score <= 100
+        assert items == [] and not health.ok and "WAF" in (health.message or "") and len(mock.calls) == 0
+
+        mock.get("https://zimuku.org/search", params={"q": "Dune"}).respond(404, text="网站防火墙")
+        _, probed_waf = await ZimukuProvider().probe(_SETTINGS)
+        assert not probed_waf.ok and "WAF" in (probed_waf.message or "")
+
+        mock.get("https://zimuku.org/search", params={"q": "Dune"}).respond(text=_ZIMUKU)
+        probed_items, probed_ok = await ZimukuProvider().probe(_SETTINGS)
+        assert probed_ok.ok and len(probed_items) == 3
 
 
-async def test_zimuku_reads_linked_movie_subtitles():
-    """跟随命中的影片分组并读取字幕列表中的语言图标。"""
-    movies = """<div class="item"><p class="tt"><a href="/subs/1.html">Dune</a></p></div>
-        <div class="item"><p class="tt"><a href="/subs/2.html">Dune: Part Two</a></p></div>"""
-    releases = """<table><tr><td><a href="/detail/145.html">Dune.Part.Two.4K</a></td>
-        <td class="tac lang"><img src="/images/china-hongkong.gif"></td><td>ASS</td></tr></table>"""
-    with respx.mock as mock:
-        mock.get("https://zimuku.org/search", params={"q": _DUNE}).respond(text=movies)
-        mock.get("https://zimuku.org/subs/2.html").respond(text=releases)
-        items, health = await ZimukuProvider().search(_DUNE, _IMDB, None, _SETTINGS)
-    item, = items
-    assert health.ok and item.id == "zimuku-145" and item.format == "ASS" and item.language == "简繁双语"
-
-
-@pytest.mark.parametrize(("imdb_id", "path", "score"), [
-    (_IMDB, "/en/search/sublanguageid-all/imdbid-15239678", 100),
-    (None, "/en/search2/sublanguageid-all/moviename-Dune%3A%20Part%20Two", 92),
-])
-async def test_opensubtitles_public_query_by_id_or_title(monkeypatch, imdb_id, path, score):
-    """免密钥时按 IMDb 或片名查询公开结果并计算匹配分。"""
+async def test_opensubtitles_no_key_blocked_and_api_key_mode(monkeypatch):
+    """未配置 API Key 时 OpenSubtitles 标记 blocked 引导至 v3，配置 Key 时走官方 v1 API。"""
     monkeypatch.delenv("OPENSUBTITLES_API_KEY", raising=False)
-    html = """<table id="search_results"><tr>
-        <td><a href="/en/subtitles/12345/dune-part-two-en">Dune.Part.Two.2024.srt</a></td>
-        <td><a title="English">en</a></td>
-    </tr></table>"""
     with respx.mock as mock:
-        mock.get(f"https://www.opensubtitles.org{path}").respond(text=html)
-        items, health = await OpenSubtitlesProvider().search(_DUNE, imdb_id, "en", _SETTINGS)
-    item, = items
-    assert health.ok and item.id == "opensubtitles-12345" and item.match_score == score
-    assert item.language == "英语" and item.format == "SRT"
+        items, health = await OpenSubtitlesProvider().search(_DUNE, _IMDB, "en", _SETTINGS)
+        assert items == [] and not health.ok and "OpenSubtitles v3" in (health.message or "")
+        assert len(mock.calls) == 0
 
-
-async def test_opensubtitles_official_api_when_configured(monkeypatch):
-    """应用配置密钥时调用官方 API，并解析文件名、语言和外部编号。"""
     monkeypatch.setenv("OPENSUBTITLES_API_KEY", "test-key")
     with respx.mock as mock:
         route = mock.get("https://api.opensubtitles.com/api/v1/subtitles", params={"imdb_id": "15239678"})
@@ -361,74 +341,44 @@ async def test_opensubtitles_official_api_when_configured(monkeypatch):
     assert health.ok and item.match_score == 100 and item.format == "ASS" and item.language == "简体中文"
 
 
-async def test_subtitle_aggregation_prefers_primary_and_falls_back_from_captcha():
-    """主源命中即返回，遇到人工验证则续查 Zimuku。"""
-    with respx.mock as mock:
-        mock.get("https://subhd.tv/search/Dune%3A%20Part%20Two").respond(text=_SUBHD)
-        primary = await search_all_subtitles(_DUNE, _IMDB, "all", "zh_en", _SETTINGS)
-    assert primary.primary_source == "SubHD" and not primary.is_fallback and primary.total == 1
-    assert list(primary.provider_status) == ["subhd"]
-
-    with respx.mock as mock:
-        mock.get("https://subhd.tv/search/Dune%3A%20Part%20Two").respond(403, text=_CHALLENGE)
-        mock.get("https://zimuku.org/search", params={"q": _DUNE}).respond(text=_ZIMUKU)
-        backup = await search_all_subtitles(_DUNE, _IMDB, "all", "zh_en", _SETTINGS)
-    assert backup.primary_source == "Zimuku" and backup.is_fallback and backup.total == 1
-    assert list(backup.provider_status) == ["subhd", "zimuku"]
-    assert "人机验证" in backup.provider_status["subhd"].message and backup.provider_status["zimuku"].ok
-    assert backup.items[0].id == "zimuku-145"
-
-
-async def test_metadata_only_subtitles_do_not_hide_downloadable_backup():
-    """主源仅提供字幕介绍时，返回备用源可直接绑定的字幕。"""
-    listing = _SUBHD.replace('<a href="/files/dune.ass" download>下载</a>', '')
-    with respx.mock as mock:
-        mock.get("https://subhd.tv/search/Dune%3A%20Part%20Two").respond(text=listing)
-        mock.get("https://zimuku.org/search", params={"q": _DUNE}).respond(text=_ZIMUKU)
-        result = await search_all_subtitles(_DUNE, _IMDB, "all", "zh_en", _SETTINGS)
-    assert result.primary_source == "Zimuku" and result.items[0].download_url
-    assert result.provider_status["subhd"].ok
-
-
-async def test_subtitle_aggregation_explicit_source_and_offline_snapshot(monkeypatch):
-    """优先尝试用户选择的来源，并在全部超时时保留原型样本。"""
+async def test_subtitle_aggregation_parallel_direct_priority_and_offline_snapshot(monkeypatch):
+    """并行查询全部健康字幕源：直链源优先于 SubHD 外链，单个 blocked 源不连坐 is_fallback。"""
     monkeypatch.delenv("OPENSUBTITLES_API_KEY", raising=False)
     with respx.mock as mock:
-        mock.get("https://zimuku.org/search").mock(side_effect=httpx.ReadTimeout)
+        mock.get("https://api-shoulei-ssl.xunlei.com/oracle/subtitle").respond(json={"code": 0, "data": [
+            {"cid": "xl1", "name": "沙丘2.Dune.Part.Two.简英双语.ass", "ext": "ass", "url": "https://cdn.xunlei.example/1.ass", "languages": ["简体", "英语"]},
+        ]})
+        mock.get("https://opensubtitles-v3.strem.io/subtitles/movie/tt15239678.json").respond(json={"subtitles": [
+            {"id": "99", "url": "https://subs.strem.io/99.srt", "lang": "eng", "subtitleFileName": "Dune.Part.Two.srt"},
+        ]})
+        mock.get("https://yifysubtitles.ch/movie-imdb/tt15239678").respond(text="")
+        mock.get("https://subhd.tv/search/Dune%3A%20Part%20Two").respond(text=_SUBHD)
+        result = await search_all_subtitles(_DUNE, _IMDB, "all", None, _SETTINGS)
+
+    assert not result.is_fallback and result.total >= 3
+    assert result.primary_source == "迅雷公开字幕"
+    assert result.items[0].provider == "xunlei_sub" and result.items[0].download_url == "https://cdn.xunlei.example/1.ass"
+    assert result.items[-1].provider == "subhd"
+    assert not result.provider_status["zimuku"].ok and not result.provider_status["opensubtitles"].ok
+
+    with respx.mock as mock:
+        mock.get("https://api-shoulei-ssl.xunlei.com/oracle/subtitle").mock(side_effect=httpx.ReadTimeout)
+        mock.get("https://opensubtitles-v3.strem.io/subtitles/movie/tt15239678.json").mock(side_effect=httpx.ReadTimeout)
+        mock.get("https://yifysubtitles.ch/movie-imdb/tt15239678").mock(side_effect=httpx.ReadTimeout)
         mock.get("https://subhd.tv/search/Dune%3A%20Part%20Two").mock(side_effect=httpx.ConnectError)
-        mock.get("https://www.opensubtitles.org/en/search/sublanguageid-all/imdbid-15239678").mock(
-            side_effect=httpx.ReadTimeout,
-        )
-        response = await search_all_subtitles(_DUNE, _IMDB, "Zimuku", "zh_en", _SETTINGS)
-    assert list(response.provider_status) == ["zimuku", "subhd", "opensubtitles"]
-    assert all(not health.ok for health in response.provider_status.values())
-    assert response.is_fallback and response.total == 3
-    assert [item.format for item in response.items] == ["ASS", "SRT", "ASS"]
-    assert all("offline" in item.id and item.download_url is None for item in response.items)
+        offline = await search_all_subtitles(_DUNE, _IMDB, "all", "zh_en", _SETTINGS)
+    assert offline.is_fallback and offline.total == 3
+    assert all("offline" in item.id and item.download_url is None for item in offline.items)
 
 
 async def test_subtitle_aggregation_continues_after_empty_result(monkeypatch):
-    """有来源正常返回空列表时仍尝试其他来源，并保持真实的空结果。"""
+    """有来源返回空列表而其他源正常时保持真实空结果，不误报离线快照。"""
     monkeypatch.delenv("OPENSUBTITLES_API_KEY", raising=False)
     with respx.mock as mock:
+        mock.get("https://api-shoulei-ssl.xunlei.com/oracle/subtitle").respond(json={"code": 0, "data": []})
+        mock.get("https://opensubtitles-v3.strem.io/subtitles/movie/tt15239678.json").respond(json={"subtitles": []})
+        mock.get("https://yifysubtitles.ch/movie-imdb/tt15239678").respond(404)
         mock.get("https://subhd.tv/search/Dune%3A%20Part%20Two").respond(text="<main>无结果</main>")
-        mock.get("https://zimuku.org/search").mock(side_effect=httpx.ReadTimeout)
-        mock.get("https://www.opensubtitles.org/en/search/sublanguageid-all/imdbid-15239678").respond(
-            text="<main>No results</main>",
-        )
         result = await search_all_subtitles(_DUNE, _IMDB, "all", None, _SETTINGS)
-    assert result.is_fallback and result.total == 0 and result.items == []
-    assert result.provider_status["subhd"].ok and result.provider_status["opensubtitles"].ok
-
-
-async def test_subtitle_aggregation_uses_final_source(monkeypatch):
-    """主源与第一备用源失败时，返回 OpenSubtitles 的真实匹配。"""
-    monkeypatch.delenv("OPENSUBTITLES_API_KEY", raising=False)
-    html = '<table><tr><td><a href="/en/subtitles/12345/dune-part-two-en">Dune.Part.Two.2024.English.srt</a></td></tr></table>'
-    with respx.mock as mock:
-        mock.get("https://subhd.tv/search/Dune%3A%20Part%20Two").mock(side_effect=httpx.ReadTimeout)
-        mock.get("https://zimuku.org/search").respond(503)
-        mock.get("https://www.opensubtitles.org/en/search/sublanguageid-all/imdbid-15239678").respond(text=html)
-        response = await search_all_subtitles(_DUNE, _IMDB, "all", "en", _SETTINGS)
-    assert response.is_fallback and response.total == 1 and response.primary_source == "OpenSubtitles"
-    assert response.items[0].match_score == 100 and response.provider_status["opensubtitles"].ok
+    assert not result.is_fallback and result.total == 0 and result.items == []
+    assert result.provider_status["subhd"].ok and result.provider_status["xunlei_sub"].ok

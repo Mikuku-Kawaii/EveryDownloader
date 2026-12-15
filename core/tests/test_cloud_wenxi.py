@@ -142,7 +142,7 @@ async def test_cloud_routes_token_platforms_and_auto_sniff(api):
     data = (await api.get(_CLOUD + "/platforms")).json()["platforms"]
     assert {row["key"] for row in data} == set(PLATFORMS)
     assert {row["key"] for row in data if row["supports_share_parse"]} == {
-        "quark", "uc", "baidu", "aliyun", "pan123", "tianyi", "lanzou", "github", "internet_archive", "huggingface",
+        "quark", "uc", "baidu", "aliyun", "pan123", "tianyi", "lanzou", "github", "internet_archive", "huggingface", "modelscope",
     }
     assert data[0]["account_count"] == 0
     text = {"text": _QUARK + " 提取码 AB12"}
@@ -470,11 +470,26 @@ async def test_github_branch_with_slashes(api, respx_mock):
     assert contents.call_count == 1 and contents.calls.last.request.url.params["ref"] == "feat/export"
 
 
-@pytest.mark.asyncio
-async def test_cloud_catalog_search_proxy_filter_and_stale_cache(api, respx_mock):
-    """验证自定义文析地址、目录和推荐、平台筛选、封面代理与缓存回退。"""
+def _mock_empty_libraries(respx_mock):
+    """为聚合公开资源接口的测试屏蔽其他免登录公开库的外部请求。"""
     respx_mock.get("https://archive.org/advancedsearch.php").respond(json={"response": {"docs": []}})
     respx_mock.get("https://huggingface.co/api/datasets").respond(json=[])
+    respx_mock.get("https://huggingface.co/api/models").respond(json=[])
+    respx_mock.put("https://modelscope.cn/api/v1/dolphin/models").respond(json={"Code": 200, "Data": {"Model": {"Models": []}}})
+    respx_mock.get("https://api.github.com/search/repositories").respond(json={"items": []})
+    respx_mock.get("https://gutendex.com/books/").respond(json={"results": []})
+    respx_mock.get("https://openlibrary.org/search.json").respond(json={"docs": []})
+    respx_mock.get("https://standardebooks.org/feeds/atom/new-releases").respond(text='<feed xmlns="http://www.w3.org/2005/Atom"></feed>')
+    respx_mock.get("https://export.arxiv.org/api/query").respond(text='<feed xmlns="http://www.w3.org/2005/Atom"></feed>')
+    respx_mock.get("https://commons.wikimedia.org/w/api.php").respond(json={"query": {"pages": {}}})
+    respx_mock.get("https://api.openverse.org/v1/images/").respond(json={"results": []})
+    respx_mock.get("https://search.f-droid.org/api/search_apps").respond(json={"apps": []})
+
+
+@pytest.mark.asyncio
+async def test_cloud_catalog_search_proxy_filter_and_stale_cache(api, respx_mock):
+    """验证自定义公开资源服务地址、目录和推荐、平台筛选、封面代理与缓存回退。"""
+    _mock_empty_libraries(respx_mock)
     settings = (await api.get("/api/settings")).json()
     origin = "https://resources.example.org/custom"
     assert (await api.put("/api/settings", json={**settings, "cloud_search_endpoint": origin + "/"})).is_success
@@ -515,8 +530,7 @@ async def test_cloud_catalog_search_proxy_filter_and_stale_cache(api, respx_mock
 @pytest.mark.asyncio
 async def test_cloud_resources_compatibility_endpoints(api, respx_mock):
     """分类接口缺失时用推荐，旧版搜索路径缺失时读取官方事件流。"""
-    respx_mock.get("https://archive.org/advancedsearch.php").respond(json={"response": {"docs": []}})
-    respx_mock.get("https://huggingface.co/api/datasets").respond(json=[])
+    _mock_empty_libraries(respx_mock)
     base = "https://pan.dr7786.top/api/v1"
     respx_mock.get(base + "/resources/catalog").respond(404)
     respx_mock.get(base + "/resources/recommendations").respond(
