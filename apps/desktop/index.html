@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN" data-theme="dark" data-accent="mono">
+<html lang="zh-CN" data-theme="dark" data-accent="sakura">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -21,10 +21,13 @@
                 : 'light'
               : pref;
           document.documentElement.dataset.theme = resolved;
+          var validAccents = ['sakura', 'mono', 'cobalt', 'emerald', 'amber', 'violet', 'slate'];
           var accent = localStorage.getItem('ed-accent');
-          if (accent) document.documentElement.dataset.accent = accent;
+          document.documentElement.dataset.accent =
+            accent && validAccents.indexOf(accent) !== -1 ? accent : 'sakura';
         } catch (e) {
           document.documentElement.dataset.theme = 'dark';
+          document.documentElement.dataset.accent = 'sakura';
         }
       })();
     </script>
