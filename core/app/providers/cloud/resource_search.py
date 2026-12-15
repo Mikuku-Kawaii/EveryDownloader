@@ -1,4 +1,4 @@
-"""读取文析公开资源广场、推荐和搜索结果。"""
+"""读取聚合公开网盘广场、推荐和搜索结果。"""
 
 import json
 import re
@@ -22,14 +22,14 @@ def _endpoint(settings: AppSettings) -> str:
     """验证自定义资源服务的 HTTP 根地址。"""
     address = http_url(settings.cloud_search_endpoint.strip())
     if not address or urlsplit(address).query or urlsplit(address).fragment:
-        raise CloudError("文析服务地址无效，请在设置中填写 HTTP 或 HTTPS 服务地址。")
+        raise CloudError("公开资源服务地址无效，请在设置中填写 HTTP 或 HTTPS 服务地址。")
     return address.rstrip("/") + "/api/v1"
 
 
 def _resource_payload(value: JsonObject) -> JsonObject:
     """展开服务响应，保留拒绝或限流的中文提示。"""
     if value.get("type") == "error" or value.get("success") is False:
-        raise provider_failure(value, default="文析资源服务暂不可用，请稍后重试。")
+        raise provider_failure(value, default="聚合公开网盘服务暂不可用，请稍后重试。")
     data = value.get("data")
     if isinstance(data, list):
         return {"results": data}
@@ -37,11 +37,11 @@ def _resource_payload(value: JsonObject) -> JsonObject:
 
 
 async def _get(client: httpx.AsyncClient, url: str, params: dict[str, str]) -> JsonObject:
-    """请求文析公开 JSON 接口，报告实际的响应状态。"""
+    """请求公开资源聚合 JSON 接口，报告实际的响应状态。"""
     response = await client.get(url, params=params, follow_redirects=False)
     value = json_object(response)
     if response.status_code == 403:
-        raise CloudError("文析资源服务暂不可访问，请检查服务地址或稍后重试。", status=403)
+        raise CloudError("聚合公开网盘服务暂不可访问，请检查服务地址或稍后重试。", status=403)
     check_http(response)
     return _resource_payload(value)
 
@@ -50,7 +50,7 @@ def _raw_hits(value: JsonObject) -> list:
     """读取公开资源数组，区分空结果和无效响应。"""
     raw = value.get("results", value.get("items", value.get("resources")))
     if not isinstance(raw, list):
-        raise CloudError("文析资源服务返回了无效的结果列表。")
+        raise CloudError("聚合公开网盘服务返回了无效的结果列表。")
     return raw
 
 
@@ -116,7 +116,7 @@ async def load_catalog(settings: AppSettings, *, refresh: bool) -> CloudCatalogR
         categories = []
         raw_categories = data.get("categories", [])
         if not isinstance(raw_categories, list):
-            raise CloudError("文析资源服务返回了无效的分类列表。")
+            raise CloudError("聚合公开网盘服务返回了无效的分类列表。")
         for raw in raw_categories:
             entry = obj(raw)
             category_id, name = string(entry, "id"), string(entry, "name")
@@ -127,7 +127,7 @@ async def load_catalog(settings: AppSettings, *, refresh: bool) -> CloudCatalogR
                 ))
         raw_popular = data.get("popular")
         popular = _normalize_hits(raw_popular) if isinstance(raw_popular, list) else []
-        message = "文析分类目录暂不可用，已显示推荐内容。" if fallback else None
+        message = "聚合分类目录暂不可用，已显示推荐内容。" if fallback else None
         if not popular:
             try:
                 recommendations = await _get(
@@ -138,14 +138,14 @@ async def load_catalog(settings: AppSettings, *, refresh: bool) -> CloudCatalogR
                 if not categories:
                     raise
                 detail = str(error) if isinstance(error, CloudError) else NETWORK_MESSAGE
-                fallback, message = True, detail + "已显示文析分类目录。"
+                fallback, message = True, detail + "已显示聚合分类目录。"
     return CloudCatalogResponse(categories=categories, popular=popular, is_fallback=fallback, message=message)
 
 
 async def _search_stream(
     client: httpx.AsyncClient, url: str, params: dict[str, str],
 ) -> tuple[list[CloudResourceHit], bool]:
-    """接收文析事件流，在断开时保留已收到的结果。"""
+    """接收公开资源聚合事件流，在断开时保留已收到的结果。"""
     items: dict[str, CloudResourceHit] = {}
     try:
         async with client.stream(
@@ -156,7 +156,7 @@ async def _search_stream(
                 json_object(response)
                 check_http(response)
             if "text/event-stream" not in response.headers.get("content-type", ""):
-                raise CloudError("文析搜索服务返回了无效的事件流。")
+                raise CloudError("聚合公开网盘搜索服务返回了无效的事件流。")
             payload: list[str] = []
             async for line in response.aiter_lines():
                 if line.startswith("data:"):
@@ -172,9 +172,9 @@ async def _search_stream(
                     items.update((hit.id, hit) for hit in batch)
     except (ValueError, httpx.HTTPError):
         if not items:
-            raise CloudError("文析搜索事件流已中断，请检查网络后重试。") from None
+            raise CloudError("聚合公开网盘搜索事件流已中断，请检查网络后重试。") from None
     if not items:
-        raise CloudError("文析搜索事件流提前关闭，请稍后重试。")
+        raise CloudError("聚合公开网盘搜索事件流提前关闭，请稍后重试。")
     return list(items.values()), False
 
 
@@ -197,5 +197,5 @@ async def search_resources(settings: AppSettings, q: str, platform: str, *, refr
         items = [item for item in items if item.platform == platform]
     return CloudSearchResponse(
         items=items, total=len(items), is_fallback=not complete,
-        message=None if complete else "文析搜索连接已中断，已显示收到的结果。",
+        message=None if complete else "聚合公开网盘搜索连接已中断，已显示收到的结果。",
     )

@@ -2,16 +2,16 @@
 
 import asyncio
 import re
-from collections import OrderedDict
 from urllib.parse import quote
 from xml.etree.ElementTree import ParseError
 
 import httpx
 from defusedxml.ElementTree import fromstring
+from pydantic import BaseModel
 
 from app.core.models import AppSettings, AudioSubtype, EngineType, MediaCategory, MediaItem
 from app.providers.base import build_http_client
-from app.core.cache import ApiResponseCache
+from app.core.cache import ApiResponseCache, api_cache_key
 from app.providers.public_catalog import CatalogReader
 from . import AlbumProvider, http_url, item_id
 
@@ -19,8 +19,13 @@ _ITUNES = "https://itunes.apple.com/search"
 _BANGUMI = "https://api.bgm.tv/search/subject"
 _COVER_TIMEOUT = 7.0
 _PAGE_SIZE = 24
-_COVER_CACHE: OrderedDict[str, str | None] = OrderedDict()
 _THEMES = ("plum", "slate", "sage", "stone", "sand")
+
+
+class _AudioCoverEntry(BaseModel):
+    """托管于 ApiResponseCache 的专辑封面缓存项。"""
+
+    url: str | None = None
 _FORMAT_GROUP = re.compile(
     r"(?:[\s/+&,.-]|FLAC|MP3|APE|ALAC|AAC|WAV|Hi[ -]?Res|WEB|(?:\d+\s*)?CD(?:\s*\d+)?|"
     r"Disc\s*\d+|\d+(?:\.\d+)?[ -]*(?:bits?|kHz|kbps|K))+",
@@ -100,20 +105,40 @@ async def _ost_cover(client: httpx.AsyncClient, terms: list[str]) -> str | None:
                 image = images.get(size)
                 if isinstance(image, str) and (cover := http_url(_BANGUMI, image)):
                     return cover
+    # 兜底尝试 MusicBrainz + Cover Art Archive
+    try:
+        mb = await client.get(
+            "https://musicbrainz.org/ws/2/release-group/",
+            params={"query": terms[0], "fmt": "json", "limit": 1},
+        )
+        groups = mb.raise_for_status().json().get("release-groups") or []
+        if groups and isinstance(groups[0], dict) and (mbid := str(groups[0].get("id") or "")):
+            caa = await client.get(f"https://coverartarchive.org/release-group/{quote(mbid, safe='')}")
+            if caa.status_code == 200:
+                for img in caa.json().get("images") or []:
+                    if isinstance(img, dict) and (img.get("front") or True):
+                        thumbs = img.get("thumbnails") if isinstance(img.get("thumbnails"), dict) else {}
+                        raw = thumbs.get("500") or thumbs.get("large") or img.get("image")
+                        if cover := http_url("https://coverartarchive.org", raw):
+                            return cover
+    except (httpx.HTTPError, ValueError, TypeError, AttributeError, IndexError):
+        pass
     return None
 
 
-async def _fill_covers(items: list[MediaItem], settings: AppSettings) -> None:
-    """在整页预算内并发补全封面，相同关键词复用已有结果。"""
+async def _fill_covers(
+    items: list[MediaItem], settings: AppSettings, cache: ApiResponseCache[BaseModel] | None = None,
+) -> None:
+    """在整页预算内并发补全封面，相同关键词复用统一缓存。"""
     pending: dict[str, list[MediaItem]] = {}
     for item in [item for item in items if not item.cover_url][:_PAGE_SIZE]:
         term = _album_term(item.title)
         if not term:
             continue
         key = term.casefold()
-        if key in _COVER_CACHE:
-            _COVER_CACHE.move_to_end(key)
-            item.cover_url = _COVER_CACHE[key]
+        cached = cache.get("audio-cover", api_cache_key(settings, key)) if cache is not None else None
+        if isinstance(cached, _AudioCoverEntry):
+            item.cover_url = cached.url
         else:
             pending.setdefault(key, []).append(item)
     if not pending:
@@ -137,10 +162,13 @@ async def _fill_covers(items: list[MediaItem], settings: AppSettings) -> None:
                                     terms.append(seg_clean)
                         if terms:
                             cover = await _ost_cover(client, terms[:4])
-                _COVER_CACHE[key] = cover
-                _COVER_CACHE.move_to_end(key)
-                if len(_COVER_CACHE) > 512:
-                    _COVER_CACHE.popitem(last=False)
+                if cache is not None:
+                    cache.set(
+                        "audio-cover",
+                        api_cache_key(settings, key),
+                        _AudioCoverEntry(url=cover),
+                        ttl_seconds=1800,
+                    )
                 for album in albums:
                     album.cover_url = cover
 
@@ -217,5 +245,5 @@ class NyaaAudioProvider(AlbumProvider):
                 metadata={"formats": tags}, download_payload={"torrent_url": torrent, "magnet": magnet},
             ))
         items = items[(page - 1) * _PAGE_SIZE:page * _PAGE_SIZE]
-        await _fill_covers(items, settings)
+        await _fill_covers(items, settings, self.cache)
         return items

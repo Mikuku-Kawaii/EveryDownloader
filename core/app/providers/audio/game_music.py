@@ -99,7 +99,7 @@ class OcRemixProvider(CatalogProvider):
 
             size = column("colSize")
             items.append(MediaItem(id=item_id(self.name, url), provider=self.name, category=MediaCategory.AUDIO,
-                                   subtype=AudioSubtype.ALBUM, title=title, subtitle=self.display_name, cover_word=title[:14],
+                                   subtype=AudioSubtype.OST, title=title, subtitle=self.display_name, cover_word=title[:14],
                                    quality_tags=formats, metadata={"formats": formats}, size_text=size, size_bytes=_rss_size(size),
                                    published_at=_published_at(column("colAdded")), seeders=_nonnegative_int(column("colSeeds")),
                                    preferred_engine=self.preferred_engine, download_payload={"torrent_url": url}))

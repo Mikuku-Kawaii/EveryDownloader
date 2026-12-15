@@ -14,18 +14,60 @@ from app.core.models import (
     AudioSubtype, EngineType, MediaCategory, MediaItem, MediaMetadata, ProviderHealth, format_bytes,
 )
 from app.providers.base import AsmrProvider, BaseProvider, build_http_client
+from app.providers.runtime import build_health
 from app.providers.streaming.sniffer import YOUTUBE_VIDEO_ID, has_asmr_hint, ytdlp_info
 from . import SourceUnavailable, duration_text, failure_message, http_url, item_id
 
 MIRRORS = ("https://api.asmr-200.com/api", "https://api.asmr.one/api")
 _COVER_THEMES = ("plum", "slate", "sage", "stone", "sand")
-SAMPLE_WORK = {"id": 1184290, "title": "雨夜咖啡馆（离线示例）", "circle": {"name": "白露音声社"},
-               "vas": [{"name": "花泽"}], "duration": 8070, "has_subtitle": True}
-LABELS = {
-    AsmrNodeKind.WAV: "WAV 原盘", AsmrNodeKind.FLAC: "FLAC 无损音频",
-    AsmrNodeKind.MP3: "MP3 音频", AsmrNodeKind.LRC: "同步字幕",
-    AsmrNodeKind.IMG: "封面与插图", AsmrNodeKind.OTHER: "其他文件",
+SAMPLE_WORK = {
+    "id": 1184290,
+    "title": "雨夜咖啡馆（离线示例）",
+    "circle": {"name": "白露音声社"},
+    "vas": [{"name": "花泽"}],
+    "duration": 8070,
+    "has_subtitle": True,
 }
+LABELS = {
+    AsmrNodeKind.WAV: "WAV 原盘",
+    AsmrNodeKind.FLAC: "FLAC 无损音频",
+    AsmrNodeKind.MP3: "MP3 音频",
+    AsmrNodeKind.LRC: "同步字幕",
+    AsmrNodeKind.IMG: "封面与插图",
+    AsmrNodeKind.OTHER: "其他文件",
+}
+_ASMR_DETAIL_FIELDS = frozenset(AsmrWorkDetail.model_fields)
+
+
+def _build_asmr_detail(
+    *,
+    work_id: str,
+    title: str,
+    circle: str | None,
+    cv_list: list[str],
+    duration_text: str | None,
+    has_lrc: bool,
+    cover_url: str | None,
+    groups: list[AsmrTrackGroup],
+    is_fallback: bool = False,
+    message: str | None = None,
+) -> AsmrWorkDetail:
+    """构造兼容基线与扩展契约的 AsmrWorkDetail。"""
+    payload: dict[str, Any] = {
+        "work_id": work_id,
+        "title": title,
+        "circle": circle,
+        "cv_list": cv_list,
+        "duration_text": duration_text,
+        "has_lrc": has_lrc,
+        "cover_url": cover_url,
+        "groups": groups,
+    }
+    if "is_fallback" in _ASMR_DETAIL_FIELDS:
+        payload["is_fallback"] = is_fallback
+    if "message" in _ASMR_DETAIL_FIELDS:
+        payload["message"] = message
+    return AsmrWorkDetail(**payload)
 
 
 def work_code(value: str) -> tuple[str, str]:
@@ -35,6 +77,8 @@ def work_code(value: str) -> tuple[str, str]:
         raise ValueError("作品编号格式无效")
     digits = match[1]
     number = str(int(digits))
+    if int(number) <= 0:
+        raise ValueError("作品编号必须为正整数")
     width = 8 if len(number) > 6 else 6
     return "RJ" + digits.zfill(width), number
 
@@ -153,20 +197,35 @@ class YoutubeAsmrProvider(BaseProvider):
 
     async def search(self, query: str, filters: dict[str, Any], page: int,
                      settings: AppSettings) -> tuple[list[MediaItem], ProviderHealth]:
-        """搜索一页 ASMR 候选视频，将每张卡片绑定到固定的视频链接。"""
+        """搜索一页 ASMR 候选视频（ytsearch8 + 22s 超时），将每张卡片绑定到固定链接。"""
         if filters.get("subtype") != AudioSubtype.ASMR or filters.get("has_lrc_only") or page != 1:
-            return [], ProviderHealth(ok=True)
+            return [], build_health(ok=True, count=0, status="healthy")
         words = " ".join(query.split())
         if "asmr" not in words.casefold():
             words = f"ASMR {words}".strip()
         try:
-            result = await ytdlp_info(f"ytsearch12:{words}", settings, self._bin_dir, flat_playlist=True)
+            result = await ytdlp_info(
+                f"ytsearch8:{words}",
+                settings,
+                self._bin_dir,
+                flat_playlist=True,
+                timeout=22.0,
+            )
         except FileNotFoundError:
-            return [], ProviderHealth(ok=False, message="搜索 YouTube 视频需要 yt-dlp，请在设置的核心引擎池中安装")
+            return [], build_health(
+                ok=False,
+                status="auth_required",
+                error_code="ENGINE_MISSING",
+                message="搜索 YouTube 视频需要 yt-dlp，请在设置的核心引擎池中安装",
+            )
         except SourceUnavailable as exc:
-            return [], ProviderHealth(ok=False, message=str(exc))
+            return [], build_health(ok=False, status="offline", message=str(exc))
         except (OSError, TimeoutError, ValueError):
-            return [], ProviderHealth(ok=False, message="无法读取 YouTube 搜索结果，请检查网络、代理和 yt-dlp 版本")
+            return [], build_health(
+                ok=False,
+                status="offline",
+                message="无法读取 YouTube 搜索结果，请检查网络、代理和 yt-dlp 版本",
+            )
 
         items = []
         seen = set()
@@ -191,7 +250,7 @@ class YoutubeAsmrProvider(BaseProvider):
                 preferred_engine=self.preferred_engine, metadata=MediaMetadata(artist=channel, duration_text=duration),
                 download_payload={"url": f"https://www.youtube.com/watch?v={video_id}"},
             ))
-        return items, ProviderHealth(ok=True, count=len(items))
+        return items, build_health(ok=True, count=len(items), status="healthy")
 
 
 class AsmrOneProvider(BaseProvider, AsmrProvider):
@@ -209,7 +268,7 @@ class AsmrOneProvider(BaseProvider, AsmrProvider):
     ) -> tuple[list[MediaItem], ProviderHealth]:
         """按关键词或 RJ 编号检索音声，支持字幕过滤和三种排序。"""
         if filters.get("subtype") != AudioSubtype.ASMR:
-            return [], ProviderHealth(ok=True)
+            return [], build_health(ok=True, count=0, status="healthy")
         provider = filters.get("provider", self.name)
         videos = []
         youtube_status = ProviderHealth(ok=True)
@@ -227,7 +286,7 @@ class AsmrOneProvider(BaseProvider, AsmrProvider):
         keyword = query.strip()
         path = "/search/" + quote(keyword, safe="") if keyword else "/works"
         try:
-            async with build_http_client(settings, timeout=4) as client:
+            async with build_http_client(settings, timeout=5.0) as client:
                 data, base = await api_json(client, path, dict, params)
             items = [work_item(work, base) for work in data["works"]]
             if filters.get("has_lrc_only"):
@@ -240,34 +299,49 @@ class AsmrOneProvider(BaseProvider, AsmrProvider):
             message = failure_message(exc)
         items.extend(videos)
         message = message or youtube_status.message
-        return items, ProviderHealth(ok=message is None, count=len(items), message=message)
+        return items, build_health(
+            ok=message is None,
+            count=len(items),
+            status="healthy" if message is None else "offline",
+            is_fallback=message is not None,
+            message=message,
+        )
 
     async def get_tracks(self, work_id: str, settings: AppSettings) -> AsmrWorkDetail:
-        """读取作品详情和文件树，网络不可用时提供可选择的示例分组。"""
+        """读取作品详情和文件树；上游离线时绝不伪造假下载链接。"""
         code, number = work_code(work_id)
         try:
-            async with build_http_client(settings, timeout=4) as client:
+            async with build_http_client(settings, timeout=6.0) as client:
                 work, work_base = await api_json(client, f"/work/{number}", dict)
                 nodes, tracks_base = await api_json(client, f"/tracks/{number}", list)
             item = work_item({"id": number, **work}, work_base)
             groups = track_groups(nodes, tracks_base)
-        except (KeyError, TypeError, ValueError, httpx.HTTPError):
+            return _build_asmr_detail(
+                work_id=code,
+                title=item.title,
+                circle=item.metadata.circle,
+                cv_list=item.metadata.cv_list,
+                duration_text=item.metadata.duration_text,
+                cover_url=item.cover_url,
+                has_lrc=item.metadata.has_lrc or any(g.kind == AsmrNodeKind.LRC for g in groups),
+                groups=groups,
+                is_fallback=False,
+                message=None,
+            )
+        except (KeyError, TypeError, ValueError, httpx.HTTPError) as exc:
             item = work_item(SAMPLE_WORK)
-            nodes = []
-            for folder, filename, size in (
-                ("WAV", "01 雨声.wav", 68000000), ("FLAC", "01 雨声.flac", 31000000),
-                ("MP3", "01 雨声.mp3", 4200000), ("字幕", "01 雨声.lrc", 2030),
-                ("插图", "封面.jpg", 370000), ("附录", "说明.txt", 360),
-            ):
-                nodes.append({"title": folder, "children": [{
-                    "title": filename, "size": size, "url": "https://example.invalid/" + quote(filename),
-                }]})
-            groups = track_groups(nodes, MIRRORS[0])
-        return AsmrWorkDetail(
-            work_id=code, title=item.title, circle=item.metadata.circle, cv_list=item.metadata.cv_list,
-            duration_text=item.metadata.duration_text, cover_url=item.cover_url,
-            has_lrc=item.metadata.has_lrc or any(g.kind == AsmrNodeKind.LRC for g in groups), groups=groups,
-        )
+            return _build_asmr_detail(
+                work_id=code,
+                title=item.title if code == item.metadata.rj_code else f"作品 {code}（离线）",
+                circle=item.metadata.circle if code == item.metadata.rj_code else None,
+                cv_list=item.metadata.cv_list if code == item.metadata.rj_code else [],
+                duration_text=item.metadata.duration_text if code == item.metadata.rj_code else None,
+                cover_url=None,
+                has_lrc=False,
+                groups=[],
+                is_fallback=True,
+                message=f"{failure_message(exc)}，当前无法读取真实音轨文件树",
+            )
 
     async def get_work_tracks(self, work_id: str, settings: AppSettings) -> AsmrWorkDetail:
         """按作品编号获取与路由一致的分组详情。"""

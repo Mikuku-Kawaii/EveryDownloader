@@ -68,11 +68,16 @@ class ProviderRegistry:
     """统一注册聚合搜索源和专用解析插件。"""
 
     def __init__(self) -> None:
+        from app.providers.runtime import ProviderRuntime
+
         self._providers: dict[str, BaseProvider] = {}
         self.movie_meta_provider: MovieMetaProvider | None = None
         self.subtitle_providers: dict[str, SubtitleProvider] = {}
         self.asmr_provider: AsmrProvider | None = None
         self.stream_sniffer: StreamSniffer | None = None
+        self.bangumi_provider: Any = None
+        self.anilist_provider: Any = None
+        self.runtime = ProviderRuntime()
 
     def register(self, provider: BaseProvider) -> None:
         """按内部名称注册或替换数据源。"""
@@ -91,6 +96,14 @@ class ProviderRegistry:
     def register_subtitle(self, provider: SubtitleProvider) -> None:
         """按内部名称注册或替换字幕数据源。"""
         self.subtitle_providers[provider.name.casefold()] = provider
+
+    async def health_snapshot(self, settings: AppSettings) -> dict[str, Any]:
+        """返回全部数据源的健康诊断快照与分类汇总。"""
+        return self.runtime.health_snapshot(self, settings)
+
+    async def probe_provider(self, provider_id: str, settings: AppSettings) -> dict[str, Any]:
+        """重置指定数据源熔断器并执行单源实时探测。"""
+        return await self.runtime.probe_provider(self, provider_id, settings)
 
 
 def build_http_client(settings: AppSettings, timeout: float = 12.0) -> httpx.AsyncClient:
