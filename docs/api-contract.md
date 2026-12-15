@@ -59,16 +59,19 @@
 ### 2.2 `SubtitleItem`
 ```json
 {
-  "id": "subhd-98211",
-  "provider": "subhd",
+  "id": "osv3-98211",
+  "provider": "opensubtitles_v3",
   "title": "沙丘2.BluRay.简英双语特效.ass",
   "language": "简英双语",
   "format": "ASS",
   "match_score": 98,
-  "download_url": "https://subhd.tv/...",
+  "download_url": "https://opensubtitles-v3.strem.io/...",
+  "direct_download": true,
+  "external_url": null,
   "requires_manual_verify": false
 }
 ```
+- `direct_download`: `true` 表示可直接随正片下载绑定；`false` 表示仅作网页外链参考（需通过 `external_url` 前往原页获取）。
 
 ### 2.3 `AsmrTrackNode` & `AsmrWorkDetail`
 ```json
@@ -81,6 +84,8 @@
   "has_lrc": true,
   "cover_url": null,
   "archive_target": "Audio/ASMR/",
+  "is_fallback": false,
+  "message": null,
   "groups": [
     {
       "id": "grp-wav",
@@ -97,7 +102,7 @@
   ]
 }
 ```
-`kind`: `"wav" | "flac" | "mp3" | "lrc" | "img" | "other"`
+`kind`: `"wav" | "flac" | "mp3" | "lrc" | "img" | "other"`；上游离线或不可达时返回 `is_fallback: true` 与可读 `message`（不伪造假下载链接）。
 
 ### 2.4 `StreamParseResult`
 ```json
@@ -127,16 +132,16 @@
 }
 ```
 
-### 2.5 `DownloadTask`
+### 2.5 `DownloadTask` & `ProviderHealth`
 ```json
 {
   "id": "tsk-a1b2c3d4",
-  "title": "Dune.Part.Two.2024.1080p.BluRay + SubHD 简英双语.ass",
+  "title": "Dune.Part.Two.2024.1080p.BluRay + OpenSubtitles 简英双语.ass",
   "category": "movie",
   "subtype": null,
   "provider": "tpb",
   "engine": "aria2",
-  "engine_badge": "aria2c + SubHD",
+  "engine_badge": "aria2c + OpenSubtitles v3",
   "status": "downloading",
   "progress": 62.0,
   "speed_bps": 14889779,
@@ -149,11 +154,18 @@
   "detail_text": "3.97 / 6.40 GiB · 配套字幕已就绪，完成后自动同名绑定",
   "save_path": "Downloads/Movies/Dune Part Two (2024)",
   "error_message": null,
+  "error_code": null,
+  "recovery_action": null,
+  "sub_files": [
+    { "name": "Dune.Part.Two.2024.mkv", "total_bytes": 6871800000, "downloaded_bytes": 4260500000, "progress": 62.0, "status": "downloading" }
+  ],
   "created_at": "2026-11-19T08:00:00Z",
   "updated_at": "2026-11-19T08:05:00Z"
 }
 ```
 - `status`: `"queued" | "resolving" | "downloading" | "paused" | "postprocessing" | "completed" | "failed" | "cancelled"`
+- `recovery_action`: `null | "retry" | "open_settings:engines" | "open_settings:proxy" | "relogin:bilibili" | "relogin:cloud" | "relogin:music" | "manual_verify"`
+- `ProviderHealth`: `{ "ok": true, "count": 25, "status": "healthy", "error_code": null, "message": null, "latency_ms": 320, "cached": false, "is_fallback": false, "cooldown_until": null }`；其中 `status` 取 `"healthy" | "degraded" | "proxy_required" | "auth_required" | "blocked" | "offline" | "circuit_open"`。
 
 ### 2.6 `RssSubscription`
 ```json
@@ -181,7 +193,7 @@
 ```json
 {
   "theme": "dark",
-  "accent": "mono",
+  "accent": "sakura",
   "proxy_enabled": false,
   "proxy_url": "",
   "proxy_follow_system": false,
@@ -203,9 +215,16 @@
   "rss_interval_minutes": 30,
   "cloud_search_endpoint": "https://pan.dr7786.top",
   "cloud_github_mirror": "",
-  "cloud_auto_sniff": true
+  "cloud_auto_sniff": true,
+  "has_aria2_rpc_secret": false,
+  "has_qbit_password": false,
+  "has_slskd_api_key": false,
+  "has_tmdb_api_key": false,
+  "has_bilibili_cookie": false,
+  "has_subhd_cookie": false
 }
 ```
+`accent` 默认值为 `"sakura"`，支持 `"sakura" | "mono" | "cobalt" | "emerald" | "amber" | "violet" | "slate"`。敏感凭证在数据库中经 Windows DPAPI 加密保存，`GET /api/settings` 默认返回脱敏空串与 `has_*` 布尔配置状态（且导出至 `settings.json` 时绝不包含明文凭证）；提交空字符串保留原密钥，提交非空值覆写，通过 `PATCH /api/settings` 传 `null` 或显式清空标记可清除密钥。
 
 ### 2.8 `EngineStatus`
 ```json
@@ -254,17 +273,24 @@
     }
     ```
 
-### 聚合搜索
+### 聚合搜索与来源健康诊断
+- `GET /api/providers/health`
+  - 返回全部数据源的实时健康快照与分类汇总：`{ "ok": true, "summary": { "online": 20, "degraded": 2, "proxy_required": 0, "auth_required": 3, "blocked": 2, "offline": 0, "total": 27 }, "providers": [ { "id": "nyaa", "name": "Nyaa", "category": "anime", "access_mode": "direct", "channel": "proxy_or_direct", "fallback_alternatives": ["dmhy", "acgrip"], "ok": true, "count": 25, "status": "healthy", "error_code": null, "message": null, "latency_ms": 1800, "cached": false, "is_fallback": false, "cooldown_until": null } ] }`。
+- `POST /api/providers/{provider_id}/probe`
+  - 重置对应数据源熔断状态并执行单源探测，返回最新单源诊断项 `{ "ok": true, "provider": { ... } }`。
+- `GET /api/search/unified`
+  - 首页融合搜索：接受必填 `q` 与可选 `limit_per_category`（默认 4）、`refresh`（默认 false），并行检索 `anime`、`movie`、`audio`、`public_library`，返回 `{ "query": "...", "elapsed_ms": 950, "total_count": 16, "groups": { "anime": [...], "movie": [...], "audio": [...], "public_library": [...] }, "provider_status": { ... } }`。
 - `GET /api/search`
   - 必填查询参数 `category` 取 `anime`、`movie` 或 `audio`。可选参数为 `subtype`（`album|ost|single|asmr`）、`provider`（默认 `all`）、`q`、`day`、`quality`、`genre`、`subtitle_lang`、`sort`、`min_seeders`（非负整数）、`has_lrc_only`（布尔值）、`page`（从 1 开始，默认 1）与 `refresh`（默认 `false`）。
+  - **严格 `is_fallback` 语义**：仅当当前请求所有有效参与源均未命中真实数据而退回离线快照时 `is_fallback=true`；单个未配置（如 `slskd`）或反爬熔断源绝不连坐污染整页 `is_fallback`。
   - 电影检索接受中文译名、原片名和 IMDb 影片编号，可用括号附上发行年份。资源检索和影片资料共用片名匹配缓存。可确认译名时按来源使用原片名或 IMDb 编号，保留按用户原词检索的路径，并剔除与查询无关的榜单回包。明确指定编号或年份时排除已知冲突的版本。电影及动画种子的 `min_seeders` 在截取本地候选页前应用。
   - 电影关键词结果的 `metadata.search_relevance` 为匹配等级，3 表示 IMDb 编号一致，2 表示完整片名一致，1 表示关键词命中。默认和 `sort=相关度` 按此等级排列。音频明确指定 `subtype=single` 或 `ost` 时只返回对应类型的作品。
-  - 动画种子源为 `nyaa`、`mikan`、`dmhy`、`bangumi_moe`、`acgrip`、`tokyotosho`。电影源为 `tpb`、`yts`、`knaben`、`archive_movies`、`blender`、`nyaa_live`（真人影视）、`nasa`（航天纪录影像）。专辑和原声源为 `nyaa_audio`、`khinsider`、`bandcamp`、`slskd`、`dmhy_music`、`zophar`、`ocremix`、`archive_audio`。ASMR 源为 `asmr_one`、`youtube`、`youtube_channels`、`podcasts`。
+  - 动画种子源为 `nyaa`、`mikan`、`dmhy`、`bangumi_moe`、`acgrip`、`tokyotosho`、`subsplease`、`acgnx`、`kisssub`、`comicat`、`knaben_anime`。电影/剧集源为 `tpb`、`yts`、`knaben`、`eztv`、`torrents_csv`、`knaben_tv`、`archive_movies`、`blender`、`nyaa_live`（真人影视）、`nasa`（航天纪录影像）。专辑和原声源为 `nyaa_audio`、`bandcamp`、`slskd`、`dmhy_music`、`zophar`、`ocremix`、`archive_audio`、`deezer`、`openverse_audio`、`hearthis`、`knaben_audio`（`khinsider` 因 CF 403 熔断降级，保留诊断标识）。ASMR/播客/有声书源为 `asmr_one`、`youtube`、`youtube_channels`、`podcasts`、`librivox`。
 - 音乐目录 `netease`、`qqmusic`、`youtube_music` 在综合音频视图（`album`）和单曲视图（`single`）返回 `subtype="single"`。空关键词读取平台榜单，关键词检索曲名及艺人。每首包含 `metadata.source_url` 原站地址。`metadata.access_mode` 为 `download`、`account_download`、`preview` 或 `platform`。仅提供试听或官网访问时下载载荷为空。网易云和 QQ 音乐公开可下载曲目的 `http_tree` 任务载荷为 `{"music_id":"歌曲标识"}`，执行和重试时重新校验权限、获取当时的音频地址。YouTube Music 的公开曲目提交原始音乐链接给 `ytdlp`，使用 `audio_only=true`。平台将曲目标为不可用且仍提供编号时，返回 `platform` 并保留准确的歌曲原页。
-  - 流媒体嗅探与解析支持 `youtube_music`、`vimeo` 和 `dailymotion`，复用 `action="ytb"` 和 `engine="ytdlp"`。YouTube Music 保留歌曲或歌单原链接。
+  - 流媒体嗅探与解析支持 `youtube_music`、`vimeo`、`dailymotion`、`nicovideo`、`soundcloud`、`peertube`、`archive_video`，复用 `ytdlp` 或 `bbdown`。YouTube Music 保留歌曲或歌单原链接。
   - 聚合结果按磁链的 BT 信息哈希或同一视频去重，`provider_status` 保留各来源原始回执。BT 条目可在 `metadata.info_hash` 中提供规范的十六进制哈希。HTTP 影片、播客和游戏原声提供可交给 `http_tree` 的单文件或 `files` 载荷。一个来源失败时仍返回其他来源的条目。
-  - `youtube_channels` 读取创作者公开的频道订阅，按作品元数据筛选 ASMR，并与关键词检索共用视频主键。`podcasts` 提供发布者 RSS 中的独立音频附件。两者在仅看 LRC 时跳过。
-  - 在 `audio/asmr` 分类中，`youtube` 查询前 12 个候选视频，返回有 ASMR 元数据线索的作品。每个条目的 `download_payload.url` 是固定的视频原链接，`metadata.artist` 和 `metadata.duration_text` 在来源提供时填写。该来源仅提供第一页，启用 `has_lrc_only` 时跳过。引擎缺失或上游不可用时返回空列表及对应的 `provider_status.youtube` 故障原因。
+  - `youtube_channels` 读取创作者公开的频道订阅，按作品元数据筛选 ASMR，并与关键词检索共用视频主键。`podcasts` 通过 iTunes Podcasts API 动态检索全网播客 RSS 音频附件。`librivox` 提供有声书 ZIP 直下。三者在仅看 LRC 时跳过。
+  - 在 `audio/asmr` 分类中，`youtube` 查询前 8 个候选视频，返回有 ASMR 元数据线索的作品。每个条目的 `download_payload.url` 是固定的视频原链接，`metadata.artist` 和 `metadata.duration_text` 在来源提供时填写。该来源仅提供第一页，启用 `has_lrc_only` 时跳过。引擎缺失或上游不可用时返回空列表及对应的 `provider_status.youtube` 故障原因。
   - Response:
     ```json
     {
@@ -273,7 +299,7 @@
       "page": 1,
       "is_fallback": false,
       "provider_status": {
-        "nyaa": { "ok": true, "count": 2, "message": null }
+        "nyaa": { "ok": true, "count": 2, "status": "healthy", "message": null }
       }
     }
     ```
@@ -288,11 +314,14 @@
 - `GET /api/asmr/{work_id}/tracks`
   - Response: `AsmrWorkDetail`
 
-### 流媒体解析
+### 流媒体解析与站内发现
 - `POST /api/streaming/parse`
-  - Body: `{ "url": "https://...", "prefer_codec": "hevc", "prefer_audio": "dolby", "proxy_policy": "auto" }`
+  - Body: `{ "url": "https://...", "prefer_codec": "hevc", "prefer_audio": "dolby", "proxy_policy": "auto", "refresh": false }`
+  - `prefer_codec` 规范枚举为 `"auto" | "av1" | "hevc" | "h264" | "vp9"`，`prefer_audio` 为 `"auto" | "flac" | "opus" | "aac" | "dolby"`，`proxy_policy` 为 `"auto" | "proxy" | "direct"`（后端同时兼容旧中文文案归一化）；`refresh: true` 时绕过缓存强制重扫。
   - Response: `StreamParseResult`
   - YouTube 单视频分享链接（含 `/live/{id}`）按视频 ID 归一化。根据实际标题、频道、标签或简介话题设置 `is_asmr_hint`，供用户确认是否提取音频和归档。`platform_tag` 按平台元数据标明正在直播、预约直播或直播回放。仅有分享路径时使用普通平台标签。
+- `GET /api/streaming/discover`
+  - 站内流媒体发现：参数 `source=bilibili|niconico|peertube`（默认 `bilibili`）、`q`（可选关键词，空时返回热门榜单）、`page`（默认 1）、`refresh`（默认 false），返回 `{ "source": "bilibili", "items": [ ...MediaItem ], "total": 20, "provider_status": { ... } }`。
 
 ### 任务队列
 - `GET /api/tasks` → `{ "tasks": [ ...DownloadTask ], "summary": { "active_count": 3, "total_speed_bps": 26004684, "total_speed_text": "24.8 MB/s", "free_disk_bytes": 448824082432, "free_disk_text": "418 GB" } }`
@@ -307,9 +336,14 @@
       "engine": "aria2|qbit|http_tree|ytdlp|bbdown|slskd",
       "engine_badge": "aria2c · BT",
       "payload": {},
-      "options": {}
+      "options": {
+        "subtitle_url": null,
+        "selected_files": [],
+        "selected_groups": []
+      }
     }
     ```
+    电影任务允许 `options.subtitle_url = null`（不挂载字幕、仅下载正片）；ASMR 与公开树任务同时支持 `options.selected_files`（逐曲/逐文件路径精准勾选）与 `options.selected_groups`。
   - Response: `DownloadTask` (HTTP 201)
 - `POST /api/tasks/{task_id}/pause` → `DownloadTask`
 - `POST /api/tasks/{task_id}/resume` → `DownloadTask`
@@ -319,7 +353,7 @@
 - `POST /api/tasks/pause-all` → `{ "affected": 2 }`
 - `POST /api/tasks/resume-all` → `{ "affected": 2 }`
 - `POST /api/tasks/clear-completed` 省略请求体，清理 `completed`、`cancelled` 两种状态的任务记录。响应 `{ "removed": 2 }` 给出移除的记录数，下载文件保留。
-- `POST /api/tasks/clear-inactive` 接受可选请求体 `{ "delete_files": false }`。默认只移除 `queued`、`paused`、`completed`、`failed`、`cancelled` 记录。传入 `true` 时同时尝试删除下载根目录下对应的 `save_path`，若它是目录则连同目录内容删除。响应示例为 `{ "removed": 3, "deleted_files": 1, "skipped_active": 2 }`。`deleted_files` 按成功删除的任务路径计数，一个目录计一次。`skipped_active` 是保留的 `resolving`、`downloading`、`postprocessing` 任务数。
+- `POST /api/tasks/clear-inactive` 接受可选请求体 `{ "delete_files": false }`。默认只移除 `queued`、`paused`、`completed`、`failed`、`cancelled` 记录。传入 `true` 时仅依据 `task_artifacts` 清单删除该任务独占的临时/归档文件并按需清理空目录，**严禁删除共享媒体库目录内其他任务的产物**。响应示例为 `{ "removed": 3, "deleted_files": 1, "skipped_active": 2 }`。`skipped_active` 是保留的 `resolving`、`downloading`、`postprocessing` 任务数。
 
 两种批量清理完成后，`/ws/tasks` 都会推送新的 `snapshot`。
 
@@ -351,7 +385,9 @@ Windows 使用当前系统用户的 DPAPI 加密保存会话，其他系统仅�
 - `GET /api/settings` → `AppSettings`
 - `GET /api/settings/system-proxy` → `{ "address": "http://127.0.0.1:7890" }`。返回系统当前代理的协议、主机和端口，直连时返回空字符串，地址省略认证信息。
 - `PUT /api/settings` → `AppSettings`
-  - 仅更新请求中提供的字段。保存整份偏好时，桌面端初始的空白 qBittorrent 配置保留已保存的连接信息和默认 BT 引擎。显式重置连接信息可通过引擎配置接口提交。
+  - 全量/局部兼容更新配置（不再误吞用户的 qBittorrent 清空重置操作）。
+- `PATCH /api/settings` → `AppSettings`
+  - 显式局部更新配置字段，支持单字段更新与明确清空密钥。
 - `GET /api/engines` → `{ "engines": [ ...EngineStatus ] }`
 - `POST /api/engines/check-updates` → `{ "engines": [ ...EngineStatus ], "message": "..." }`
 - `POST /api/engines/{engine_name}/update` → `{ "ok": true, "engine": EngineStatus, "message": "..." }`
@@ -537,9 +573,9 @@ Windows 使用当前系统用户的 DPAPI 加密保存会话，其他系统仅�
 
 下载单个文件时，先获取直链并确认 `ok=true`，再通过第 3 节的任务创建接口入队。设置 `category="cloud"`、`provider` 为平台标识、`engine="http_tree"`。每个 `payload.files[]` 条目用响应的 `filename` 填 `path`、`download_url` 填 `url`，一并传递 `headers` 和已知的 `size_bytes`。目录条目须先展开再选择文件。
 
-公开文件库 `internet_archive`、`huggingface` 支持资源广场目录与搜索。可粘贴 `https://archive.org/details/{identifier}` 查看馆藏文件，或粘贴 `https://huggingface.co/datasets/{所有者}/{名称}` 浏览数据集目录。文件库只列出公开条目，下载时复核所选文件。
+公开文件库 `internet_archive`、`huggingface`（Datasets & Models）、`modelscope`、`github_search`、`gutendex`、`openlibrary`、`standard_ebooks`、`arxiv`、`wikimedia`、`openverse`、`fdroid` 支持资源广场目录与搜索。可粘贴 `https://archive.org/details/{identifier}` 查看馆藏文件，或粘贴 `https://huggingface.co/datasets/{所有者}/{名称}` 与 `https://huggingface.co/{所有者}/{模型名}` 浏览目录。文件库只列出公开条目，下载时复核所选文件。
 
-### 6.2 文析资源目录与搜索
+### 6.2 聚合公开网盘目录与搜索
 
 | 接口 | 查询参数 | 响应 |
 | --- | --- | --- |
