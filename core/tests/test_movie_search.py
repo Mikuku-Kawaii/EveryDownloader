@@ -89,5 +89,9 @@ async def test_localized_movie_lookup_ignores_other_entities_and_wrong_year(resp
     respx_mock.get("https://v3.sg.media-imdb.com/suggestion/x/Titanic.json").respond(json={"d": [
         {"id": "tt0046435", "l": "Titanic", "y": 1953}, {"id": "tt0120338", "l": "Titanic", "y": 1997},
     ]})
+    respx_mock.get("https://v3-cinemeta.strem.io/meta/movie/tt0120338.json").respond(json={"meta": {
+        "name": "Titanic", "imdbRating": "7.9", "description": "A seventeen-year-old aristocrat falls in love.",
+    }})
     meta = await TmdbProvider().get_meta("泰坦尼克号（1997）", AppSettings())
     assert (meta.original_title, meta.year, meta.imdb_id) == ("Titanic", 1997, "tt0120338")
+    assert meta.tmdb_rating == 7.9 and "aristocrat" in meta.overview

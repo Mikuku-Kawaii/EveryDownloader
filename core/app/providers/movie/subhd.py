@@ -15,6 +15,40 @@ _SITE = "https://subhd.tv"
 _SUBTITLE_PATH = re.compile(r"^/a/([\w-]+)/?$")
 _FORMAT = re.compile(r"(?<![a-z0-9])(ASS|SSA|SRT|SUP|VTT|SUB)(?![a-z0-9])", re.I)
 _FILE_SUFFIX = re.compile(r"\.(?:ass|ssa|srt|sup|vtt|sub|zip|rar|7z)$", re.I)
+_SUBTITLE_FIELDS = frozenset(SubtitleItem.model_fields)
+
+
+def make_subtitle_item(
+    *,
+    id: str,
+    provider: str,
+    title: str,
+    language: str,
+    format: str,
+    match_score: int,
+    download_url: str | None = None,
+    direct_download: bool = True,
+    external_url: str | None = None,
+    requires_manual_verify: bool = False,
+) -> SubtitleItem:
+    """构造兼容基线与扩展契约的 SubtitleItem。"""
+    payload: dict[str, object] = {
+        "id": id,
+        "provider": provider,
+        "title": title,
+        "language": language,
+        "format": format,
+        "match_score": match_score,
+        "download_url": download_url,
+        "requires_manual_verify": requires_manual_verify,
+    }
+    if "direct_download" in _SUBTITLE_FIELDS:
+        payload["direct_download"] = direct_download
+    if "external_url" in _SUBTITLE_FIELDS:
+        payload["external_url"] = external_url
+    return SubtitleItem(**payload)  # type: ignore[arg-type]
+
+
 _VERIFY = re.compile(
     r"验证码|驗證碼|人机[校验验证]{2}|人機[校驗驗證]{2}|真人验证|安全验证|"
     r"captcha|verify (?:that )?you are (?:a )?human|just a moment|checking your browser|attention required.*cloudflare",
@@ -195,9 +229,13 @@ def _parse_subtitle_rows(
         score = _match_score(query, title, imdb_id, item_imdb)
         if _imdb_number(imdb_id) and _imdb_number(item_imdb) and score == 0:
             continue
-        items.append(SubtitleItem(
+        external_url = _page_url(base_url, str(link["href"]))
+        dl_url = _download_url(row, base_url)
+        items.append(make_subtitle_item(
             id=f"{provider}-{identifier}", provider=provider, title=title, language=language, format=fmt,
-            match_score=score, download_url=_download_url(row, base_url),
+            match_score=score, download_url=dl_url,
+            direct_download=False if provider == "subhd" else bool(dl_url),
+            external_url=external_url,
         ))
     return items
 
@@ -241,6 +279,13 @@ class SubHdProvider(SubtitleProvider):
         except (httpx.HTTPError, ValueError):
             return [], ProviderHealth(ok=False, message="无法读取 SubHD，请检查网络、Cookie 或代理设置")
         items = _filter_subtitles(items, lang)
-        return items, ProviderHealth(ok=True, count=len(items))
+        from app.providers.runtime import build_health
+        has_direct = any(item.download_url for item in items)
+        return items, build_health(
+            ok=True,
+            count=len(items),
+            status="healthy" if has_direct else "degraded",
+            message=None if has_direct or not items else "SubHD 仅提供网页外链，请前往原页下载",
+        )
 
     search_subtitles = search

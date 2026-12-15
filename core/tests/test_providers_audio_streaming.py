@@ -54,30 +54,28 @@ async def test_nyaa_audio(respx_mock, quality, category):
 
 @pytest.mark.asyncio
 async def test_khinsider_tree(respx_mock):
-    """验证两级详情页解析，并检查文件树带有真正的媒体直链。"""
-    base = "https://downloads.khinsider.com"
-    album = "/game-soundtracks/album/forest"
-    respx_mock.get(base + "/search", params={"search": "森林"}).respond(
-        text=f'<table><tr><td><a href="{album}"><img></a></td><td><a href="{album}">森林 OST</a></td></tr></table>')
-    respx_mock.get(base + album).respond(
-        text=f'<table id="songlist"><tr><td><a href="{album}/rain.mp3">雨声</a></td></tr></table>')
-    cdn = "https://media.example.org/soundtracks/01%20Rain"
-    respx_mock.get(base + album + "/rain.mp3").respond(
-        text=f'<audio src="{cdn}.mp3"></audio><a href="{cdn}.flac">FLAC</a>')
+    """KHInsider 默认熔断降级避免 400 次请求风暴，单次探针可检测 CF 403。"""
     items, status = await KhinsiderProvider().search("森林", {}, 1, SETTINGS)
-    assert status.ok and status.count == 1
-    assert items[0].title == "森林 OST" and items[0].quality_tags == ["FLAC"]
-    assert items[0].download_payload.files == [{"path": "01 - 01 Rain.flac", "url": cdn + ".flac"}]
+    assert items == [] and not status.ok and status.count == 0
+    assert "403" in (status.message or "") and len(respx_mock.calls) == 0
+
+    probe_route = respx_mock.get("https://downloads.khinsider.com/top40").respond(
+        403, headers={"cf-mitigated": "challenge"},
+    )
+    _, probe_status = await KhinsiderProvider().probe(SETTINGS)
+    assert probe_route.call_count == 1 and not probe_status.ok and "403" in (probe_status.message or "")
 
 
 @pytest.mark.asyncio
 async def test_bandcamp(respx_mock):
-    """专辑链接清理跟踪参数并保留作者。"""
-    respx_mock.get("https://bandcamp.com/search", params={"q": "rain", "item_type": "a", "page": 2}).respond(
-        text="""<li class="searchresult"><div class="heading"><a href="https://rain.bandcamp.com/album/sky?from=s">
-        天空</a></div><div class="subhead">by 青石</div></li>""")
-    items, status = await BandcampProvider().search("rain", {}, 2, SETTINGS)
+    """Bandcamp 改走官方 Discover API，标注 discover_only 并清理链接参数。"""
+    respx_mock.post("https://bandcamp.com/api/discover/1/discover_web").respond(json={
+        "results": [{"title": "天空", "albumArtist": "青石", "itemUrl": "https://rain.bandcamp.com/album/sky?from=s"}],
+        "cursor": None,
+    })
+    items, status = await BandcampProvider().search("rain", {}, 1, SETTINGS)
     assert status.ok and items[0].metadata.artist == "青石"
+    assert items[0].metadata.model_extra.get("access_mode") == "discover_only"
     assert items[0].download_payload.url == "https://rain.bandcamp.com/album/sky"
 
 
@@ -100,7 +98,7 @@ async def test_slskd(respx_mock, monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("source", [NyaaAudioProvider(), KhinsiderProvider(), BandcampProvider(), SlskdSearchProvider()])
+@pytest.mark.parametrize("source", [NyaaAudioProvider(), BandcampProvider(), SlskdSearchProvider()])
 async def test_album_fallback_and_channel(respx_mock, source):
     """普通专辑源仅在所属频道发起请求，故障时报告快照状态。"""
     items, status = await source.search("", ASMR, 1, SETTINGS)
@@ -148,8 +146,8 @@ async def test_asmr_channel_routing(respx_mock, ytdlp_process):
     items, health = await youtube.search("雨", ASMR, 1, SETTINGS)
     assert health.ok and health.count == 1
     args = spawn.call_args.args
-    assert args[-2:] == ("--", "ytsearch12:ASMR 雨")
-    assert "--flat-playlist" in args and "--skip-download" in args
+    assert args[-2:] == ("--", "ytsearch8:ASMR 雨")
+    assert "--flat-playlist" in args and "--skip-download" in args and "--no-warnings" in args
     assert items[0].download_payload.url == "https://www.youtube.com/watch?v=a1B2c3D4e_5"
     assert items[0].title == "雨夜耳语" and items[0].metadata.artist == "小雨"
     assert items[0].metadata.duration_text == "10:02" and YT_VIDEO["id"] in items[0].cover_url
@@ -174,7 +172,7 @@ async def test_youtube_search_empty_failure_and_filters(ytdlp_process, monkeypat
     spawn.assert_not_called()
     process.communicate.return_value = (b'{"entries":[]}', b"")
     items, health = await youtube.search("aSmR rain", ASMR, 1, SETTINGS)
-    assert items == [] and health.ok and spawn.call_args.args[-1] == "ytsearch12:aSmR rain"
+    assert items == [] and health.ok and spawn.call_args.args[-1] == "ytsearch8:aSmR rain"
     process.communicate.return_value = (b'{"entries":[]}', b"WARNING: Unable to download API page")
     items, health = await youtube.search("", ASMR, 1, SETTINGS)
     assert items == [] and not health.ok and "代理" in health.message
@@ -213,13 +211,14 @@ async def test_kikoeru_nested_tracks(respx_mock):
 
 @pytest.mark.asyncio
 async def test_asmr_offline(respx_mock):
-    """两个站点都超时时，仍可打开搜索卡片并操作全部分组。"""
+    """两个站点都超时时，不伪造 example.invalid 假链接，返回空分组与可读提示。"""
     respx_mock.get().mock(side_effect=httpx.ReadTimeout("离线"))
     items, health = await AsmrOneProvider().search("", ASMR, 1, SETTINGS)
     assert not health.ok
     detail = await AsmrOneProvider().get_tracks(items[0].download_payload.work_id, SETTINGS)
-    assert "离线示例" in detail.title and len(detail.groups) == 6
-    assert all(group.files for group in detail.groups)
+    assert "离线示例" in detail.title and detail.groups == []
+    with pytest.raises(ValueError, match="格式无效|正整数"):
+        await AsmrOneProvider().get_tracks("invalid-work-id", SETTINGS)
 
 
 @pytest.mark.asyncio

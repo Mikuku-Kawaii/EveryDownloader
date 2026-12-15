@@ -10,6 +10,7 @@ from app.core.models import AudioSubtype, EngineType, MediaCategory, MediaItem
 from app.providers.audio import SourceUnavailable, duration_text, failure_message, item_id
 from app.providers.audio.netease_login import netease_request
 from app.providers.public_catalog import SOURCE_ERRORS, CatalogProvider, audio_matches, page_items
+from app.providers.runtime import build_health
 
 _NET = "https://music.163.com/api/"
 _QQ_RPC = "https://u.y.qq.com/cgi-bin/musicu.fcg"
@@ -159,6 +160,23 @@ class ChineseMusicProvider(CatalogProvider):
         super().__init__(cache)
         self.name = name
         self.display_name = "网易云音乐" if name == "netease" else "QQ 音乐"
+
+    async def search(self, query: str, filters: dict, page: int, settings):
+        """筛选可直下视图时排除无登录 0% 可直下的 QQ 音乐，并明确标注 access_mode。"""
+        if self.name == "qqmusic" and filters.get("direct_only"):
+            return [], build_health(
+                ok=True, count=0, status="degraded",
+                message="QQ 音乐无登录暂不支持直下，已从默认可直下列表排除（可切换单源浏览曲库）",
+            )
+        items, health = await super().search(query, filters, page, settings)
+        if health.ok and self.name == "qqmusic" and items and not any(
+            getattr(it.metadata, "access_mode", None) in ("download", "account_download") for it in items
+        ):
+            return items, build_health(
+                ok=True, count=len(items), status="degraded",
+                message=health.message or "QQ 音乐当前曲目需在官网客户端收听或下载",
+            )
+        return items, health
 
     async def fetch(self, reader, query, filters, page):
         """获取当前页曲目，批量查询可操作状态。"""

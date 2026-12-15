@@ -6,8 +6,12 @@ from urllib.parse import parse_qs, quote, unquote, urljoin, urlsplit
 
 import httpx
 
-from app.core.models import CloudBreadcrumb, CloudFileEntry, CloudResolveResponse, ExtractedCloudLink
+from app.core.models import (
+    AppSettings, CloudBreadcrumb, CloudFileEntry, CloudResolveResponse, CloudResourceHit, ExtractedCloudLink,
+)
+from app.providers import build_http_client
 from app.providers.cloud.link_parser import GitHubAddress, github_address, http_url
+from app.providers.cloud.platforms import PLATFORMS
 from app.providers.cloud.transport import (
     CloudError, CloudListing, JsonObject, bearer_headers, check_http, download_result, file_entry, obj, rows, string,
 )
@@ -283,3 +287,44 @@ class GitHubDriver:
     async def account(self) -> JsonObject:
         """读取 GitHub 当前登录用户资料。"""
         return obj(self._json(await self._get("/user")))
+
+
+async def search_repositories(settings: AppSettings, query: str, *, limit: int = 10) -> list[CloudResourceHit]:
+    """按关键词或热门星标搜索 GitHub 开源仓库，直接返回可打开的仓库入口。"""
+    term = query.strip() or "stars:>20000"
+    label = PLATFORMS["github_search"].label
+    async with build_http_client(settings, timeout=8.0) as client:
+        response = await client.get(
+            f"{_API}/search/repositories",
+            params={"q": term, "sort": "stars", "order": "desc", "per_page": limit},
+            headers={"Accept": "application/vnd.github+json"},
+        )
+        check_http(response)
+        items = response.json().get("items")
+    if not isinstance(items, list):
+        raise CloudError("GitHub 仓库搜索返回了无效的列表。")
+    hits: list[CloudResourceHit] = []
+    for row in items:
+        if not isinstance(row, dict):
+            continue
+        full_name = str(row.get("full_name") or "").strip()
+        repo_url = http_url(str(row.get("html_url") or ""))
+        if not full_name or not repo_url:
+            continue
+        desc = str(row.get("description") or "").strip()
+        stars = row.get("stargazers_count")
+        title = f"{full_name} — {desc[:60]}" if desc else full_name
+        if isinstance(stars, int) and stars >= 0:
+            title = f"{full_name} (★{stars})"
+        owner = row.get("owner") if isinstance(row.get("owner"), dict) else {}
+        hits.append(CloudResourceHit(
+            id=f"github_search:{full_name}",
+            title=title,
+            platform="github_search",
+            platform_label=label,
+            url=repo_url,
+            category="开源软件",
+            cover_url=http_url(str(owner.get("avatar_url") or "")),
+            updated_at=str(row.get("updated_at") or "") or None,
+        ))
+    return hits
