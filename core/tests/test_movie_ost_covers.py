@@ -1,12 +1,12 @@
 """离线验证电影海报、日系原声专辑封面及数据源降级。"""
 
 import asyncio
-from collections import OrderedDict
 from urllib.parse import quote
 
 import httpx
 import pytest
 
+from app.core.cache import ApiResponseCache
 from app.core.models import AppSettings, AudioSubtype
 from app.providers.audio import khinsider, nyaa_audio
 from app.providers.movie import tpb
@@ -24,11 +24,10 @@ _KH = "https://downloads.khinsider.com"
 _ALBUM = "/game-soundtracks/album/test-ost"
 
 
-@pytest.fixture(autouse=True)
-def cover_caches(monkeypatch):
-    """隔离模块缓存，避免前后用例的命中结果干扰请求断言。"""
-    monkeypatch.setattr(tpb, "_MOVIE_COVER_CACHE", OrderedDict())
-    monkeypatch.setattr(nyaa_audio, "_COVER_CACHE", OrderedDict())
+@pytest.fixture
+def cover_cache():
+    """提供用例隔离的托管 ApiResponseCache。"""
+    return ApiResponseCache()
 
 
 def _row(index, title, imdb=""):
@@ -43,7 +42,7 @@ def _suggestion(imdb, title, year):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("query", ["", "film"])
-async def test_movie_poster_groups_and_cache(respx_mock, query):
+async def test_movie_poster_groups_and_cache(respx_mock, cover_cache, query):
     """榜单与搜索均优先查编号，无编号时按干净片名和年份匹配，同片复用缓存。"""
     respx_mock.get(_SEARCH if query else _TOP).respond(json=[
         _row(1, "Film.One.2024.1080p.BluRay", " tt22084616 "),
@@ -57,8 +56,9 @@ async def test_movie_poster_groups_and_cache(respx_mock, query):
     by_title = respx_mock.get(f"{_IMDB}/Blade%20Runner%202049.json").respond(json={"d": [
         _suggestion("tt100", "Blade Runner 2049", 1990), _suggestion("tt1856101", "Blade Runner 2049", 2017),
     ]})
+    provider = tpb.TpbProvider(cache=cover_cache)
     for _ in range(2):
-        items, health = await tpb.TpbProvider().search(query, {}, 1, _SETTINGS)
+        items, health = await provider.search(query, {}, 1, _SETTINGS)
         assert health.ok and health.count == 4
         assert [i.metadata.imdb_id for i in items] == ["tt22084616"] * 2 + ["tt1856101"] * 2
         assert all(i.cover_url == _SIZED_POSTER and i.download_payload.magnet for i in items)
@@ -69,7 +69,7 @@ async def test_movie_poster_groups_and_cache(respx_mock, query):
 
 
 @pytest.mark.asyncio
-async def test_movie_pagination_and_concurrency(respx_mock):
+async def test_movie_pagination_and_concurrency(respx_mock, cover_cache):
     """只查询当前页前十六部电影，同时最多六个请求，后排重复版本也能回填。"""
     other_page = [_row(i, f"Page One {i}", f"tt{i}") for i in range(1, 26)]
     current_page = [_row(i, f"Page Two {i}", f"tt{i}") for i in range(26, 45)]
@@ -87,7 +87,7 @@ async def test_movie_pagination_and_concurrency(respx_mock):
         return httpx.Response(200, json={"d": [_suggestion(imdb, "影片", 2024)]})
 
     posters = respx_mock.get(host="v3.sg.media-imdb.com").mock(side_effect=reply)
-    items, health = await tpb.TpbProvider().search("", {}, 2, _SETTINGS)
+    items, health = await tpb.TpbProvider(cache=cover_cache).search("", {}, 2, _SETTINGS)
     assert health.ok and len(items) == 20 and peak == 6
     assert [call.request.url.path for call in posters.calls] == [f"/suggestion/x/tt{i}.json" for i in range(26, 42)]
     assert all(item.cover_url == _SIZED_POSTER for item in items[:16] + items[-1:])
@@ -95,7 +95,7 @@ async def test_movie_pagination_and_concurrency(respx_mock):
 
 
 @pytest.mark.asyncio
-async def test_movie_page_deadline_and_retry(respx_mock, monkeypatch):
+async def test_movie_page_deadline_and_retry(respx_mock, monkeypatch, cover_cache):
     """整页到期时保留已命中海报与未完成影片，重试慢条目仍有机会命中。"""
     respx_mock.get(_TOP).respond(json=[_row(1, "Fast (2024)", "tt11"), _row(2, "Slow (2024)", "tt22")])
     monkeypatch.setattr(tpb, "_COVER_TIMEOUT", 0.5)
@@ -110,25 +110,26 @@ async def test_movie_page_deadline_and_retry(respx_mock, monkeypatch):
             cancelled.set()
 
     route = respx_mock.get(f"{_IMDB}/tt22.json").mock(side_effect=slow)
+    provider = tpb.TpbProvider(cache=cover_cache)
     async with asyncio.timeout(2):
-        items, health = await tpb.TpbProvider().search("", {}, 1, _SETTINGS)
+        items, health = await provider.search("", {}, 1, _SETTINGS)
     assert health.ok and health.count == 2 and cancelled.is_set()
     assert items[0].cover_url == _SIZED_POSTER
     assert items[1].cover_url is None and items[1].cover_word == "Slow" and items[1].cover_theme
     route.respond(json={"d": [_suggestion("tt22", "Slow", 2024)]})
-    repeated, _ = await tpb.TpbProvider().search("", {}, 1, _SETTINGS)
+    repeated, _ = await provider.search("", {}, 1, _SETTINGS)
     assert repeated[1].cover_url == _SIZED_POSTER and route.called
 
 
 @pytest.mark.asyncio
-async def test_movie_snapshot_uses_tmdb_after_imdb_miss(respx_mock):
+async def test_movie_snapshot_uses_tmdb_after_imdb_miss(respx_mock, cover_cache):
     """离线快照也能按片名从 TMDB 补图，并保留 TPB 的失败状态。"""
     respx_mock.get(_SEARCH).respond(503)
     imdb = respx_mock.get(f"{_IMDB}/Interstellar.json").respond(json={"d": []})
     tmdb = respx_mock.get("https://api.themoviedb.org/3/search/movie").respond(
         json={"results": [{"poster_path": "/space.jpg"}]},
     )
-    items, health = await tpb.TpbProvider().search("Interstellar", {}, 1, AppSettings(tmdb_api_key="test"))
+    items, health = await tpb.TpbProvider(cache=cover_cache).search("Interstellar", {}, 1, AppSettings(tmdb_api_key="test"))
     assert not health.ok and health.count == 1 and items[0].metadata.is_fallback
     assert imdb.call_count == tmdb.call_count == 1
     assert tmdb.calls.last.request.url.params["query"] == "Interstellar"
@@ -150,7 +151,7 @@ def test_ost_terms_keep_subtitles_and_strip_formats():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("source", ["jp", "bangumi"])
-async def test_nyaa_ost_secondary_sources(respx_mock, source):
+async def test_nyaa_ost_secondary_sources(respx_mock, cover_cache, source):
     """空词原声频道传入 OST，全球无结果后按原声专辑名、作品名依次查图。"""
     title = 'TVアニメ「葬送のフリーレン」Original Soundtrack'
     full = "葬送のフリーレン Original Soundtrack"
@@ -173,7 +174,7 @@ async def test_nyaa_ost_secondary_sources(respx_mock, source):
         bgm = respx_mock.get(base + quote(core, safe="")).respond(
             json={"list": [{"images": {"large": cover, "common": "https://lain.bgm.tv/small.jpg"}}]},
         )
-    items, health = await nyaa_audio.NyaaAudioProvider().search("", {"subtype": "ost"}, 1, _SETTINGS)
+    items, health = await nyaa_audio.NyaaAudioProvider(cache=cover_cache).search("", {"subtype": "ost"}, 1, _SETTINGS)
     assert health.ok and items[0].subtype == AudioSubtype.OST and feed.calls.last.request.url.params["q"] == "OST"
     assert items[0].cover_url == (_SIZED_ARTWORK if source == "jp" else cover)
     assert [dict(c.request.url.params) for c in apple.calls] == [
@@ -184,41 +185,39 @@ async def test_nyaa_ost_secondary_sources(respx_mock, source):
         assert dict(bgm.calls.last.request.url.params) == {"type": "3", "responseGroup": "small"}
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(("detail", "expected"), [
     ('<meta property="og:image" content="/meta.jpg"><div class="albumImage"><img src="/front.jpg"></div>', "/front.jpg"),
     ('<div id="albumImage"><img src="/thumbs_small/front.jpg"></div>', "/front.jpg"),
     ('<meta property="og:image" content="/meta.jpg">', "/meta.jpg"),
     ('<img src="https://vgmsite.com/s/game/front.jpg">', "https://vgmsite.com/s/game/front.jpg"),
     ('<img src="https://vgmtreasurechest.com/s/game/front.jpg">', "https://vgmtreasurechest.com/s/game/front.jpg"),
-    ("", "/art/list.jpg"),
-    ("", _SIZED_ARTWORK),
-    ('<a href="/game-soundtracks/album/other"><img src="https://vgmsite.com/other.jpg"></a>', _SIZED_ARTWORK),
 ])
-async def test_khinsider_top_and_cover_sources(respx_mock, detail, expected):
-    """验证热门榜、列表缩略图、详情封面优先级及缺图专辑的跨源回填。"""
-    icon = '<img src="/art/thumbs_small/list.jpg">' if expected != _SIZED_ARTWORK else ""
-    top = respx_mock.get(_KH + "/top40").respond(text=f"""
-        <table><tr><td class="albumIcon"><a href="{_ALBUM}">{icon}</a></td>
-        <td><a href="{_ALBUM}">Game OST</a></td></tr></table>""")
-    respx_mock.get(_KH + _ALBUM).respond(text=detail + """
-        <table id="songlist"><tr><td><a href="https://media.example/intro.flac">曲目</a></td></tr></table>""")
-    if expected == _SIZED_ARTWORK:
-        apple = respx_mock.get(_ITUNES).respond(json={"results": [{"artworkUrl100": _ARTWORK}]})
-    items, health = await khinsider.KhinsiderProvider().search(" ", {}, 1, _SETTINGS)
-    assert health.ok and health.count == top.call_count == 1 and not top.calls.last.request.url.query
-    assert items[0].cover_url == (_KH + expected if expected.startswith("/") else expected)
-    assert items[0].download_payload.files == [{"path": "01 - intro.flac", "url": "https://media.example/intro.flac"}]
-    assert len(respx_mock.calls) == (3 if expected == _SIZED_ARTWORK else 2)
-    if expected == _SIZED_ARTWORK:
-        assert apple.calls.last.request.url.params["term"] == "Game OST"
+def test_khinsider_detail_cover_helpers(detail, expected):
+    """验证详情页封面解析与缩略图路径升级辅助逻辑。"""
+    from bs4 import BeautifulSoup
+
+    soup = BeautifulSoup(detail, "html.parser")
+    cover = khinsider._detail_cover(soup, _KH + _ALBUM)
+    assert cover == (_KH + expected if expected.startswith("/") else expected)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("code", "body", "message"), [(403, "", "403"), (200, '<form id="challenge-form"></form>', "访问验证")])
-async def test_khinsider_challenge_preserves_status(respx_mock, code, body, message):
-    """榜单被拒绝或要求人机验证时停止请求并报告清晰的离线状态。"""
+async def test_khinsider_search_circuit_breaker_returns_blocked(respx_mock):
+    """KHInsider 搜索默认直接返回 blocked 熔断回执，不触发批量抓取风暴。"""
+    items, health = await khinsider.KhinsiderProvider().search(" ", {}, 1, _SETTINGS)
+    assert not health.ok and health.status == "blocked" and health.error_code == "ANTI_BOT_BLOCKED"
+    assert items == [] and len(respx_mock.calls) == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("code", "body", "expected_status"), [
+    (403, "", "blocked"),
+    (200, '<form id="challenge-form"></form>', "blocked"),
+    (200, "<html><body><table></table></body></html>", "healthy"),
+])
+async def test_khinsider_probe_detects_challenge(respx_mock, code, body, expected_status):
+    """单次轻量探测能正确识别 Cloudflare 403 / 验证表单与可访问状态。"""
     respx_mock.get(_KH + "/top40").respond(code, text=body)
-    items, health = await khinsider.KhinsiderProvider().search("", {}, 1, _SETTINGS)
-    assert not health.ok and message in health.message and "离线示例" in items[0].title
+    _, health = await khinsider.KhinsiderProvider().probe(_SETTINGS)
+    assert health.status == expected_status
     assert len(respx_mock.calls) == 1

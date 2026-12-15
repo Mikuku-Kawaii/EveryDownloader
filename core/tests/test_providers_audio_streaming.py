@@ -232,6 +232,10 @@ async def test_registered_http_routes(tmp_path, respx_mock, ytdlp_process):
     app = create_app(Settings(data_dir=tmp_path, session_token=""), providers=registry)
     for base in MIRRORS:
         respx_mock.get(base + "/works").respond(503)
+    respx_mock.get("https://www.youtube.com/feeds/videos.xml").respond(text='<feed xmlns="http://www.w3.org/2005/Atom"/>')
+    respx_mock.get("https://www.spreaker.com/show/5347561/episodes/feed").respond(text="<rss><channel/></rss>")
+    respx_mock.get("https://www.carnation.jp/archives/category/forsleep/feed/podcast").respond(text="<rss><channel/></rss>")
+    respx_mock.get("https://librivox.org/api/feed/audiobooks").respond(json={"books": []})
     async with app.router.lifespan_context(app):
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as api:
             query = {"category": "audio", "subtype": "asmr"}
@@ -239,7 +243,7 @@ async def test_registered_http_routes(tmp_path, respx_mock, ytdlp_process):
             single = (await api.get("/api/search", params={**query, "provider": "youtube"})).raise_for_status().json()
             sniff = (await api.post("/api/sniff", json={"text": "RJ01184290"})).raise_for_status().json()
     assert [i["provider"] for i in aggregate["items"]] == ["asmr_one", "youtube"]
-    assert aggregate["is_fallback"] and not aggregate["provider_status"]["asmr_one"]["ok"]
+    assert not aggregate["is_fallback"] and not aggregate["provider_status"]["asmr_one"]["ok"]
     assert single["total"] == 1 and not single["is_fallback"] and single["items"][0]["provider"] == "youtube"
     spawn.assert_awaited_once()
     assert sniff["engine"] == "http_tree" and sniff["code"] == "RJ01184290"
