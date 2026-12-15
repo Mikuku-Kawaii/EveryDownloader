@@ -449,3 +449,54 @@ async def test_anime_and_cloud_library_routes_proxy_covers(desktop_api, respx_mo
     assert "/api/proxy/image" in detail["cover_url"]
     catalog = (await desktop_api.get("/api/cloud/resources/catalog", headers=headers)).raise_for_status().json()
     assert "/api/proxy/image" in catalog["popular"][0]["cover_url"]
+
+
+async def test_image_proxy_normalizes_mikan_case_accepts_gzip_and_sniffs_octet_stream(desktop_api, respx_mock, monkeypatch):
+    """mikanime.tv 大小写路径直出为 mikanani.me/images/Bangumi/，且兼容 gzip 与 octet-stream 魔数图片。"""
+    import gzip
+    from app.providers.anime.mikan import _asset
+
+    assert _asset("/images/bangumi/202610/cover.jpg", "https://mikanime.tv") == "https://mikanani.me/images/Bangumi/202610/cover.jpg"
+
+    async def lookup(host, port, **kwargs):
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (_PUBLIC_IP, port))]
+
+    monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", lookup)
+    mikan_route = respx_mock.get(f"https://{_PUBLIC_IP}/images/Bangumi/202610/8e2c071c.jpg").respond(
+        content=gzip.compress(b"RIFF\x00\x00\x00\x00WEBP"),
+        headers={"Content-Type": "application/octet-stream", "Content-Encoding": "gzip"},
+    )
+    resp = await desktop_api.get(
+        _PROXY_PATH,
+        params={"url": "https://mikanime.tv/images/Bangumi/202610/8e2c071c.jpg?width=400&format=webp", "token": _TOKEN},
+    )
+    assert resp.status_code == 200
+    assert resp.headers["Content-Type"].startswith("image/webp")
+    assert mikan_route.calls.last.request.headers["Host"] == "mikanani.me"
+    assert mikan_route.calls.last.request.headers.get("Referer") == "https://mikanani.me/"
+
+    # 非图片魔数的 octet-stream 仍严格拒绝 415
+    respx_mock.get(f"https://{_PUBLIC_IP}/bad.bin").respond(
+        content=b"<html>not image</html>",
+        headers={"Content-Type": "application/octet-stream"},
+    )
+    bad = await desktop_api.get(_PROXY_PATH, params={"url": "https://cdn.example/bad.bin", "token": _TOKEN})
+    assert bad.status_code == 415
+
+    # 未安装 Brotli 解码器时拒绝 br，禁止将原始压缩字节当成图片缓存
+    monkeypatch.setattr(_ROUTER.importlib.util, "find_spec", lambda name: None if name in ("brotli", "brotlicffi") else object())
+    respx_mock.get(f"https://{_PUBLIC_IP}/br.jpg").respond(
+        content=b"\xce\x80fake-br",
+        headers={"Content-Type": "image/jpeg", "Content-Encoding": "br"},
+    )
+    br_resp = await desktop_api.get(_PROXY_PATH, params={"url": "https://cdn.example/br.jpg", "token": _TOKEN})
+    assert br_resp.status_code == 502
+
+    # 高压缩比 gzip 解压炸弹超过 8 MiB 在解压分配阶段直接 413 截断
+    bomb = gzip.compress(b"\x89" * (8 * 1024 * 1024 + 4096))
+    respx_mock.get(f"https://{_PUBLIC_IP}/bomb.png").respond(
+        content=bomb,
+        headers={"Content-Type": "image/png", "Content-Encoding": "gzip"},
+    )
+    bomb_resp = await desktop_api.get(_PROXY_PATH, params={"url": "https://cdn.example/bomb.png", "token": _TOKEN})
+    assert bomb_resp.status_code == 413

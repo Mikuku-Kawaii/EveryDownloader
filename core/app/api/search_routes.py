@@ -50,6 +50,63 @@ search_router = APIRouter(prefix="/api", tags=["search"], dependencies=[Depends(
 
 _Item = TypeVar("_Item")
 _WORK_ID_PATTERN = re.compile(r"^(?:RJ)?[0-9]{1,12}$", re.I)
+_LIVE_VERSION_RE = re.compile(r"(?:\b(?:live|cover|remix|dj|karaoke|instrumental)\b|翻唱|伴奏|纯音乐|演唱会)", re.I)
+
+
+def _norm_key(text: str) -> str:
+    """归一化标题或艺人名用于相关度比较与跨源去重。"""
+    return re.sub(r"[\W_]+", "", text.casefold())
+
+
+def _score_search_item(category: MediaCategory, item: MediaItem, query: str) -> float:
+    """计算检索条目与关键词的综合相关度，优先高相关与可直接下载的曲目。"""
+    q_norm = _norm_key(query)
+    title_norm = _norm_key(item.title)
+    sub_norm = _norm_key(f"{item.subtitle or ''} {getattr(item.metadata, 'artist', '') or ''}")
+    score = 0.0
+    if q_norm:
+        if title_norm == q_norm:
+            score += 120.0
+        elif title_norm.startswith(q_norm):
+            score += 75.0
+        elif q_norm in title_norm:
+            score += 55.0
+        else:
+            tokens = [t for t in re.findall(r"[^\W_]+", query.casefold()) if t]
+            raw_title = item.title.casefold()
+            if tokens and all(tok in raw_title for tok in tokens):
+                score += 36.0
+        if q_norm == sub_norm or (q_norm and q_norm in sub_norm):
+            score += 24.0
+    if category == MediaCategory.AUDIO:
+        mode = getattr(item.metadata, "access_mode", None)
+        if mode in ("download", "account_download"):
+            score += 28.0
+        elif mode in ("preview", "platform"):
+            score -= 10.0
+        if _LIVE_VERSION_RE.search(item.title) and not _LIVE_VERSION_RE.search(query):
+            score -= 18.0
+    if category == MediaCategory.ANIME and item.seeders:
+        score += min(item.seeders, 600) * 0.04
+    return score
+
+
+def _cross_source_identity(category: MediaCategory, item: MediaItem, *, cross_source: bool) -> str:
+    """生成列表去重键；聚合检索下仅对不同来源的同款单曲或同体积动画种子做轻量跨源去重。"""
+    base = getattr(item.metadata, "info_hash", None) or item.download_payload.torrent_url
+    if base:
+        return f"torrent:{base}"
+    if not cross_source:
+        return f"id:{item.provider}:{item.id}"
+    title_key = _norm_key(item.title)
+    if not title_key:
+        return f"id:{item.provider}:{item.id}"
+    if category == MediaCategory.AUDIO and item.subtype == AudioSubtype.SINGLE:
+        artist = _norm_key(getattr(item.metadata, "artist", None) or item.subtitle or "")
+        return f"audio_single:{title_key}:{artist}"
+    if category == MediaCategory.ANIME and item.size_bytes:
+        return f"anime:{title_key}:{item.size_bytes}"
+    return f"id:{item.provider}:{item.id}"
 
 
 @search_router.post("/sniff")
@@ -106,7 +163,7 @@ async def _cached_movie_meta(services: Services, q: str, settings: AppSettings, 
 
 async def _search_source(
     services: Services, source: BaseProvider, q: str, filters: dict[str, Any], page: int,
-    settings: AppSettings, refresh: bool,
+    settings: AppSettings, refresh: bool, *, source_timeout: float | None = None,
 ) -> SearchResponse:
     """单源和聚合视图共用该来源的一页数据，也共用尚未完成的查询。"""
     key = api_cache_key(
@@ -120,14 +177,23 @@ async def _search_source(
         return cached
 
     async def load() -> tuple[SearchResponse, int]:
-        """仅缓存这个来源的回执，失败来源使用较短有效期。"""
+        """仅缓存这个来源的真实回执，不在共享任务内施加调用方短超时。"""
         source_filters = filters.copy()
         if refresh:
             source_filters["refresh"] = True
         started = monotonic()
         if q and filters["category"] == MediaCategory.MOVIE:
             title, _ = movie_query_parts(q)
-            meta = await _cached_movie_meta(services, q, settings, refresh) if needs_movie_alias(title) else None
+            meta = None
+            if needs_movie_alias(title):
+                try:
+                    # 电影别名解析独立限时 2.0s，超时后降级使用原始关键词继续搜索各目录。
+                    meta = await asyncio.wait_for(
+                        _cached_movie_meta(services, q, settings, refresh),
+                        timeout=2.0 if source_timeout is not None else 4.5,
+                    )
+                except TimeoutError:
+                    meta = None
             lookup = MovieLookup.from_query(q, meta)
             items, status = await _query_provider(
                 source.name,
@@ -159,7 +225,25 @@ async def _search_source(
         )
         return response, 300 if items and status.ok else 30
 
-    return await asyncio.shield(services.api_cache.refresh("search", key, load))
+    task = services.api_cache.refresh("search", key, load)
+    if source_timeout is None:
+        return await asyncio.shield(task)
+    started = monotonic()
+    try:
+        # 融合搜索超时仅作用于外部 shield 等待，绝不取消共享加载或污染普通搜索缓存。
+        return await asyncio.wait_for(asyncio.shield(task), timeout=source_timeout)
+    except TimeoutError:
+        elapsed_ms = round((monotonic() - started) * 1000)
+        timeout_status = ProviderHealth(
+            ok=False,
+            status="degraded",
+            error_code="TIMEOUT",
+            message=f"{getattr(source, 'display_name', source.name)} 响应较慢，已先返回其他结果",
+            latency_ms=elapsed_ms,
+        )
+        return SearchResponse(
+            items=[], total=0, page=page, is_fallback=True, provider_status={source.name: timeout_status},
+        )
 
 
 async def _run_category_search(
@@ -180,6 +264,7 @@ async def _run_category_search(
     page: int = 1,
     refresh: bool = False,
     settings: AppSettings | None = None,
+    source_timeout: float | None = None,
 ) -> SearchResponse:
     """执行分类检索，按严格非连坐语义计算整页 is_fallback 并代理化封面。"""
     filters = {
@@ -198,25 +283,39 @@ async def _run_category_search(
             page=page, is_fallback=True,
             provider_status={provider: ProviderHealth(ok=False, status="offline", message="当前分类暂无此数据源")},
         )
+    keyword = q.strip()
     results = await asyncio.gather(*(
-        _search_source(services, source, q.strip(), filters, page, settings, refresh) for source in sources
+        _search_source(
+            services, source, keyword, filters, page, settings, refresh, source_timeout=source_timeout,
+        ) for source in sources
     ))
     has_live_items = any(result.items and not result.is_fallback for result in results)
     live_items = provider == "all" and subtype != AudioSubtype.ASMR and has_live_items
     visible = [result for result in results if not result.is_fallback] if live_items else results
+    raw_items = [item for result in visible for item in result.items]
+    if keyword and category == MediaCategory.MOVIE and sort in (None, "相关度"):
+        raw_items.sort(key=lambda item: getattr(item.metadata, "search_relevance", 0), reverse=True)
+    elif keyword and category in (MediaCategory.ANIME, MediaCategory.AUDIO) and sort in (None, "相关度", "来源推荐"):
+        raw_items.sort(key=lambda item: _score_search_item(category, item, keyword), reverse=True)
+
     items: list[MediaItem] = []
-    seen = set()
-    for result in visible:
-        for item in result.items:
-            identity = getattr(item.metadata, "info_hash", None) or item.download_payload.torrent_url or item.id
-            if identity in seen:
+    seen_ids: set[str] = set()
+    seen_cross: dict[str, str] = {}
+    cross_source = provider == "all" and len(sources) > 1 and bool(keyword)
+    for item in raw_items:
+        exact_key = f"exact:{item.provider}:{item.id}"
+        if exact_key in seen_ids:
+            continue
+        identity = _cross_source_identity(category, item, cross_source=cross_source)
+        if identity.startswith(("torrent:", "audio_single:", "anime:")):
+            prev_provider = seen_cross.get(identity)
+            if prev_provider is not None and (identity.startswith("torrent:") or prev_provider != item.provider):
                 continue
-            seen.add(identity)
-            if item.cover_url:
-                item = item.model_copy(update={"cover_url": _proxied_cover(request, services, item.cover_url)})
-            items.append(item)
-    if q.strip() and category == MediaCategory.MOVIE and sort in (None, "相关度"):
-        items.sort(key=lambda item: getattr(item.metadata, "search_relevance", 0), reverse=True)
+            seen_cross[identity] = item.provider
+        seen_ids.add(exact_key)
+        if item.cover_url:
+            item = item.model_copy(update={"cover_url": _proxied_cover(request, services, item.cover_url)})
+        items.append(item)
     statuses = {name: status for result in results for name, status in result.provider_status.items()}
     # 严格非连坐语义：仅当无任何参与源返回真实有效结果，且存在失败/降级回退时，整页才标记 is_fallback=True。
     page_fallback = (not statuses) or (not has_live_items and any(result.is_fallback for result in results))
@@ -382,12 +481,20 @@ async def probe_provider(provider_id: str, services: Services) -> ProviderProbeR
 async def _search_public_library_group(
     request: Request, services: Services, q: str, limit: int, settings: AppSettings,
 ) -> tuple[list[MediaItem], ProviderHealth]:
-    """并行检索公开文件库并转换为统一 MediaItem 列表。"""
+    """并行检索公开文件库并转换为统一 MediaItem 列表，单库独立限时防阻塞。"""
     started = monotonic()
+
+    async def query_one(lib: str):
+        try:
+            async with asyncio.timeout(4.5):
+                return await search_library(settings, lib, q)
+        except Exception as exc:
+            return exc
+
     try:
-        async with asyncio.timeout(8):
+        async with asyncio.timeout(5.5):
             responses = await asyncio.gather(
-                *(search_library(settings, lib, q) for lib in LIBRARIES),
+                *(query_one(lib) for lib in LIBRARIES),
                 return_exceptions=True,
             )
     except TimeoutError:
@@ -452,13 +559,13 @@ async def unified_search(
     settings = await services.db.get_settings()
     anime_res, movie_res, audio_res, (public_items, public_health) = await asyncio.gather(
         _run_category_search(
-            request, services, category=MediaCategory.ANIME, q=keyword, refresh=refresh, settings=settings,
+            request, services, category=MediaCategory.ANIME, q=keyword, refresh=refresh, settings=settings, source_timeout=5.0,
         ),
         _run_category_search(
-            request, services, category=MediaCategory.MOVIE, q=keyword, refresh=refresh, settings=settings,
+            request, services, category=MediaCategory.MOVIE, q=keyword, refresh=refresh, settings=settings, source_timeout=5.0,
         ),
         _run_category_search(
-            request, services, category=MediaCategory.AUDIO, q=keyword, refresh=refresh, settings=settings,
+            request, services, category=MediaCategory.AUDIO, q=keyword, refresh=refresh, settings=settings, source_timeout=5.0,
         ),
         _search_public_library_group(request, services, keyword, limit_per_category, settings),
     )

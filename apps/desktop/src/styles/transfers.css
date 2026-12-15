@@ -1,4 +1,7 @@
 /* 传输中心 */
+.stage-view:has(> .transfer-overview) {
+  container: transfers / inline-size;
+}
 .transfer-overview {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1.28fr) minmax(0, 1.22fr);
@@ -54,9 +57,13 @@
   grid-column: span 2;
 }
 .transfer-controls input {
-  width: 20%;
+  flex: 0 1 20%;
+  min-width: 160px;
+  min-height: var(--control-compact);
+  padding-block: 3px;
   max-width: 238px;
 }
+.transfer-controls .ed-select { flex: none; }
 .transfer-controls .segments {
   overflow: auto;
   scrollbar-width: none;
@@ -94,9 +101,6 @@
   .transfer-controls .segments button {
     padding-inline: 4px;
   }
-  .transfer-controls input {
-    width: 140px;
-  }
   .transfer-controls {
     gap: 5px;
   }
@@ -106,4 +110,33 @@
   .transfer-details {
     flex-wrap: wrap;
   }
+}
+@container transfers (width < 980px) {
+  .transfer-overview {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 14px 0;
+    padding-block: 14px;
+  }
+  .transfer-overview > * { padding-inline: 16px; }
+  .transfer-overview > .transfer-batch {
+    border-left: 0;
+    border-top: 1px solid var(--line);
+    padding-top: 12px;
+    grid-column: 1 / -1;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+  .transfer-batch small { grid-column: 1 / -1; }
+  .transfer-controls { flex-wrap: wrap; gap: 8px; }
+  .transfer-controls input { flex: 1 1 190px; min-width: min(180px, 100%); }
+  .transfer-controls .segments { max-width: 100%; }
+}
+@container transfers (width < 720px) {
+  .transfer-controls .segments { flex: 1 0 100%; }
+  .transfer-controls .ed-select { margin-left: 0; }
+  .transfer-controls input { max-width: none; }
+}
+@container transfers (width < 540px) {
+  .transfer-overview { grid-template-columns: minmax(0, 1fr); }
+  .transfer-overview > * + * { border-left: 0; border-top: 1px solid var(--line); padding-top: 12px; }
+  .transfer-overview > .transfer-batch { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }

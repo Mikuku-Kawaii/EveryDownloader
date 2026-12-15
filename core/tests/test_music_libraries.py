@@ -28,8 +28,11 @@ async def test_netease_task_refreshes_url_and_excludes_preview(tmp_path, respx_m
     cdn = "https://m1.music.126.net/"
     respx_mock.get(base + "search/get").respond(json={"code": 200, "result": {
         "songs": [{"id": i, "name": "同名歌曲"} for i in (11, 12, 13)]}})
-    respx_mock.get(base + "v3/song/detail").respond(json={"code": 200, "privileges": [
-        {"id": i, "st": 0, "dl": 128000 if i != 13 else 0} for i in (11, 12, 13)]})
+    respx_mock.get(base + "v3/song/detail").respond(json={
+        "code": 200,
+        "songs": [{"id": 11, "al": {"picUrl": "http://p1.music.126.net/demo/cover.jpg"}}],
+        "privileges": [{"id": i, "st": 0, "dl": 128000 if i != 13 else 0} for i in (11, 12, 13)],
+    })
 
     def player(request):
         """每次请求签发不同链接，第二首仅有试听权限。"""
@@ -48,7 +51,9 @@ async def test_netease_task_refreshes_url_and_excludes_preview(tmp_path, respx_m
             "category": "audio", "subtype": "album", "q": "歌曲", "provider": "netease"})).json()["items"]
         assert [r["metadata"]["access_mode"] for r in results] == ["download", "preview", "platform"]
         assert all(not any(r["download_payload"].values()) for r in results[1:])
+        from urllib.parse import unquote
         row = results[0]
+        assert "p1.music.126.net/demo/cover.jpg?param=400y400" in unquote(row["cover_url"] or "")
         assert row["download_payload"]["music_id"] == "11" and not row["download_payload"]["url"]
         task = (await api.post("/api/tasks", json={
             "title": row["title"], "category": "audio", "subtype": "single", "provider": "netease",
@@ -92,8 +97,13 @@ async def test_youtube_music_continuation_and_stable_song_links(respx_mock):
         first = "query" in body
         if not first:
             assert body["continuation"] == "next"
-        row = {"playlistItemData": {"videoId": "abcdefghijk" if first else "zyxwvutsrqp"}, "flexColumns": [
-            {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": "单曲"}]}}}]}
+        row = {
+            "playlistItemData": {"videoId": "abcdefghijk" if first else "zyxwvutsrqp"},
+            "thumbnail": {"musicThumbnailRenderer": {"thumbnail": {"thumbnails": [
+                {"url": "https://lh3.googleusercontent.com/demo=w120-h120-s-l90-rj"}
+            ]}}},
+            "flexColumns": [{"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": "单曲"}]}}}],
+        }
         block = {"contents": [{"musicResponsiveListItemRenderer": row}]}
         if first:
             block["continuations"] = [{"nextContinuationData": {"continuation": "next"}}]
@@ -131,6 +141,33 @@ async def test_tokyo_ignores_webpages_and_queries_history(respx_mock):
     items, status = await AnimeFeedProvider("tokyotosho", "Tokyo Toshokan", url, MediaCategory.ANIME).search("历史", {}, 1, AppSettings())
     assert route.calls.last.request.url.params["terms"] == "历史" and status.ok
     assert [i.download_payload.torrent_url for i in items] == ["https://nyaa.si/download/233.torrent"]
+
+
+async def test_dmhy_ignores_1byte_placeholder_size(respx_mock):
+    """动漫花园缺省 length=1 不应展示为 1 B。"""
+    url = "https://share.dmhy.org/topics/rss/sort_id/2/rss.xml"
+    respx_mock.get("https://share.dmhy.org/topics/rss/sort_id/2/rss.xml").respond(text="""<rss><channel>
+      <item><title>[Test] Demo - 01</title><enclosure url="magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567" length="1"/></item>
+    </channel></rss>""")
+    items, status = await AnimeFeedProvider("dmhy", "动漫花园", url, MediaCategory.ANIME).search("", {}, 1, AppSettings())
+    assert status.ok and len(items) == 1
+    assert items[0].size_bytes is None and items[0].size_text == ""
+
+
+async def test_youtube_music_upgrades_cover_resolution(respx_mock):
+    """YouTube Music 的 120px 缩略图自动升级为 544px 高清封面。"""
+    row = {
+        "playlistItemData": {"videoId": "abcdefghijk"},
+        "thumbnail": {"musicThumbnailRenderer": {"thumbnail": {"thumbnails": [
+            {"url": "https://lh3.googleusercontent.com/abc=w120-h120-s-l90-rj"}
+        ]}}},
+        "flexColumns": [{"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": "晴天"}]}}}],
+    }
+    respx_mock.post("https://music.youtube.com/youtubei/v1/search").respond(json={
+        "contents": [{"musicResponsiveListItemRenderer": row}]
+    })
+    items, status = await YoutubeMusicProvider().search("晴天", {"subtype": "single"}, 1, AppSettings())
+    assert status.ok and items[0].cover_url == "https://lh3.googleusercontent.com/abc=w544-h544-l90-rj"
 
 
 async def test_public_libraries_hide_private_and_bind_file_to_share(respx_mock):

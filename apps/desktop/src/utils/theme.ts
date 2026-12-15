@@ -27,7 +27,15 @@ export function applyThemePreference(pref: ThemePreference): 'light' | 'dark' {
   }
 
   const resolved = resolveTheme(pref);
-  document.documentElement.dataset.theme = resolved;
+  const root = document.documentElement;
+  const changed = root.dataset.theme && root.dataset.theme !== resolved;
+  if (changed) root.classList.add('ed-theme-switching');
+  root.dataset.theme = resolved;
+  if (changed && typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+    window.requestAnimationFrame(() => {
+      window.requestAnimationFrame(() => root.classList.remove('ed-theme-switching'));
+    });
+  }
   return resolved;
 }
 

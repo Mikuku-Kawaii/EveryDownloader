@@ -93,11 +93,14 @@ class YoutubeMusicProvider(CatalogProvider):
         duration = next((value for value in _values([columns, row.get("fixedColumns")], "text")
                          if isinstance(value, str) and re.fullmatch(r"(?:\d+:)?\d+:\d{2}", value)), None)
         covers = next(_values(row.get("thumbnail"), "thumbnails"), [])
+        raw_cover = covers[-1].get("url") if covers else None
+        if isinstance(raw_cover, str) and "googleusercontent.com" in raw_cover:
+            raw_cover = re.sub(r"=w\d+-h\d+[^&]*", "=w544-h544-l90-rj", raw_cover)
         url = "https://music.youtube.com/watch?v=" + video
         artist = "、".join(dict.fromkeys(artists))
         return MediaItem(id=item_id(self.name, video), provider=self.name, category=MediaCategory.AUDIO,
                          subtype=AudioSubtype.SINGLE, title=title, subtitle=artist, preferred_engine=self.preferred_engine,
-                         cover_url=covers[-1].get("url") if covers else None, quality_tags=["单曲"],
+                         cover_url=raw_cover, quality_tags=["单曲"],
                          metadata={"artist": artist, "duration_text": duration, "source_url": url,
                                    "access_mode": "platform" if platform_only else "download"},
                          download_payload={} if platform_only else {"url": url})

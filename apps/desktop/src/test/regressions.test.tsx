@@ -6,6 +6,11 @@ import { useAppStore } from '@/store/useAppStore';
 import { useMediaSearch } from '@/utils/useMediaSearch';
 import { clearAllViewCache, invalidateMusicSource } from '@/utils/viewCache';
 import { useDesktop } from '@/components/shell/useDesktop';
+import { OmniSearch } from '@/components/shell/OmniSearch';
+import { CoverImage } from '@/components/CoverImage';
+import { AudioStage } from '@/stages/AudioStage';
+import type { SearchResponse } from '@/types/api';
+import userEvent from '@testing-library/user-event';
 
 const state = useAppStore.getInitialState();
 
@@ -16,6 +21,27 @@ beforeEach(() => {
 });
 
 describe('缓存与桌面事件', () => {
+  it('切换代理和修改代理地址会重新请求当前来源，保存无关偏好不刷新', async () => {
+    const refreshProviders = vi.fn().mockResolvedValue(undefined);
+    useAppStore.setState({ backendOnline: true, refreshProviders });
+    const proxied = { ...state.settings, proxy_enabled: true, proxy_follow_system: true };
+    vi.spyOn(api, 'patchSettings')
+      .mockResolvedValueOnce(proxied)
+      .mockResolvedValue({ ...proxied, proxy_url: 'http://localhost:7890' });
+    const search = vi.spyOn(api, 'search').mockRejectedValue(new Error('请求超时'));
+    const { result } = renderHook(() => useMediaSearch({ category: 'anime', q: '测试' }, 'mikan', { enabled: true }));
+    await waitFor(() => expect(result.current.error?.message).toBe('请求超时'));
+    search.mockResolvedValue({ items: [], provider_status: {}, total: 0, page: 1, is_fallback: false });
+    await act(() => state.toggleProxyQuick());
+    await waitFor(() => expect(result.current.data?.items).toEqual([]));
+    expect(search).toHaveBeenLastCalledWith(expect.objectContaining({ provider: 'mikan', refresh: true }));
+    expect(result.current.error).toBeUndefined();
+    await act(async () => { await state.saveSettings({ ...useAppStore.getState().settings, proxy_url: 'http://localhost:7890' }); });
+    await act(async () => { await state.saveSettings({ ...useAppStore.getState().settings, max_concurrent_tasks: 5 }); });
+    expect(refreshProviders).toHaveBeenCalledTimes(2);
+    expect(search).toHaveBeenCalledTimes(3);
+  });
+
   it('内联查询条件和无关来源失效均不重试失败请求', async () => {
     const search = vi.spyOn(api, 'search').mockRejectedValue(new Error('暂时不可用'));
     const { result, rerender } = renderHook(() =>
@@ -83,6 +109,72 @@ describe('缓存与桌面事件', () => {
     callbacks[0]({ payload: null });
     expect(pauseAllTasks).toHaveBeenCalledOnce();
   });
+});
+
+it('按回车或点击搜索选项后都收起浮层，非搜索页草稿与首页隔离', async () => {
+  const user = userEvent.setup();
+  state.setActiveStage('anime');
+  render(<OmniSearch />);
+  const input = screen.getByRole('textbox');
+  expect(screen.getByText('动画')).toBeVisible();
+  await user.type(input, '葬送的芙莉莲{Enter}');
+  expect(screen.queryByText('在本页搜索')).toBeNull();
+  expect(useAppStore.getState().stageSubmittedQueries.anime).toBe('葬送的芙莉莲');
+  await user.click(input);
+  await user.click(screen.getByText('在本页搜索'));
+  expect(screen.queryByText('在首页融合搜索')).toBeNull();
+  await user.click(input);
+  await user.click(screen.getByText('在首页融合搜索'));
+  expect(useAppStore.getState().activeStage).toBe('home');
+  expect(input).not.toHaveFocus();
+  for (const page of ['settings', 'sniffer', 'transfers'] as const) {
+    act(() => state.setActiveStage(page));
+    expect(screen.getByText('全站')).toBeVisible();
+    expect(input).toHaveValue('');
+    await user.type(input, '临时搜索');
+    expect(useAppStore.getState().stageInputs.home).toBe('葬送的芙莉莲');
+  }
+  await user.keyboard('{Enter}');
+  expect(useAppStore.getState().activeStage).toBe('home');
+  expect(useAppStore.getState().stageSubmittedQueries.home).toBe('临时搜索');
+});
+
+it('音声聚合等待慢源时只显示骨架，缺少 yt-dlp 时仍允许手选 YouTube', async () => {
+  const engine = {
+    name: 'yt-dlp', display_name: 'yt-dlp', installed: false, version: null, path: null, latest_version: null,
+    role: '视频下载', update_available: false, hot_updatable: true, status_text: '未安装',
+  };
+  useAppStore.setState({ audioBranch: 'asmr', backendOnline: true, engines: [engine] });
+  vi.spyOn(api, 'musicAccount').mockResolvedValue({ nickname: '', status: 'signed_out', persistent: false });
+  let finish!: (data: SearchResponse) => void;
+  const pending = new Promise<SearchResponse>((resolve) => { finish = resolve; });
+  const search = vi.spyOn(api, 'search').mockImplementation(async ({ provider }) => {
+    if (provider === 'youtube_channels') return pending;
+    throw new Error('暂时不可用');
+  });
+  render(<AudioStage />);
+  await screen.findByText('网易云 · 未登录');
+  await waitFor(() => expect(useAppStore.getState().sourceReports.asmr_one?.ok).toBe(false));
+  expect(search.mock.calls.map(([params]) => params.provider)).toEqual(['asmr_one', 'youtube_channels']);
+  expect(screen.getByLabelText('正在加载封面')).toBeVisible();
+  expect(screen.queryByText(/当前来源均未能完成检索/)).toBeNull();
+  await act(async () => finish({ items: [], total: 0, is_fallback: false, page: 1, provider_status: {} }));
+  expect(await screen.findByText(/当前来源均未能完成检索/)).toBeVisible();
+  expect(screen.queryByLabelText('正在加载封面')).toBeNull();
+  fireEvent.click(screen.getByRole('combobox', { name: '筛选来源' }));
+  fireEvent.click(screen.getByRole('option', { name: 'YouTube' }));
+  await waitFor(() => expect(search).toHaveBeenCalledWith(expect.objectContaining({ provider: 'youtube' })));
+});
+
+it.each([
+  ['[喵萌奶茶屋] 【字幕组】（双语）… 葬送的芙莉莲', '葬'],
+  ['…【先行】 - [发布组] 《山海之间》', '山'],
+  ['(前缀) 「42」', '4'],
+  ['【标签】', '标'],
+  ['...！', '♪'],
+])('缺失封面时从「%s」提取可辨认的首字', (alt, expected) => {
+  render(<CoverImage alt={alt} src={null} />);
+  expect(screen.getByRole('img', { name: alt })).toHaveTextContent(expected);
 });
 
 it('提交英文解析枚举、强制刷新、精确文件和可空字幕字段', async () => {

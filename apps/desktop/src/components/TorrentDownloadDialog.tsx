@@ -11,6 +11,7 @@ import {
 import { formatBytes } from '@/utils/format';
 import { torrentCategory } from '@/utils/sniff';
 import { attachDialogLightDismissFallback } from '@/utils/dialogFallback';
+import { Select } from './ui/Select';
 
 interface SelectedTorrentFile {
   name: string;
@@ -374,28 +375,30 @@ export function TorrentDownloadDialog() {
           </label>
 
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
-            <label className="ml-field">
-              <span>下载引擎</span>
-              <select
-                value={engine}
-                onChange={(e) => setEngine(e.target.value as 'aria2' | 'qbit')}
-              >
-                <option value="aria2">aria2c（内置 / RPC）</option>
-                <option value="qbit">qBittorrent WebUI</option>
-              </select>
-            </label>
+            <div className="ml-field">
+              <label htmlFor="torrent-engine">下载引擎</label>
+              <Select
+                id="torrent-engine" ariaLabel="下载引擎" value={engine}
+                onChange={(value) => setEngine(value as 'aria2' | 'qbit')}
+                options={[
+                  { value: 'aria2', label: 'aria2c（内置 / RPC）' },
+                  { value: 'qbit', label: 'qBittorrent WebUI' },
+                ]}
+              />
+            </div>
 
-            <label className="ml-field">
-              <span>归档目录分类</span>
-              <select
-                value={category}
-                onChange={(e) => setCategory(e.target.value as MediaCategory)}
-              >
-                <option value="anime">动画（Anime）</option>
-                <option value="movie">影视（Movies）</option>
-                <option value="audio">音频（Audio）</option>
-              </select>
-            </label>
+            <div className="ml-field">
+              <label htmlFor="torrent-category">归档目录分类</label>
+              <Select
+                id="torrent-category" ariaLabel="归档目录分类" value={category}
+                onChange={(value) => setCategory(value as MediaCategory)}
+                options={[
+                  { value: 'anime', label: '动画（Anime）' },
+                  { value: 'movie', label: '影视（Movies）' },
+                  { value: 'audio', label: '音频（Audio）' },
+                ]}
+              />
+            </div>
           </div>
         </div>
 

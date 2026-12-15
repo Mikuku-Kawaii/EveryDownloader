@@ -8,6 +8,7 @@ import { CoverImage } from './CoverImage';
 import { EmptyState } from './ui/EmptyState';
 import { InlineAlert } from './ui/InlineAlert';
 import { openContextMenu } from './ui/ContextMenu';
+import { Select } from './ui/Select';
 
 export function Refresh({ busy, onClick }: { busy?: boolean; onClick: () => void }) {
   return (
@@ -33,37 +34,39 @@ export function SourcePicker({
   names?: Record<string, string>;
 }) {
   const snapshot = useAppStore((s) => s.providerHealthSnapshot);
-  const shortcuts = value === 'all' ? sources : [value, ...sources.filter((key) => key !== value)];
+  const keys = value === 'all' || sources.includes(value) ? sources : [value, ...sources];
+  const options = keys.map((key) => {
+    const status = statuses?.[key] ?? snapshot?.providers.find((p) => p.id === key);
+    return {
+      value: key,
+      label: names[key] || key,
+      tone: status?.status || (status && (status.ok ? 'healthy' : 'offline')),
+      badge: statuses?.[key]?.count?.toString(),
+      message: status?.message,
+    };
+  });
+  const selected = options.find((option) => option.value === value);
+  const shortcuts = selected ? [selected, ...options.filter((option) => option !== selected)] : options;
   return (
     <div className="source-picker">
       <div className="source-rail">
-        {shortcuts.slice(0, 5).map((key) => {
-          const status = statuses?.[key] ?? snapshot?.providers.find((p) => p.id === key);
-          return (
-            <button
-              key={key}
-              className="source-chip"
-              data-status={status?.status || (status && (status.ok ? 'healthy' : 'offline'))}
-              aria-pressed={key === value}
-              title={status?.message || names[key] || key}
-              onClick={() => change(value === key ? 'all' : key)}
-            >
-              <span>{names[key] || key}</span>
-            </button>
-          );
-        })}
-      </div>
-      <select aria-label="筛选来源" value={value} onChange={(e) => change(e.target.value)}>
-        <option value="all">{all}</option>
-        {!sources.includes(value) && value !== 'all' && (
-          <option value={value}>{names[value] || value}</option>
-        )}
-        {sources.map((key) => (
-          <option key={key} value={key}>
-            {names[key] || key}
-          </option>
+        {shortcuts.slice(0, 5).map(({ value: key, tone, message, label }) => (
+          <button
+            key={key}
+            className="source-chip"
+            data-status={tone}
+            aria-pressed={key === value}
+            title={message || label}
+            onClick={() => change(value === key ? 'all' : key)}
+          >
+            <span>{label}</span>
+          </button>
         ))}
-      </select>
+      </div>
+      <Select
+        size="sm" ariaLabel="筛选来源" value={value} onChange={change} align="end"
+        options={[{ value: 'all', label: all, badge: String(sources.length) }, ...options]}
+      />
     </div>
   );
 }

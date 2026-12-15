@@ -1,5 +1,5 @@
 import { useCallback, useState } from 'react';
-import { Download, ExternalLink, Film } from 'lucide-react';
+import { Download, ExternalLink } from 'lucide-react';
 import { api } from '@/api/client';
 import type { MediaItem } from '@/types/api';
 import { CoverImage } from '@/components/CoverImage';
@@ -7,7 +7,7 @@ import { FilterPopoverButton } from '@/components/FilterPopover';
 import { RowsSkeleton } from '@/components/Skeleton';
 import { SearchPages } from '@/components/SearchPages';
 import { InspectorPanel } from '@/components/ui/InspectorPanel';
-import { EmptyState } from '@/components/ui/EmptyState';
+import { Select } from '@/components/ui/Select';
 import { InlineAlert } from '@/components/ui/InlineAlert';
 import { QueryNotice, Refresh, SourcePicker, TorrentList } from '@/components/MediaTools';
 import { minimumSeeders, MOVIE_SOURCES, SOURCE_NAMES, useMediaSearch } from '@/utils/useMediaSearch';
@@ -209,28 +209,20 @@ export function MovieStage({ active = true }: { active?: boolean }) {
           <div className="line">
             <h2>影视资源</h2>
             <small className="grow">{items.length} 条结果</small>
-            <select
-              aria-label="电影排序"
+            {!item && !!items.length && <small className="muted push-hint">点击任意影片查看介绍与字幕</small>}
+            <Select
+              size="sm" ariaLabel="电影排序" align="end"
               value={sort}
-              onChange={(e) => setFilter('movie', { ...filters, sort: e.target.value })}
-            >
-              {['相关度', '做种数优先', '最新发布', '体积升序', '标题升序'].map((s) => (
-                <option key={s}>{s}</option>
-              ))}
-            </select>
+              onChange={(sort) => setFilter('movie', { ...filters, sort })}
+              options={['相关度', '做种数优先', '最新发布', '体积升序', '标题升序'].map((value) => ({ value, label: value }))}
+            />
           </div>
           <QueryNotice query={query} empty={!items.length} />
           {!items.length && query.loading && <RowsSkeleton />}
           {!!items.length && <TorrentList items={items} selected={selected} select={select} />}
           <SearchPages {...query} count={rows.length} />
         </div>
-        {item ? (
-          <Pairing key={item.id} active={active} item={item} close={() => select('')} />
-        ) : (
-          <InspectorPanel title="影片详情与字幕">
-            <EmptyState icon={Film} title="选择一部影片" description="查看影片介绍，匹配字幕或仅下载正片。" />
-          </InspectorPanel>
-        )}
+        {item && <Pairing key={item.id} active={active} item={item} close={() => select('')} />}
       </div>
     </section>
   );

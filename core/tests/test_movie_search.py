@@ -77,6 +77,20 @@ def test_explicit_movie_identity_and_remake_year():
     assert by_id.rank(film("Dune Part Two (2021)")) == 0
     assert not MovieLookup.from_query("沙丘（1984）", meta).rank(film("Dune (2021)"))
     assert MovieLookup.from_query("Blade Runner 2049", None).rank(film("Blade.Runner.2049.2017.1080p")) == 2
+    # 词边界、发布组后缀与非影视噪音过滤
+    assert MovieLookup.from_query("Dune", meta).rank(film("Zita Dans La Peau Dune Naturiste")) == 0
+    assert MovieLookup.from_query("Dune", meta).rank(film("Un film d'une vie 1080p")) == 0
+    assert MovieLookup.from_query("Inception", None).rank(film("12.Horas.BDRip.XviD.Dual.Audio-iNCEPTiON")) == 0
+    assert MovieLookup.from_query("Frieren", None).rank(film("[Cosplay] Frieren Photo Set 1080p")) == 0
+    # 已确认片名与 IMDb 编号以及非中日韩多语种片名保留准确匹配
+    assert MovieLookup.from_query("tt0295701", MovieMeta(title="xXx", original_title="xXx", imdb_id="tt0295701", year=2002)).rank(
+        film("xXx (2002) 1080p BluRay", "tt0295701"),
+    ) == 3
+    assert MovieLookup.from_query("xXx", None).rank(film("xXx (2002) 1080p BluRay")) == 2
+    assert MovieLookup.from_query("Аватар", None).rank(film("Аватар: Путь воды (2022) 1080p")) == 1
+    assert MovieLookup.from_query("Шрек 2", None).rank(film("Frozen 2 (2019) 1080p")) == 0
+    assert MovieLookup.from_query("Dune", None).rank(film("Frank Herbert - Dune (Books 1-6)")) == 0
+    assert MovieLookup.from_query("The Jungle Book", None).rank(film("The.Jungle.Book.2016.1080p.BluRay")) == 2
 
 
 @pytest.mark.asyncio

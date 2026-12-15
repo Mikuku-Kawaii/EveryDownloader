@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { ExternalLink, Eye, EyeOff, KeyRound, LogIn } from 'lucide-react';
 import { api } from '@/api/client';
 import type { CloudPlatformInfo } from '@/types/api';
+import { Select } from './ui/Select';
 import sites from '../../src-tauri/cloud-login-sites.json';
 
 
@@ -87,13 +88,14 @@ export function CloudAccountForm({ platform, platforms, onPlatformChange, onCanc
   return (
     <div className="engine-config-box cloud-account-form">
       <div className="engine-config-grid">
-        <label className="ml-field">
-          <span>网盘平台</span>
-          <select value={platform.key} onChange={(event) => onPlatformChange(event.target.value)} disabled={!!busy}>
-            {platforms.filter((item) => item.supports_accounts !== false).map((item) =>
-              <option key={item.key} value={item.key}>{item.label}</option>)}
-          </select>
-        </label>
+        <div className="ml-field">
+          <label htmlFor="cloud-platform">网盘平台</label>
+          <Select
+            id="cloud-platform" ariaLabel="网盘平台" value={platform.key} onChange={onPlatformChange} disabled={!!busy}
+            options={platforms.filter((item) => item.supports_accounts !== false)
+              .map((item) => ({ value: item.key, label: item.label }))}
+          />
+        </div>
         <label className="ml-field">
           <span>账号别名（可选）</span>
           <input value={name} onChange={(event) => setName(event.target.value)} placeholder="例如：工作账号" disabled={!!busy} />

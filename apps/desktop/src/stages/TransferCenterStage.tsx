@@ -16,6 +16,7 @@ import { openContextMenu } from '@/components/ui/ContextMenu';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { InlineAlert } from '@/components/ui/InlineAlert';
 import { ProgressBar } from '@/components/ui/ProgressBar';
+import { Select } from '@/components/ui/Select';
 import type { DownloadTask, TaskStatus } from '@/types/api';
 import { formatBytes, formatEta, formatSpeed } from '@/utils/format';
 
@@ -294,19 +295,13 @@ export function TransferCenterStage({ active = true }: { active?: boolean }) {
             </button>
           ))}
         </div>
-        <select
-          className="push"
-          aria-label="任务分类"
-          value={category}
-          onChange={(e) => setCategory(e.target.value)}
-        >
-          <option value="">全部分类</option>
-          {Object.entries(categories).map(([key, label]) => (
-            <option key={key} value={key}>
-              {label}
-            </option>
-          ))}
-        </select>
+        <Select
+          size="sm" className="push" ariaLabel="任务分类" value={category} onChange={setCategory}
+          options={[
+            { value: '', label: '全部分类' },
+            ...Object.entries(categories).map(([value, label]) => ({ value, label })),
+          ]}
+        />
         <input
           type="search"
           value={term}

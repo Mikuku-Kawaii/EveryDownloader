@@ -1185,3 +1185,138 @@ async def test_default_subtitles_search_respects_circuit_breaker(config, respx_m
         third = (await client.get("/api/subtitles/search", params={"q": "Dune3", "imdb_id": "tt15239678"})).raise_for_status().json()
         assert third["provider_status"]["xunlei_sub"]["status"] == "circuit_open"
         assert sum(1 for c in respx_mock.calls if "shoulei" in str(c.request.url)) == 2
+
+
+@pytest.mark.asyncio
+async def test_audio_cross_source_dedup_and_downloadable_priority(config):
+    """音频聚合检索对跨源同名曲目去重，优先保留可直下原版而非试听/Live 翻唱。"""
+    from app.core.models import AudioSubtype
+    from app.providers.base import BaseProvider, ProviderRegistry
+
+    class AudioSrc(BaseProvider):
+        supported_categories = [MediaCategory.AUDIO]
+        preferred_engine = EngineType.HTTP_TREE
+
+        def __init__(self, name, rows):
+            self.name = name
+            self.display_name = name
+            self._rows = rows
+
+        async def search(self, query, filters, page, settings):
+            return self._rows, ProviderHealth(ok=True, count=len(self._rows))
+
+    registry = ProviderRegistry()
+    registry.register(AudioSrc("netease", [
+        MediaItem(id="n1", provider="netease", category=MediaCategory.AUDIO, subtype=AudioSubtype.SINGLE,
+                  title="晴天 (Live)", subtitle="周杰伦", preferred_engine=EngineType.HTTP_TREE,
+                  metadata={"artist": "周杰伦", "access_mode": "platform"}),
+        MediaItem(id="n2", provider="netease", category=MediaCategory.AUDIO, subtype=AudioSubtype.SINGLE,
+                  title="晴天", subtitle="周杰伦", preferred_engine=EngineType.HTTP_TREE,
+                  metadata={"artist": "周杰伦", "access_mode": "platform"}),
+    ]))
+    registry.register(AudioSrc("youtube_music", [
+        MediaItem(id="y1", provider="youtube_music", category=MediaCategory.AUDIO, subtype=AudioSubtype.SINGLE,
+                  title="晴天", subtitle="周杰伦", preferred_engine=EngineType.YTDLP,
+                  metadata={"artist": "周杰伦", "access_mode": "download"},
+                  download_payload={"url": "https://music.youtube.com/watch?v=abcdefghijk"}),
+    ]))
+
+    async with open_api(create_app(config, providers=registry)) as client:
+        res = (await client.get("/api/search", params={"category": "audio", "q": "晴天"})).raise_for_status().json()
+        titles = [item["title"] for item in res["items"]]
+        assert titles == ["晴天", "晴天 (Live)"]
+        assert res["items"][0]["provider"] == "youtube_music"
+        assert res["items"][0]["metadata"]["access_mode"] == "download"
+
+
+@pytest.mark.asyncio
+async def test_audio_same_provider_and_albums_not_collapsed_and_unified_timeout_isolated(config, monkeypatch):
+    """同源专辑/播客与不同版本的单曲不被误合并；融合搜索超时不污染普通搜索缓存且不卡死半开探活。"""
+    from app.api import cloud_routes, search_routes
+    from app.core.models import AudioSubtype, CloudResourceHit, CloudSearchResponse
+    from app.providers.base import BaseProvider, ProviderRegistry
+
+    release = asyncio.Event()
+
+    class SlowSingleSource(BaseProvider):
+        supported_categories = [MediaCategory.AUDIO]
+        preferred_engine = EngineType.HTTP_TREE
+        name = "netease"
+        display_name = "网易云音乐"
+
+        async def search(self, query, filters, page, settings):
+            if query == "慢源测试":
+                await release.wait()
+            rows = [
+                MediaItem(id="s1", provider="netease", category=MediaCategory.AUDIO, subtype=AudioSubtype.SINGLE,
+                          title="同名词", subtitle="歌手甲", preferred_engine=EngineType.HTTP_TREE,
+                          metadata={"artist": "歌手甲", "access_mode": "download"}),
+                MediaItem(id="s2", provider="netease", category=MediaCategory.AUDIO, subtype=AudioSubtype.ALBUM,
+                          title="同名词", subtitle="歌手甲", preferred_engine=EngineType.HTTP_TREE,
+                          metadata={"artist": "歌手甲", "access_mode": "platform"}),
+            ]
+            return rows, ProviderHealth(ok=True, count=len(rows))
+
+    class SecondAudioSource(BaseProvider):
+        supported_categories = [MediaCategory.AUDIO]
+        preferred_engine = EngineType.YTDLP
+        name = "youtube_music"
+        display_name = "YouTube Music"
+
+        async def search(self, query, filters, page, settings):
+            return [
+                MediaItem(id="y1", provider="youtube_music", category=MediaCategory.AUDIO, subtype=AudioSubtype.SINGLE,
+                          title="同名词", subtitle="歌手甲", preferred_engine=EngineType.YTDLP,
+                          metadata={"artist": "歌手甲", "access_mode": "platform"}),
+            ], ProviderHealth(ok=True, count=1)
+
+    registry = ProviderRegistry()
+    registry.register(SlowSingleSource())
+    registry.register(SecondAudioSource())
+    monkeypatch.setattr(search_routes, "_search_public_library_group", lambda *a, **kw: asyncio.sleep(0, result=([], ProviderHealth(ok=True))))
+
+    orig_run_cat = search_routes._run_category_search
+
+    async def fast_unified_cat(request, services, **kwargs):
+        if kwargs.get("source_timeout") is not None:
+            kwargs["source_timeout"] = 0.05
+        return await orig_run_cat(request, services, **kwargs)
+
+    monkeypatch.setattr(search_routes, "_run_category_search", fast_unified_cat)
+
+    async with open_api(create_app(config, providers=registry)) as client:
+        # 1. 同源同名 Single 与 Album 以及跨源降级版本处理
+        res = (await client.get("/api/search", params={"category": "audio", "q": "同名词"})).raise_for_status().json()
+        assert [(i["provider"], i["subtype"]) for i in res["items"]] == [("netease", "single"), ("netease", "album")]
+
+        # 2. 融合搜索外部超时后，不污染共享任务：释放后普通搜索仍能拿回完整结果
+        uni = (await client.get("/api/search/unified", params={"q": "慢源测试"})).raise_for_status().json()
+        assert uni["provider_status"]["netease"]["error_code"] == "TIMEOUT"
+        release.set()
+        normal = (await client.get("/api/search", params={"category": "audio", "q": "慢源测试", "provider": "netease"})).raise_for_status().json()
+        assert normal["provider_status"]["netease"]["ok"] is True
+        assert len(normal["items"]) == 2
+
+        # 3. 云端聚合目录刷新超时时仍回退历史缓存而非返回空集
+        first_call = True
+
+        async def fake_search_library(settings, lib, q=""):
+            nonlocal first_call
+            if lib == "modelscope":
+                if not first_call:
+                    await asyncio.sleep(0.5)
+                return CloudSearchResponse(items=[CloudResourceHit(
+                    id="ms-1", title="Qwen2.5", platform="modelscope", platform_label="ModelScope",
+                    url="https://modelscope.cn/models/Qwen/Qwen2.5",
+                )])
+            return CloudSearchResponse(items=[])
+
+        monkeypatch.setattr(cloud_routes, "search_library", fake_search_library)
+        monkeypatch.setattr(cloud_routes, "load_catalog", lambda *a, **kw: asyncio.sleep(0, result=cloud_routes.CloudCatalogResponse()))
+        orig_lib = cloud_routes._library
+        monkeypatch.setattr(cloud_routes, "_library", lambda s, st, r, p, kw="", *, timeout=0.05: orig_lib(s, st, r, p, kw, timeout=0.05))
+        cat1 = (await client.get("/api/cloud/resources/catalog")).raise_for_status().json()
+        assert len(cat1["popular"]) == 1
+        first_call = False
+        cat2 = (await client.get("/api/cloud/resources/catalog", params={"refresh": "true"})).raise_for_status().json()
+        assert cat2["is_fallback"] is True and len(cat2["popular"]) == 1

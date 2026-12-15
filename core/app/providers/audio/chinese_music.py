@@ -38,13 +38,32 @@ def _media_url(value, domains):
     return None
 
 
-async def _netease_access(get, ids):
-    """同时读取逐曲下载权限和公开音频，排除下架曲目与试听片段。"""
+def _netease_cover_url(raw: object) -> str | None:
+    """规范网易云专辑封面为 HTTPS 并限制缩略图尺寸，降低大图加载耗时。"""
+    if not isinstance(raw, str):
+        return None
+    url = _media_url(raw.strip(), ("music.126.net", "music.163.com"))
+    if not url:
+        return None
+    if "?" not in url:
+        return f"{url}?param=400y400"
+    return url
+
+
+async def _netease_access_and_covers(get, ids):
+    """同时读取逐曲下载权限、公开音频和专辑封面，排除下架曲目与试听片段。"""
     rights, media = await asyncio.gather(
         _json(get, _NET + "v3/song/detail", {"c": json.dumps([{"id": int(key)} for key in ids])}),
         _json(get, _NET + "song/enhance/player/url", {"ids": json.dumps(list(map(int, ids))), "br": 128000}),
     )
     privileges = {str(row["id"]): row for row in rights.get("privileges") or []}
+    covers: dict[str, str] = {}
+    for song in rights.get("songs") or []:
+        if not isinstance(song, dict) or not song.get("id"):
+            continue
+        album_obj = song.get("al") or song.get("album") or {}
+        if isinstance(album_obj, dict) and (pic := _netease_cover_url(album_obj.get("picUrl"))):
+            covers[str(song["id"])] = pic
     access = {}
     for row in media.get("data") or []:
         key = str(row.get("id"))
@@ -56,6 +75,12 @@ async def _netease_access(get, ids):
             access[key] = ("preview", None, None)
         elif right.get("st") == 0 and (right.get("dl") or 0) > 0 and row.get("type") == "mp3":
             access[key] = ("download", url, "mp3")
+    return access, covers
+
+
+async def _netease_access(get, ids):
+    """兼容原有权限查询调用，仅返回逐曲下载权限映射。"""
+    access, _ = await _netease_access_and_covers(get, ids)
     return access
 
 
@@ -199,9 +224,14 @@ class ChineseMusicProvider(CatalogProvider):
         if not songs:
             return []
         # 权限服务单独失败时，仍可从检索结果打开准确的歌曲原页。
+        netease_covers: dict[str, str] = {}
         try:
-            access = await _netease_access(get, songs) if net else await _qq_audio(
-                get, [key for key, row in songs.items() if _qq_allowed(row.get("pay") or {})])
+            if net:
+                access, netease_covers = await _netease_access_and_covers(get, songs)
+            else:
+                access = await _qq_audio(
+                    get, [key for key, row in songs.items() if _qq_allowed(row.get("pay") or {})],
+                )
         except SOURCE_ERRORS as exc:
             reader.warnings.append(failure_message(exc))
             access = {}
@@ -222,7 +252,7 @@ class ChineseMusicProvider(CatalogProvider):
             mode, _, ext = access.get(key, ("platform", None, None))
             if not title or not audio_matches(filters, " ".join(filter(None, (title, artists, album_name, ext)))):
                 continue
-            cover = album.get("picUrl") if net else None
+            cover = (_netease_cover_url(album.get("picUrl")) or netease_covers.get(key)) if net else None
             if not net and re.fullmatch(r"[A-Za-z0-9]+", row.get("albummid") or ""):
                 cover = f"https://y.gtimg.cn/music/photo_new/T002R300x300M000{row['albummid']}.jpg"
             source = f"https://music.163.com/song?id={key}" if net else f"https://y.qq.com/n/ryqq/songDetail/{key}"
