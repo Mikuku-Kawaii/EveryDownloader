@@ -27,8 +27,13 @@ class _AudioCoverEntry(BaseModel):
 
     url: str | None = None
 _FORMAT_GROUP = re.compile(
-    r"(?:[\s/+&,.-]|FLAC|MP3|APE|ALAC|AAC|WAV|Hi[ -]?Res|WEB|(?:\d+\s*)?CD(?:\s*\d+)?|"
-    r"Disc\s*\d+|\d+(?:\.\d+)?[ -]*(?:bits?|kHz|kbps|K))+",
+    r"(?:[\s/+&,.-]|FLAC|MP3|APE|ALAC|AAC|WAV|Hi[ -]?Res|WEB(?:[ -]?DL)?|CDRip|"
+    r"Lossless|ReMix|V0|(?:\d+\s*)?CD(?:\s*\d+)?|Disc\s*\d+|"
+    r"\d+(?:\.\d+)?[ -]*(?:bits?|kHz|kbps|K))+",
+    re.I,
+)
+_NOISE_SUFFIX = re.compile(
+    r"(?:\b(?:FLAC|MP3|320\s*kbps|V0|Lossless|WEB(?:[ -]?DL)?|CDRip|24bit|16bit|CUE|Booklet)\b)+",
     re.I,
 )
 _SOUNDTRACK = re.compile(
@@ -45,6 +50,7 @@ def _album_term(title: str) -> str:
         r"[(（]([^()（）]*)[)）]",
         lambda match: " " if _FORMAT_GROUP.fullmatch(match[1]) else match[0], term,
     )
+    term = _NOISE_SUFFIX.sub(" ", term)
     term = re.sub(r"\s+[-–—]\s+", " ", term)
     return " ".join(term.split()).strip(" -–—")
 

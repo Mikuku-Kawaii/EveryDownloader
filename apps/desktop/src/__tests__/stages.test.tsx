@@ -620,3 +620,37 @@ it('首页今日放送点击番剧卡片时携带卡片信息跳转到动画二�
   expect(state.animeMode).toBe('wall');
   expect(state.pendingBangumi).toEqual({ card, source: 'bangumi' });
 });
+
+it('网盘目录页渲染去重后的层级面包屑，当前目录置为不可重复点击状态且上级可跳转', async () => {
+  const url = 'https://pan.quark.cn/s/demo-crumbs';
+  initial.setPendingCloudShare({ url, passcode: '' });
+  vi.spyOn(api, 'listCloudAccounts').mockResolvedValue({ items: [] });
+  const parse = vi
+    .spyOn(api, 'parseCloudShare')
+    .mockResolvedValue({
+      ok: true,
+      share_title: 'GTA6 PC版本(2)',
+      folder_id: 'sub-1',
+      share_url: url,
+      platform: 'quark',
+      platform_label: '夸克网盘',
+      passcode: '',
+      requires_account: false,
+      breadcrumbs: [
+        { id: '0', name: 'GTA6 PC版本(2)' },
+        { id: 'sub-1', name: 'GTA6PC启动器' },
+      ],
+      message: null,
+      items: [],
+    });
+
+  render(<LinkSnifferStage />);
+  const nav = await screen.findByRole('navigation', { name: '目录层级' });
+  expect(within(nav).queryAllByText('GTA6 PC版本(2)')).toHaveLength(0);
+  const rootBtn = within(nav).getByRole('button', { name: '根目录' });
+  const currentSpan = within(nav).getByText('GTA6PC启动器').closest('[aria-current="page"]');
+  expect(currentSpan).toBeTruthy();
+
+  fireEvent.click(rootBtn);
+  await waitFor(() => expect(parse).toHaveBeenCalledWith(expect.objectContaining({ folder_id: '', save_history: false })));
+});

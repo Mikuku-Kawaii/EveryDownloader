@@ -53,10 +53,11 @@ _SNAPSHOT = (
 
 
 def _movie_title(title: str) -> tuple[str, str]:
-    """提取干净片名和发行年份，剥离季集标签与编码后缀以准确匹配封面。"""
+    """提取干净片名和发行年份，剥离发布组、季集标签与编码后缀以准确匹配封面。"""
+    title = re.sub(r"^(?:\s*[\[【][^\]】]{1,32}[\]】])+", " ", title)
     title = re.sub(r"[._]+", " ", title)
     title = re.sub(r"[\[(]((?:19|20)\d{2})[\])]", r" \1 ", title)
-    title = re.sub(r"\[[^\]]*\]|\([^)]*\)", " ", title)
+    title = re.sub(r"\[[^\]]*\]|【[^】]*】|\([^)]*\)", " ", title)
     title = _RELEASE_TAG.split(title, maxsplit=1)[0]
     title = _EPISODE_TAG.split(title, maxsplit=1)[0]
     year = ""
@@ -141,6 +142,20 @@ async def _movie_poster(
                         poster = (image.get("medium") or image.get("original")) if isinstance(image, dict) else None
                         if isinstance(poster, str) and poster.startswith(("https://", "http://")):
                             return poster, matched_imdb or valid_imdb
+        except Exception:
+            pass
+    if title:
+        try:
+            it_res = await client.get(
+                "https://itunes.apple.com/search",
+                params={"term": f"{title} {year}".strip(), "media": "movie", "limit": 1},
+            )
+            if it_res.status_code == 200:
+                rows = it_res.json().get("results") or []
+                if rows and isinstance(rows[0], dict):
+                    art = rows[0].get("artworkUrl100")
+                    if isinstance(art, str) and art.startswith(("https://", "http://")):
+                        return re.sub(r"/\d+x\d+bb\.[^/?#]+", "/600x600bb.jpg", art), matched_imdb
         except Exception:
             pass
     if matched_imdb:

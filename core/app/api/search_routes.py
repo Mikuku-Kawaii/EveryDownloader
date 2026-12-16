@@ -8,8 +8,11 @@ import re
 from collections.abc import Awaitable, Callable
 from time import monotonic
 from typing import Annotated, Any, Literal, TypeVar
+from urllib.parse import quote
 
+import httpx
 from fastapi import APIRouter, Depends, Query, Request
+from pydantic import BaseModel
 
 from app.api.deps import ApiError, Services, require_token
 from app.api.proxy_routes import _proxied_cover
@@ -36,7 +39,8 @@ from app.core.models import (
     SubtitleSearchResponse,
     UnifiedSearchResponse,
 )
-from app.providers import BaseProvider
+from app.providers import BaseProvider, build_http_client
+from app.providers.audio.nyaa_audio import _fill_covers as _fill_audio_covers
 from app.providers.cloud.platforms import PLATFORMS
 from app.providers.cloud.public_libraries import LIBRARIES, search_library
 from app.providers.movie import search_all_subtitles
@@ -289,6 +293,119 @@ def _fill_anime_covers_from_cache(services: Services, items: list[MediaItem]) ->
                 break
 
 
+class _AnimeCoverEntry(BaseModel):
+    """缓存番剧标题对应封面，避免重复远程检索。"""
+
+    url: str | None = None
+
+
+_ANIME_BRACKETS = re.compile(r"\[[^\]]*\]|【[^】]*】|\([^)]*\)|（[^）]*）")
+_ANIME_EP_SUFFIX = re.compile(
+    r"(?:\s*[-–—~]\s*\d{1,3}(?:v\d)?\b|\bEP?\d{1,3}\b|第\s*\d{1,3}\s*[话集話]).*$",
+    re.I,
+)
+
+
+def _clean_anime_terms(title: str) -> list[str]:
+    """从动漫发行标题中剥离字幕组、集数与封装标签，提取 1~2 个候选番名。"""
+    cleaned = _ANIME_BRACKETS.sub(" ", title)
+    cleaned = _ANIME_EP_SUFFIX.sub("", cleaned)
+    terms: list[str] = []
+    for part in re.split(r"\s*/\s*|\s*｜\s*", cleaned):
+        text = " ".join(part.split()).strip(" -–—~·:：")
+        if len(text) >= 2 and text not in terms:
+            terms.append(text)
+    return terms[:2]
+
+
+async def _fetch_anime_cover(client: httpx.AsyncClient, terms: list[str]) -> str | None:
+    """依次查询 Bangumi.tv 动画条目与 AniList GraphQL 获取封面。"""
+    for term in terms:
+        try:
+            resp = await client.get(
+                f"https://api.bgm.tv/search/subject/{quote(term, safe='')}",
+                params={"type": 2, "responseGroup": "small"},
+            )
+            if resp.status_code == 200:
+                rows = resp.json().get("list") or []
+                for row in rows:
+                    if not isinstance(row, dict):
+                        continue
+                    images = row.get("images") or {}
+                    if isinstance(images, dict):
+                        for size in ("large", "common", "medium"):
+                            img = images.get(size)
+                            if isinstance(img, str) and img.startswith(("https://", "http://")):
+                                return ("https://" + img[7:]) if img.startswith("http://") else img
+        except (httpx.HTTPError, ValueError, TypeError, AttributeError):
+            pass
+    for term in terms:
+        try:
+            gql = await client.post(
+                "https://graphql.anilist.co",
+                json={
+                    "query": "query ($s: String) { Media(search: $s, type: ANIME) { coverImage { large medium } } }",
+                    "variables": {"s": term},
+                },
+            )
+            if gql.status_code == 200:
+                media = (gql.json().get("data") or {}).get("Media") or {}
+                img = media.get("coverImage") or {}
+                cover = img.get("large") or img.get("medium")
+                if isinstance(cover, str) and cover.startswith("https://"):
+                    return cover
+        except (httpx.HTTPError, ValueError, TypeError, AttributeError):
+            pass
+    return None
+
+
+async def _fill_anime_covers_remote(
+    items: list[MediaItem], settings: AppSettings, cache: Any, *, max_groups: int = 10,
+) -> None:
+    """对仍缺封面的前几组动漫条目异步补全 Bangumi/AniList 封面，严格限流超时。"""
+    groups: dict[str, tuple[list[str], list[MediaItem]]] = {}
+    for item in [entry for entry in items if not entry.cover_url][:24]:
+        terms = _clean_anime_terms(item.title)
+        if not terms:
+            continue
+        key = _norm_key(terms[0])
+        if len(key) < 2:
+            continue
+        cached = cache.get("anime-cover", api_cache_key(settings, key)) if cache is not None else None
+        if isinstance(cached, _AnimeCoverEntry):
+            item.cover_url = cached.url
+            continue
+        if key in groups or len(groups) < max_groups:
+            groups.setdefault(key, (terms, []))[1].append(item)
+    if not groups:
+        return
+
+    slots = asyncio.Semaphore(4)
+    try:
+        async with asyncio.timeout(4.5), build_http_client(settings, timeout=4.5) as client:
+            async def resolve_group(key: str, terms: list[str], target_items: list[MediaItem]) -> None:
+                """单组检索失败时静默返回，绝不阻塞搜索主流程。"""
+                async with slots:
+                    cover = await _fetch_anime_cover(client, terms)
+                if cache is not None:
+                    cache.set(
+                        "anime-cover",
+                        api_cache_key(settings, key),
+                        _AnimeCoverEntry(url=cover),
+                        ttl_seconds=1800,
+                    )
+                if cover:
+                    for entry in target_items:
+                        entry.cover_url = cover
+
+            await asyncio.gather(
+                *(resolve_group(k, t, grp) for k, (t, grp) in groups.items()),
+                return_exceptions=True,
+            )
+    except (TimeoutError, httpx.HTTPError, httpx.InvalidURL, ValueError):
+        pass
+
+
 async def _run_category_search(
     request: Request,
     services: Services,
@@ -382,6 +499,12 @@ async def _run_category_search(
     elif category == MediaCategory.ANIME and any(not item.cover_url for item in raw_items):
         raw_items = [item.model_copy(deep=True) for item in raw_items]
         _fill_anime_covers_from_cache(services, raw_items)
+        if any(not item.cover_url for item in raw_items[:24]):
+            await _fill_anime_covers_remote(raw_items, settings, services.api_cache)
+    elif category == MediaCategory.AUDIO and any(not item.cover_url for item in raw_items[:24]):
+        copied_audio = [item.model_copy(deep=True) for item in raw_items[:24]]
+        await _fill_audio_covers(copied_audio, settings, services.api_cache)
+        raw_items[:24] = copied_audio
 
     items: list[MediaItem] = []
     seen_ids: set[str] = set()

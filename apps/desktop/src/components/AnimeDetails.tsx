@@ -151,34 +151,32 @@ export function AnimeDetails({
                 {card?.updated_today && <span className="mini-tag success-text">今日更新</span>}
                 {detail && (
                   <small className="muted">
-                    {detail.subgroups.length} 个字幕组 · {detail.torrents.length} 条可用资源
+                    {detail.subgroups.length} 个字幕组 · {detail.torrents.length} 条资源
                   </small>
                 )}
+                {card?.update_text && <small className="muted selectable">· {card.update_text}</small>}
               </div>
               <h2 className="anime-hero-title selectable">{displayTitle}</h2>
-              {card?.update_text && <small className="muted selectable">{card.update_text}</small>}
 
               <div className="anime-rss-strip">
-                <div className="stack-xs grow">
-                  <div className="line">
-                    <Rss size={15} className="warning-text" />
-                    <strong>RSS 自动追番</strong>
-                    <span className="mini-tag">{chosen ? chosen.name : '全部字幕组'}</span>
-                    <small className="muted">每 {interval} 分钟同步</small>
-                  </div>
+                <div className="line wrap anime-rss-meta">
+                  <Rss size={14} className="warning-text" />
+                  <strong>RSS 追番</strong>
+                  <span className="mini-tag">{chosen ? chosen.name : '全部字幕组'}</span>
+                  <small className="muted">每 {interval} 分钟同步</small>
                   <small className="muted">
-                    包含规则　<code>{include || '不限'}</code>
+                    规则 <code>{include || '不限'}</code>
                   </small>
                 </div>
                 <div className="actions anime-rss-actions">
                   {feed && (
                     <button className="ml-button sm" onClick={() => void copyText(feed)}>
-                      <Copy size={14} />
+                      <Copy size={13} />
                       复制 RSS
                     </button>
                   )}
-                  <button disabled={!detail || !feed || subscribed || busy} className="ml-button primary" onClick={subscribe}>
-                    <Rss size={14} />
+                  <button disabled={!detail || !feed || subscribed || busy} className="ml-button primary sm" onClick={subscribe}>
+                    <Rss size={13} />
                     {subscribed ? '已订阅' : chosen ? '一键订阅该字幕组 RSS' : '订阅全部字幕组 RSS'}
                   </button>
                 </div>

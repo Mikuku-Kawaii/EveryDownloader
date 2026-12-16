@@ -55,6 +55,9 @@ class LibriVoxProvider(CatalogProvider):
             lang = str(book.get("language") or "").strip()
             total_time = str(book.get("totaltime") or "").strip() or None
             rss_url = http_url("https://librivox.org/", book.get("url_rss"))
+            ia_url = str(book.get("url_iarchive") or "")
+            ia_match = re.search(r"/details/([^/?#]+)", ia_url) or re.search(r"/download/([^/?#]+)/", zip_url)
+            cover_url = f"https://archive.org/services/img/{ia_match[1]}" if ia_match else None
             subtitle = " · ".join(filter(None, (author_name or "LibriVox", lang, total_time)))
             items.append(MediaItem(
                 id=item_id(self.name, bid),
@@ -63,6 +66,7 @@ class LibriVoxProvider(CatalogProvider):
                 subtype=AudioSubtype.ASMR,
                 title=title,
                 subtitle=subtitle,
+                cover_url=cover_url,
                 cover_word=title[:14],
                 cover_theme=_COVER_THEMES[int(bid) % len(_COVER_THEMES)] if bid.isdigit() else "sand",
                 quality_tags=["ZIP", "MP3"] + ([lang] if lang else []),

@@ -144,7 +144,10 @@ export function sourceFailure(data?: SearchResponse) {
   if (!failed.length) return '';
   const hasHealthy = failed.length < statuses.length;
   const surfaced = hasHealthy
-    ? failed.filter(([key, status]) => status.status !== 'auth_required' && key !== 'slskd')
+    ? failed.filter(
+        ([key, status]) =>
+          status.status !== 'auth_required' && !['slskd', 'khinsider', 'zimuku', 'opensubtitles'].includes(key),
+      )
     : failed;
   if (!surfaced.length) return '';
   const names = surfaced.map(([key]) => SOURCE_NAMES[key] || key).join('、');

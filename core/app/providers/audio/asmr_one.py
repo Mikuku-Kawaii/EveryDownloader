@@ -18,7 +18,12 @@ from app.providers.runtime import build_health
 from app.providers.streaming.sniffer import YOUTUBE_VIDEO_ID, has_asmr_hint, ytdlp_info
 from . import SourceUnavailable, duration_text, failure_message, http_url, item_id
 
-MIRRORS = ("https://api.asmr-200.com/api", "https://api.asmr.one/api")
+MIRRORS = (
+    "https://api.asmr-200.com/api",
+    "https://api.asmr.one/api",
+    "https://api.asmr-300.com/api",
+    "https://api.asmr-100.com/api",
+)
 _COVER_THEMES = ("plum", "slate", "sage", "stone", "sand")
 SAMPLE_WORK = {
     "id": 1184290,
@@ -171,10 +176,10 @@ def track_groups(nodes: list, base: str) -> list[AsmrTrackGroup]:
 
 
 async def api_json(client, path: str, expected: type, params=None):
-    """依次访问主站和备用 API，保留最终的访问错误。"""
+    """依次访问主站和备用 API，限定单镜像超时并保留最终错误。"""
     for index, base in enumerate(MIRRORS):
         try:
-            response = await client.get(base + path, params=params)
+            response = await client.get(base + path, params=params, timeout=6.0)
             response.raise_for_status()
             data = response.json()
             if not isinstance(data, expected) or (expected is dict and "error" in data):
