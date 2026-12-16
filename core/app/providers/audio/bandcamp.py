@@ -78,6 +78,9 @@ class BandcampProvider(AlbumProvider):
             return items, build_health(
                 ok=False, count=len(items), status="offline", is_fallback=True, message=failure_message(exc),
             )
+        clean_query = query.strip()
+        if not clean_query:
+            return items, build_health(ok=True, count=len(items), status="healthy")
         return items, build_health(
             ok=True,
             count=len(items),

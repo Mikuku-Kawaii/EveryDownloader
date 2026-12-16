@@ -464,3 +464,43 @@ async def test_public_libraries_2026_and_cloud_debrand(respx_mock):
     with pytest.raises(Exception) as exc_info:
         await load_catalog(SETTINGS, refresh=False)
     assert "文析" not in str(exc_info.value) and "聚合公开网盘" in str(exc_info.value)
+
+
+async def test_librivox_cover_bandcamp_healthy_and_anime_cover_enrichment(respx_mock):
+    """验证 LibriVox IA 封面提取、Bandcamp 默认发现页健康态及动漫/音频封面远程补全。"""
+    from app.api.search_routes import _fill_anime_covers_remote
+    from app.core.cache import ApiResponseCache
+    from app.core.models import EngineType, MediaCategory, MediaItem
+    from app.providers.audio.bandcamp import BandcampProvider
+    from app.providers.audio.new_sources import LibriVoxProvider
+
+    respx_mock.get("https://librivox.org/api/feed/audiobooks").respond(json={"books": [{
+        "id": "55",
+        "title": "Dune Read",
+        "url_zip_file": "https://archive.org/download/dune_book_55/dune.zip",
+        "url_iarchive": "https://archive.org/details/dune_book_55",
+        "language": "English",
+    }]})
+    lv_items, lv_health = await LibriVoxProvider().search("", {"subtype": AudioSubtype.ASMR}, 1, SETTINGS)
+    assert lv_health.ok and lv_items[0].cover_url == "https://archive.org/services/img/dune_book_55"
+
+    respx_mock.post("https://bandcamp.com/api/discover/1/discover_web").respond(json={
+        "results": [{"title": "Moonlight", "band_name": "Kana", "item_url": "https://kana.bandcamp.com/album/moonlight"}],
+    })
+    bc_items, bc_browse = await BandcampProvider().search("", {}, 1, SETTINGS)
+    assert len(bc_items) == 1 and bc_browse.status == "healthy" and bc_browse.message is None
+    _, bc_kw = await BandcampProvider().search("electronic", {}, 1, SETTINGS)
+    assert bc_kw.status == "degraded"
+
+    respx_mock.get("https://api.bgm.tv/search/subject/Frieren").respond(json={
+        "list": [{"id": 10, "images": {"large": "http://lain.bgm.tv/pic/frieren.jpg"}}],
+    })
+    anime_item = MediaItem(
+        id="n-1",
+        provider="nyaa",
+        category=MediaCategory.ANIME,
+        title="[SubsPlease] Frieren - 01 (1080p) [ABC12345].mkv",
+        preferred_engine=EngineType.ARIA2,
+    )
+    await _fill_anime_covers_remote([anime_item], SETTINGS, ApiResponseCache())
+    assert anime_item.cover_url == "https://lain.bgm.tv/pic/frieren.jpg"

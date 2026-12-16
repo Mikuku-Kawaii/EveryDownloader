@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Bookmark, Copy, Download, File, Folder, FolderOpen } from 'lucide-react';
+import { Bookmark, ChevronRight, Copy, Download, File, Folder, FolderOpen } from 'lucide-react';
 import { api } from '@/api/client';
 import { useAppStore } from '@/store/useAppStore';
 import type { CloudFileEntry, CloudParseResponse, ExtractedCloudLink } from '@/types/api';
@@ -81,6 +81,22 @@ export function CloudDirectory({
     void parse(pending.url, pending.passcode || '', '');
   }, [pending, active, parse, setPendingCloudShare]);
   const platform = folder?.platform || candidate?.platform;
+  const crumbs = (() => {
+    const trail: { id: string; name: string; isRoot?: boolean }[] = [{ id: '', name: '根目录', isRoot: true }];
+    if (!folder) return trail;
+    const seen = new Set<string>(['']);
+    for (let i = 0; i < folder.breadcrumbs.length; i += 1) {
+      const b = folder.breadcrumbs[i];
+      if (!b.id || seen.has(b.id)) continue;
+      if (i === 0 && (b.id === '0' || b.id === '/' || b.id === 'root' || b.name === folder.share_title)) {
+        seen.add(b.id);
+        continue;
+      }
+      seen.add(b.id);
+      trail.push({ id: b.id, name: b.name });
+    }
+    return trail;
+  })();
   const visible = (folder?.items || []).filter(
     (f) => (!type || f.file_type === type) && f.name.toLowerCase().includes(term.trim().toLowerCase()),
   );
@@ -280,17 +296,34 @@ function stripSensitiveHeaders(headers?: Record<string, string>) {
                 复制链接
               </button>
             </div>
-            <nav className="chips" aria-label="目录层级">
-              <button disabled={resolving} onClick={() => visit('')}>
-                根目录
-              </button>
-              {folder.breadcrumbs
-                .filter((b) => b.id)
-                .map((b) => (
-                  <button key={b.id} disabled={resolving} onClick={() => visit(b.id)}>
-                    {b.name}
-                  </button>
-                ))}
+            <nav className="cloud-breadcrumbs" aria-label="目录层级">
+              <ol>
+                {crumbs.map((crumb, idx) => {
+                  const current = idx === crumbs.length - 1;
+                  return (
+                    <li key={`${crumb.id || 'root'}-${idx}`}>
+                      {idx > 0 && <ChevronRight size={13} className="crumb-sep" aria-hidden="true" />}
+                      {current ? (
+                        <span className="crumb-current" aria-current="page" title={crumb.name}>
+                          {crumb.isRoot && <FolderOpen size={13} aria-hidden="true" />}
+                          <span className="ellipsis">{crumb.name}</span>
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          className="crumb-link"
+                          disabled={resolving}
+                          title={crumb.name}
+                          onClick={() => visit(crumb.id)}
+                        >
+                          {crumb.isRoot && <FolderOpen size={13} aria-hidden="true" />}
+                          <span className="ellipsis">{crumb.name}</span>
+                        </button>
+                      )}
+                    </li>
+                  );
+                })}
+              </ol>
             </nav>
             <div className="line wrap">
               <input

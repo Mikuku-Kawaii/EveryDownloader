@@ -84,7 +84,7 @@ it('同步原生托盘的五个事件，快速变速时仅提交最终提示', a
   ]);
 });
 
-it('多源检索忽略可选未配置的 Soulseek 告警，全军覆没时保留提示', () => {
+it('多源检索忽略可选未配置的 Soulseek 与永久反爬的 KHInsider 告警，全军覆没时保留提示', () => {
   const baseStatus = {
     ok: true, count: 1, status: 'healthy' as const, error_code: null, latency_ms: 100,
     cached: false, is_fallback: false, cooldown_until: null, message: null,
@@ -94,6 +94,7 @@ it('多源检索忽略可选未配置的 Soulseek 告警，全军覆没时保留
     provider_status: {
       netease: baseStatus,
       slskd: { ...baseStatus, ok: false, count: 0, status: 'auth_required', message: '未配置 slskd API 密钥' },
+      khinsider: { ...baseStatus, ok: false, count: 0, status: 'blocked', message: 'KHInsider 已熔断' },
     },
   })).toBe('');
   expect(sourceFailure({
