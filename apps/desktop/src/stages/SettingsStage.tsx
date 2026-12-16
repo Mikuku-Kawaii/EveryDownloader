@@ -350,7 +350,7 @@ export function SettingsStage({ active = true }: { active?: boolean }) {
         </div>
       </aside>
       <div className="settings-main">
-        <div className="work-body stack" key={page}>
+        <div className="work-body stack view-swap-enter" key={page}>
           <div className="line">
             <h2 className="grow">{sections[page][0]}</h2>
             {page === 'network' && detectButton}

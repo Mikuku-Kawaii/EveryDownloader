@@ -138,7 +138,7 @@ export function AudioStage({ active = true }: { active?: boolean }) {
         />
       </div>
       <div className="split-view">
-        <div className="work-body stack">
+        <div className="work-body stack view-swap-enter" key={branch}>
           <div className="line">
             <h2>{titles[branch]}</h2>
             <small>{items.length} 部作品</small>

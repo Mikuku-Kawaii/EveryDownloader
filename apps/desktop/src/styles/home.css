@@ -54,6 +54,7 @@
   min-width: 0;
   text-align: left;
   font-size: 12px;
+  transition: color var(--dur-fast) var(--ease), transform var(--dur-instant) var(--ease);
 }
 .home-posters > button:hover {
   color: var(--accent-text);
@@ -63,14 +64,36 @@
   container-type: inline-size;
   display: block;
   position: relative;
-  border-radius: 8px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--edge);
   aspect-ratio: 2 / 3;
   overflow: hidden;
   margin-bottom: 6px;
   background: var(--l3);
+  transition:
+    transform var(--dur-normal) var(--ease),
+    box-shadow var(--dur-normal) var(--ease),
+    border-color var(--dur-fast) var(--ease);
 }
 .home-posters > button:hover > span {
-  outline: 2px solid var(--accent);
+  border-color: var(--accent);
+  transform: translateY(-2px);
+  box-shadow: 0 0 0 1.5px var(--accent), var(--shadow-card-hover);
+}
+.home-posters > button:hover .art-cover-img.is-loaded {
+  transform: scale(1.045);
+}
+.home-posters > button:active {
+  transform: scale(0.98);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .home-posters > button:nth-child(-n + 5) {
+    animation: ed-card-enter 230ms var(--ease) backwards;
+  }
+  .home-posters > button:nth-child(2) { animation-delay: 24ms; }
+  .home-posters > button:nth-child(3) { animation-delay: 48ms; }
+  .home-posters > button:nth-child(4) { animation-delay: 72ms; }
+  .home-posters > button:nth-child(5) { animation-delay: 96ms; }
 }
 .dashboard-panel {
   display: grid;
@@ -154,6 +177,7 @@
   gap: 14px;
   padding: 8px 0;
   min-width: 0;
+  transition: background-color var(--dur-fast) var(--ease);
 }
 .activity-row > span:nth-child(2) {
   display: grid;
@@ -209,9 +233,28 @@
   min-height: 54px;
   color: var(--sub);
   font-size: 12px;
+  transition:
+    transform var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease),
+    background-color var(--dur-fast) var(--ease),
+    box-shadow var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease);
+}
+.explore-links button:hover {
+  border-color: var(--selection-border);
+  color: var(--ink);
+  transform: translateY(-2px);
+  box-shadow: inset 0 1px var(--surface-sheen), var(--shadow-soft);
+}
+.explore-links button:active {
+  transform: scale(0.98);
 }
 .explore-links svg {
   color: var(--accent-text);
+  transition: transform var(--dur-fast) var(--ease);
+}
+.explore-links button:hover svg {
+  transform: scale(1.08);
 }
 .result-row button.grow {
   text-align: left;

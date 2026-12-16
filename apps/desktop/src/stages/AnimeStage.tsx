@@ -148,7 +148,7 @@ export function AnimeStage({ active = true }: { active?: boolean }) {
         )}
       </div>
       {mode === 'wall' && (
-        <div className="split-view">
+        <div className="split-view view-swap-enter">
           <div className="work-body stack">
             <div className="line">
               <h2>{day === today ? '今日放送' : day === 'all' ? '番剧放送' : days[day as keyof typeof days]}</h2>
@@ -205,7 +205,7 @@ export function AnimeStage({ active = true }: { active?: boolean }) {
         </div>
       )}
       {mode === 'seeds' && (
-        <div className="work-body stack">
+        <div className="work-body stack view-swap-enter">
           <h2>聚合种子表</h2>
           <QueryNotice query={seeds} empty={!items.length} />
           {seeds.loading && !items.length ? <RowsSkeleton /> : !!items.length && <TorrentList items={items} />}
