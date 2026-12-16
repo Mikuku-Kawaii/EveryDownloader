@@ -155,7 +155,7 @@
   .transfer-controls .segments { max-width: 100%; }
 }
 @container transfers (width < 720px) {
-  .transfer-controls .segments { flex: 1 0 100%; }
+  .transfer-controls .segments { flex: 0 1 auto; width: fit-content; max-width: 100%; }
   .transfer-controls .ed-select { margin-left: 0; }
   .transfer-controls input { max-width: none; }
 }

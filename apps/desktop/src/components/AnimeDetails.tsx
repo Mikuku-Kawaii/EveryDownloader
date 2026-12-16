@@ -4,6 +4,7 @@ import { api } from '@/api/client';
 import { useAppStore } from '@/store/useAppStore';
 import type { BangumiCard } from '@/types/api';
 import { useViewQuery } from '@/utils/useViewQuery';
+import { loadView } from '@/utils/viewCache';
 import { copyText } from '@/utils/media';
 import { formatDateTime } from '@/utils/format';
 import { CoverImage } from './CoverImage';
@@ -13,6 +14,13 @@ import { Select } from './ui/Select';
 import { InlineAlert } from './ui/InlineAlert';
 import { ConfirmDialog } from './ui/ConfirmDialog';
 import { EmptyState } from './ui/EmptyState';
+
+/** 悬停或按下番剧卡片时预取详情数据，命中统一缓存以缩短二级界面开启延迟。 */
+export function prefetchBangumiDetail(id: string, source?: string): void {
+  if (!id || !useAppStore.getState().backendOnline) return;
+  const key = 'anime:detail:' + (source || 'auto') + ':' + id;
+  void loadView(key, (refresh) => api.bangumiDetail(id, refresh, source)).catch(() => {});
+}
 
 export function AnimeDetails({
   id,

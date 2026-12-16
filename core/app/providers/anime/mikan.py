@@ -23,6 +23,8 @@ from app.providers.base import BaseProvider, build_http_client
 
 _SITE = "https://mikanani.me"
 _SITES = ("https://mikanani.me", "https://mikanime.tv")
+_PREFERRED_SITE: dict[tuple[bool, str], str] = {}
+_HEDGE_DELAY_SEC = 2.5
 _SNAPSHOT = (
     ("dandadan", "[ANi] 胆大党 / Dandadan - 08 [1080P][Baha][WEB-DL][AAC AVC][CHT]", "486 MiB", 912, "fri"),
     ("dungeon-meshi", "[桜都字幕组] 迷宫饭 / Dungeon Meshi [01-24][1080p][简体内嵌]", "11.8 GiB", 318, "thu"),
@@ -136,9 +138,9 @@ class MikanProvider(BaseProvider):
             effective_settings = settings or AppSettings()
             try:
                 page, site, _ = await _read_page_with_fallback(
-                    f"/Home/Bangumi/{bangumi_id}", effective_settings, timeout=12.0,
+                    f"/Home/Bangumi/{bangumi_id}", effective_settings, timeout=15.0,
                 )
-                return _parse_detail(page, detail, site)
+                return await asyncio.to_thread(_parse_detail, page, detail, site)
             except (httpx.HTTPError, ValueError) as exc:
                 detail.is_fallback = True
                 detail.message = _reason(exc)
@@ -270,27 +272,75 @@ def _home_cards(page: BeautifulSoup, site: str = _SITE) -> list[BangumiCard]:
 async def _read_page_with_fallback(
     path: str, settings: AppSettings, *, params: dict[str, Any] | None = None, timeout: float = 10.0,
 ) -> tuple[BeautifulSoup, str, AppSettings]:
-    """带主备镜像切换的页面读取；严格遵守用户代理设置。"""
-    candidates: list[tuple[str, AppSettings]] = [(site, settings) for site in _SITES]
+    """带首选镜像记忆与错峰竞速的页面读取；严格遵守用户代理设置，快站直接命中不重复请求备站。"""
+    pref_key = (bool(settings.proxy_enabled), settings.active_proxy_url or "")
+    preferred = _PREFERRED_SITE.get(pref_key)
+    ordered_sites = (
+        [preferred, *(s for s in _SITES if s != preferred)]
+        if preferred in _SITES
+        else list(_SITES)
+    )
 
-    last_exc: Exception | None = None
-    for site, cfg in candidates:
+    async def probe_site(site: str) -> tuple[BeautifulSoup, str, AppSettings]:
+        """向单个 Mikan 镜像请求页面并在独立上下文内关闭连接。"""
+        async with build_http_client(settings, timeout=timeout) as client:
+            page = await _read_page(client, path, site=site, params=params)
+            return page, site, settings
+
+    def is_retryable(exc: BaseException) -> bool:
+        """仅对网络/超时或 5xx 临时错误回退备站；4xx 与人机校验错误直接向上传递。"""
+        if isinstance(exc, _PageError):
+            return False
+        if isinstance(exc, httpx.HTTPStatusError):
+            return exc.response.status_code in (500, 502, 503, 504)
+        return isinstance(exc, httpx.HTTPError)
+
+    if len(ordered_sites) == 1:
+        res = await probe_site(ordered_sites[0])
+        _PREFERRED_SITE[pref_key] = res[1]
+        return res
+
+    primary = asyncio.create_task(probe_site(ordered_sites[0]))
+    try:
+        done, _ = await asyncio.wait({primary}, timeout=_HEDGE_DELAY_SEC)
+        if primary in done:
+            try:
+                res = primary.result()
+                _PREFERRED_SITE[pref_key] = res[1]
+                return res
+            except Exception as exc:
+                if not is_retryable(exc):
+                    raise
+                res = await probe_site(ordered_sites[1])
+                _PREFERRED_SITE[pref_key] = res[1]
+                return res
+
+        secondary = asyncio.create_task(probe_site(ordered_sites[1]))
+        pending = {primary, secondary}
+        last_exc: Exception | None = None
         try:
-            async with build_http_client(cfg, timeout=timeout) as client:
-                page = await _read_page(client, path, site=site, params=params)
-                return page, site, cfg
-        except _PageError:
-            raise
-        except httpx.HTTPStatusError as exc:
-            last_exc = exc
-            if exc.response.status_code in (500, 502, 503, 504):
-                continue
-            raise
-        except httpx.HTTPError as exc:
-            last_exc = exc
-            continue
-    assert last_exc is not None
-    raise last_exc
+            while pending:
+                finished, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+                for task in finished:
+                    try:
+                        res = task.result()
+                        _PREFERRED_SITE[pref_key] = res[1]
+                        return res
+                    except Exception as exc:
+                        if not is_retryable(exc):
+                            raise
+                        last_exc = exc
+            assert last_exc is not None
+            raise last_exc
+        finally:
+            for rest in pending:
+                rest.cancel()
+            await asyncio.gather(*pending, return_exceptions=True)
+    except BaseException:
+        if not primary.done():
+            primary.cancel()
+            await asyncio.gather(primary, return_exceptions=True)
+        raise
 
 
 def _feed(bangumi_id: str, subgroup_id: str = "") -> str:

@@ -192,12 +192,20 @@ button.grow {
   margin-left: auto;
 }
 .segments {
+  display: inline-flex;
+  width: fit-content;
+  max-width: 100%;
+  align-self: flex-start;
   gap: 2px;
   padding: 3px;
   border-radius: 10px;
   background: var(--seg-track-bg);
   border: 0;
   box-shadow: inset 0 1px 2px var(--line);
+}
+.stage-toolbar .segments,
+.line > .segments {
+  align-self: center;
 }
 .segments button {
   border: 0;
@@ -273,6 +281,7 @@ button.grow {
 }
 .stage-toolbar .days {
   margin: auto;
+  align-self: center;
 }
 .days button {
   padding: 3px 8px;
@@ -1167,11 +1176,12 @@ nav.inline-switch {
 .cloud-breadcrumbs {
   display: flex;
   align-items: center;
+  width: fit-content;
+  max-width: 100%;
   min-width: 0;
-  padding: 6px 10px;
-  border-radius: var(--radius-md);
-  background: var(--l2);
-  border: 1px solid var(--line);
+  padding: 0;
+  background: transparent;
+  border: 0;
 }
 .cloud-breadcrumbs ol {
   display: flex;
