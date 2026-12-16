@@ -384,3 +384,51 @@ async def test_subtitle_aggregation_continues_after_empty_result(monkeypatch):
         result = await search_all_subtitles(_DUNE, _IMDB, "all", None, _SETTINGS)
     assert not result.is_fallback and result.total == 0 and result.items == []
     assert result.provider_status["subhd"].ok and result.provider_status["xunlei_sub"].ok
+
+
+async def test_movie_4k_and_remux_quality_routing_across_providers():
+    """空词选择 4K / 4K REMUX 时应向 TPB、YTS、Knaben 与 Torrents-CSV 下推对应检索。"""
+    from app.providers.movie.catalogs import KnabenProvider, TorrentsCsvProvider, YtsProvider
+
+    tpb = TpbProvider()
+    yts = YtsProvider()
+    knaben = KnabenProvider()
+    tcsv = TorrentsCsvProvider()
+
+    with respx.mock as mock:
+        top211 = mock.get("https://apibay.org/precompiled/data_top100_211.json").respond(json=[
+            {"id": "10", "name": "Blade.Runner.2049.2017.2160p.UHD.BluRay.x265", "info_hash": _HASH, "size": "25000000000", "seeders": "120", "added": "1700000000"},
+        ])
+        q_remux = mock.get("https://apibay.org/q.php", params={"q": "2160p remux", "cat": "200"}).respond(json=[
+            {"id": "11", "name": "Oppenheimer.2023.2160p.UHD.BluRay.REMUX.DV", "info_hash": _HASH, "size": "65000000000", "seeders": "88", "added": "1700000000"},
+        ])
+        yts_4k = mock.get("https://movies-api.accel.li/api/v2/list_movies.json").respond(json={
+            "status": "ok",
+            "data": {"movies": [{"title_long": "Interstellar (2014)", "imdb_code": "tt0816692", "torrents": [
+                {"hash": _HASH, "quality": "2160p", "type": "web", "video_codec": "x265", "size_bytes": 5_000_000_000, "seeds": 90},
+            ]}]},
+        })
+        knaben_route = mock.post("https://api.knaben.org/v1").respond(json={"hits": [
+            {"title": "Dune.Part.Two.2024.2160p.UHD.BluRay.REMUX.HEVC", "category": "Movies UHD", "hash": _HASH, "bytes": 70_000_000_000, "seeders": 64, "date": "2024-05-01T00:00:00Z"},
+        ]})
+        tcsv_route = mock.get("https://torrents-csv.com/service/search").respond(json={"torrents": [
+            {"name": "Matrix.1999.2160p.REMUX.HEVC", "infohash": _HASH, "size_bytes": 48_000_000_000, "seeders": 50, "created_unix": 1700000000},
+        ]})
+        mock.get("https://apibay.org/q.php").mock(side_effect=AssertionError("unexpected query"))
+        mock.get("https://v3.sg.media-imdb.com/suggestion/x/Blade%20Runner%202049.json").respond(json={"d": []})
+        mock.get("https://v3.sg.media-imdb.com/suggestion/x/Oppenheimer.json").respond(json={"d": []})
+        mock.get("https://api.tvmaze.com/singlesearch/shows").respond(404)
+        mock.get("https://itunes.apple.com/search").respond(json={"results": []})
+
+        tpb_4k, _ = await tpb.search("", {"quality": "4K"}, 1, _SETTINGS)
+        tpb_remux, _ = await tpb.search("", {"quality": "4K REMUX"}, 1, _SETTINGS)
+        yts_items, _ = await yts.search("", {"quality": "4K WEB-DL"}, 1, _SETTINGS)
+        knaben_items, _ = await knaben.search("", {"quality": "4K REMUX"}, 1, _SETTINGS)
+        tcsv_items, _ = await tcsv.search("", {"quality": "4K REMUX"}, 1, _SETTINGS)
+
+    assert top211.called and len(tpb_4k) == 1
+    assert q_remux.called and len(tpb_remux) == 1
+    assert yts_4k.called and yts_4k.calls.last.request.url.params["quality"] == "2160p" and len(yts_items) == 1
+    assert "4K WEB-DL" in yts_items[0].quality_tags
+    assert knaben_route.called and '"2160p remux"' in knaben_route.calls.last.request.content.decode("utf-8") and len(knaben_items) == 1
+    assert tcsv_route.called and tcsv_route.calls.last.request.url.params["q"] == "2160p remux" and len(tcsv_items) == 1

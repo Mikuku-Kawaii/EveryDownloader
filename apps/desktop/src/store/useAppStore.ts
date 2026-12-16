@@ -180,10 +180,11 @@ interface AppState {
   pauseTask: (id: string) => Promise<void>;
   resumeTask: (id: string) => Promise<void>;
   retryTask: (id: string) => Promise<void>;
-  deleteTask: (id: string) => Promise<void>;
+  deleteTask: (id: string, deleteFiles?: boolean) => Promise<void>;
   pauseAllTasks: () => Promise<void>;
   resumeAllTasks: () => Promise<void>;
   clearCompletedTasks: () => Promise<void>;
+  clearFailedTasks: () => Promise<void>;
   clearInactiveTasks: (deleteFiles: boolean) => Promise<void>;
 
   loadInitialData: (signal: AbortSignal) => Promise<void>;
@@ -235,6 +236,21 @@ interface AppState {
 
 let toastSeq = 0;
 let providerRequest = 0;
+const DELETED_TOMBSTONE_MS = 15_000;
+const deletedTaskTombstones = new Map<string, number>();
+
+function markTasksDeleted(ids: string[]) {
+  const expiresAt = Date.now() + DELETED_TOMBSTONE_MS;
+  for (const id of ids) deletedTaskTombstones.set(id, expiresAt);
+}
+
+function isTaskRecentlyDeleted(id: string): boolean {
+  const now = Date.now();
+  for (const [key, exp] of deletedTaskTombstones) {
+    if (exp <= now) deletedTaskTombstones.delete(key);
+  }
+  return deletedTaskTombstones.has(id);
+}
 
 /** 客户端记录完整设置时可能已清过缓存，避免同一次代理切换重复拉取。 */
 function refreshProxyViews(generation: number) {
@@ -317,7 +333,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   rssList: [],
 
   settings: DEFAULT_SETTINGS,
-  appVersion: '1.0.0',
+  appVersion: '1.0.1',
   updateInfo: null,
   updateDownload: null,
   systemProxyAddress: null,
@@ -435,20 +451,27 @@ export const useAppStore = create<AppState>((set, get) => ({
       },
     })),
 
-  applyTasksSnapshot: (tasks, summary) => set({ tasks, taskSummary: summary }),
+  applyTasksSnapshot: (tasks, summary) => {
+    const filtered = tasks.filter((t) => !isTaskRecentlyDeleted(t.id));
+    set({ tasks: filtered, taskSummary: summary });
+  },
 
-  upsertTask: (task, summary) =>
+  upsertTask: (task, summary) => {
+    if (isTaskRecentlyDeleted(task.id)) return;
     set((s) => {
       const idx = s.tasks.findIndex((t) => t.id === task.id);
       const next = idx >= 0 ? s.tasks.map((t) => (t.id === task.id ? task : t)) : [task, ...s.tasks];
       return { tasks: next, taskSummary: summary };
-    }),
+    });
+  },
 
-  removeTaskFromState: (taskId, summary) =>
+  removeTaskFromState: (taskId, summary) => {
+    markTasksDeleted([taskId]);
     set((s) => ({
       tasks: s.tasks.filter((t) => t.id !== taskId),
       taskSummary: summary,
-    })),
+    }));
+  },
 
   syncOfflineTasks: async () => {
     const { wsConnected, tasks } = get();
@@ -464,6 +487,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   enqueueTask: async (req) => {
     try {
       const created = await api.createTask(req);
+      deletedTaskTombstones.delete(created.id);
       set((s) => ({
         tasks: [created, ...s.tasks.filter((t) => t.id !== created.id)],
       }));
@@ -513,11 +537,12 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
-  deleteTask: async (id) => {
+  deleteTask: async (id, deleteFiles = false) => {
     try {
-      await api.deleteTask(id);
+      await api.deleteTask(id, deleteFiles);
+      markTasksDeleted([id]);
       set((s) => ({ tasks: s.tasks.filter((t) => t.id !== id) }));
-      get().showToast('已移除下载任务');
+      get().showToast(deleteFiles ? '已移除任务并清理临时文件' : '已移除下载任务');
       void get().syncOfflineTasks();
     } catch (err) {
       get().showToast(err instanceof Error ? err.message : '删除失败', 'error');
@@ -546,7 +571,11 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   clearCompletedTasks: async () => {
     try {
+      const removedIds = get()
+        .tasks.filter((t) => t.status === 'completed' || t.status === 'cancelled')
+        .map((t) => t.id);
       const res = await api.clearCompletedTasks();
+      markTasksDeleted(removedIds);
       set((s) => ({
         tasks: s.tasks.filter((t) => t.status !== 'completed' && t.status !== 'cancelled'),
       }));
@@ -556,10 +585,39 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
+  clearFailedTasks: async () => {
+    const targets = get().tasks.filter((t) => t.status === 'failed' || t.status === 'cancelled');
+    if (!targets.length) {
+      get().showToast('没有可清理的失败或取消记录');
+      return;
+    }
+    try {
+      const results = await Promise.allSettled(targets.map((t) => api.deleteTask(t.id, true).then(() => t.id)));
+      const deletedIds = results
+        .filter((r): r is PromiseFulfilledResult<string> => r.status === 'fulfilled')
+        .map((r) => r.value);
+      if (!deletedIds.length) {
+        get().showToast('清理失败记录时出现异常，请重试', 'error');
+        return;
+      }
+      const deletedSet = new Set(deletedIds);
+      markTasksDeleted(deletedIds);
+      set((s) => ({ tasks: s.tasks.filter((t) => !deletedSet.has(t.id)) }));
+      get().showToast(`已清理 ${deletedIds.length} 条失败或未完成任务`, 'success');
+      void get().syncOfflineTasks();
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : '清理失败任务时出错', 'error');
+    }
+  },
+
   clearInactiveTasks: async (deleteFiles) => {
     try {
-      const res = await api.clearInactiveTasks(deleteFiles);
       const activeSet = new Set(['downloading', 'resolving', 'postprocessing']);
+      const removedIds = get()
+        .tasks.filter((t) => !activeSet.has(t.status))
+        .map((t) => t.id);
+      const res = await api.clearInactiveTasks(deleteFiles);
+      markTasksDeleted(removedIds);
       set((s) => ({
         tasks: s.tasks.filter((t) => activeSet.has(t.status)),
       }));
@@ -591,7 +649,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       applyAccentPreference(settings.accent);
       set({
         backendOnline: true,
-        appVersion: health.version || '1.0.0',
+        appVersion: health.version || '1.0.1',
         settings,
         themePref: settings.theme,
         resolvedTheme: resolved,

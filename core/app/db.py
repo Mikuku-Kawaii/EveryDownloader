@@ -538,15 +538,16 @@ class Database:
             ),
         )
 
-    async def update_task(self, task: DownloadTask) -> None:
-        """保存任务进度和状态，保留创建时的下载参数。"""
+    async def update_task(self, task: DownloadTask) -> bool:
+        """保存任务进度和状态，保留创建时的下载参数；任务已不存在时返回 False。"""
         columns = _TASK_COLUMNS[1:]
         values = self._task_column_values(task)
         assignments = ", ".join(f"{column} = ?" for column in columns)
-        await self._execute(
+        updated = await self._execute(
             f"UPDATE tasks SET {assignments} WHERE id = ?",
             (*(values[column] for column in columns), task.id),
         )
+        return updated > 0
 
     async def get_task(self, task_id: str) -> DownloadTask | None:
         """按 ID 读取一个任务。"""

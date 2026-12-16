@@ -1,9 +1,9 @@
 import { useAppStore } from '@/store/useAppStore';
 import { useCallback, useEffect, useState } from 'react';
 import { api } from '@/api/client';
-import type { MediaItem, SearchResponse } from '@/types/api';
+import type { MediaItem, ProviderHealth, SearchResponse } from '@/types/api';
 import { isDownloadableMedia } from './media';
-import { loadView, viewKey } from './viewCache';
+import { loadView, viewGeneration, viewKey } from './viewCache';
 import { useViewQuery } from './useViewQuery';
 
 export const SOURCE_NAMES: Record<string, string> = {
@@ -222,75 +222,221 @@ function combine(results: SearchResponse[], page: number, sort: unknown): Search
   };
 }
 
-/** 单源与聚合视图共享逐页缓存，慢源在返回时补入当前查询。 */
+interface PagedPool {
+  batches: Map<number, SearchResponse[]>;
+  nextUpstreamPage: number;
+  exhausted: boolean;
+  combined: SearchResponse;
+}
+
+const pagedPools = new Map<string, PagedPool>();
+const MAX_POOLS = 20;
+const MAX_REFILL_BATCHES = 3;
+
+function rememberPool(key: string, pool: PagedPool): void {
+  pagedPools.delete(key);
+  pagedPools.set(key, pool);
+  if (pagedPools.size > MAX_POOLS) {
+    const oldest = pagedPools.keys().next().value;
+    if (oldest !== undefined) pagedPools.delete(oldest);
+  }
+}
+
+export interface PagedSearchResponse extends SearchResponse {
+  pool_total?: number;
+  has_next?: boolean;
+}
+
+/** 单源与聚合视图共享逐页缓存；传入 pageSize 时启用固定条数聚合分页池。 */
 export function useMediaSearch(
   params: Parameters<typeof api.search>[0],
   sources: string,
-  options: { enabled: boolean; retryKey?: number; refreshKey?: number },
+  options: { enabled: boolean; retryKey?: number; refreshKey?: number; pageSize?: number },
 ) {
   const signature = JSON.stringify(params, Object.keys(params).sort());
   const scope = viewKey(signature, sources, options.retryKey);
+  const pageSize = options.pageSize && options.pageSize > 0 ? options.pageSize : undefined;
   const [cursor, setCursor] = useState({ scope, page: 1 });
   const page = cursor.scope === scope ? cursor.page : 1;
   useEffect(() => {
     setCursor((previous) => (previous.scope === scope ? previous : { scope, page: 1 }));
   }, [scope]);
   const setPage = (next: number) => setCursor({ scope, page: Math.max(1, next) });
-  const key = viewKey('media-search', signature, page, sources);
+  const key = viewKey('media-search', signature, page, sources, pageSize ?? 0);
+  const poolKey = viewKey('media-pool', viewGeneration(), scope, pageSize ?? 0);
   const load = useCallback(
-    async (refresh: boolean, publish: (data: SearchResponse) => void) => {
-      const params = JSON.parse(signature) as Parameters<typeof api.search>[0];
+    async (refresh: boolean, publish: (data: PagedSearchResponse) => void): Promise<PagedSearchResponse> => {
+      const parsed = JSON.parse(signature) as Parameters<typeof api.search>[0];
       const names = sources.split(',');
-      const get = (source: string, force: boolean) =>
-        api.search({ ...params, provider: source, page, refresh: force || undefined });
-      if (names.length === 1) return combine([await get(names[0], refresh)], page, params.sort);
-      const parts = new Map<string, SearchResponse>();
-      const snapshot = () =>
-        combine(
-          names.flatMap((name) => (parts.has(name) ? [parts.get(name)!] : [])),
-          page,
-          params.sort,
-        );
-      await Promise.all(
-        names.map(async (source) => {
-          try {
-            const data = await loadView(
-              viewKey('media-search', signature, page, source),
-              (force) => get(source, force),
-              refresh,
-            );
-            parts.set(source, data);
-          } catch (error) {
-            parts.set(source, {
-              items: [],
-              total: 0,
-              page,
-              is_fallback: false,
-              provider_status: {
-                [source]: {
-                  ok: false,
-                  count: 0,
-                  status: 'offline',
-                  error_code: null,
-                  latency_ms: null,
-                  cached: false,
-                  is_fallback: false,
-                  cooldown_until: null,
-                  message: error instanceof Error ? error.message : '来源请求失败',
+      const get = (source: string, upstreamPage: number, force: boolean) =>
+        api.search({ ...parsed, provider: source, page: upstreamPage, refresh: force || undefined });
+
+      const mergeAll = (responses: SearchResponse[], targetPage: number) =>
+        combine(responses, targetPage, parsed.sort);
+
+      if (!pageSize) {
+        if (names.length === 1) return mergeAll([await get(names[0], page, refresh)], page);
+        const parts = new Map<string, SearchResponse>();
+        const snapshot = () =>
+          mergeAll(
+            names.flatMap((name) => (parts.has(name) ? [parts.get(name)!] : [])),
+            page,
+          );
+        await Promise.all(
+          names.map(async (source) => {
+            try {
+              const data = await loadView(
+                viewKey('media-search', signature, page, source),
+                (force) => get(source, page, force),
+                refresh,
+              );
+              parts.set(source, data);
+            } catch (error) {
+              parts.set(source, {
+                items: [],
+                total: 0,
+                page,
+                is_fallback: false,
+                provider_status: {
+                  [source]: {
+                    ok: false,
+                    count: 0,
+                    status: 'offline',
+                    error_code: null,
+                    latency_ms: null,
+                    cached: false,
+                    is_fallback: false,
+                    cooldown_until: null,
+                    message: error instanceof Error ? error.message : '来源请求失败',
+                  },
                 },
-              },
-            });
+              });
+            }
+            publish(snapshot());
+          }),
+        );
+        return snapshot();
+      }
+
+      // 启用固定每页条数分页池：按需递增拉取上游批次直到凑满当前页或上游耗尽。
+      if (refresh) pagedPools.delete(poolKey);
+      const pool: PagedPool = pagedPools.get(poolKey) ?? {
+        batches: new Map(),
+        nextUpstreamPage: 1,
+        exhausted: false,
+        combined: { items: [], total: 0, page: 1, is_fallback: false, provider_status: {} },
+      };
+      rememberPool(poolKey, pool);
+
+      const sliceForPage = (combined: SearchResponse, exhausted: boolean): PagedSearchResponse => {
+        const start = (page - 1) * pageSize;
+        const pageSlice = combined.items.slice(start, start + pageSize);
+        const hasNext = combined.items.length > start + pageSize || (!exhausted && pageSlice.length === pageSize);
+        return {
+          ...combined,
+          items: pageSlice,
+          total: combined.items.length,
+          pool_total: combined.items.length,
+          has_next: hasNext,
+          page,
+        };
+      };
+
+      const rebuildPool = (batches: Map<number, SearchResponse[]>): SearchResponse => {
+        const items: MediaItem[] = [];
+        const seen = new Set<string>();
+        const statuses: Record<string, ProviderHealth> = {};
+        let anyFallback = false;
+        for (const batchNo of Array.from(batches.keys()).sort((a, b) => a - b)) {
+          const batchCombined = mergeAll(batches.get(batchNo) ?? [], batchNo);
+          Object.assign(statuses, batchCombined.provider_status);
+          if (batchCombined.is_fallback) anyFallback = true;
+          for (const item of batchCombined.items) {
+            const itemKey = String(item.metadata.info_hash || item.download_payload.torrent_url || item.id);
+            if (seen.has(itemKey)) continue;
+            seen.add(itemKey);
+            items.push(item);
           }
-          publish(snapshot());
-        }),
-      );
-      return snapshot();
+        }
+        return {
+          items,
+          total: items.length,
+          page,
+          is_fallback: !items.length && anyFallback,
+          provider_status: statuses,
+        };
+      };
+
+      let batchesTaken = 0;
+      const needed = page * pageSize;
+      while (!pool.exhausted && pool.combined.items.length < needed && batchesTaken < MAX_REFILL_BATCHES) {
+        const upstreamPage = pool.nextUpstreamPage;
+        const prevCount = pool.combined.items.length;
+        const parts = new Map<string, SearchResponse>();
+        let receivedCount = 0;
+
+        await Promise.all(
+          names.map(async (source) => {
+            try {
+              const data = await loadView(
+                viewKey('media-search-batch', signature, upstreamPage, source),
+                (force) => get(source, upstreamPage, force),
+                refresh,
+              );
+              receivedCount += data.items.length;
+              parts.set(source, data);
+            } catch (error) {
+              parts.set(source, {
+                items: [],
+                total: 0,
+                page: upstreamPage,
+                is_fallback: false,
+                provider_status: {
+                  [source]: {
+                    ok: false,
+                    count: 0,
+                    status: 'offline',
+                    error_code: null,
+                    latency_ms: null,
+                    cached: false,
+                    is_fallback: false,
+                    cooldown_until: null,
+                    message: error instanceof Error ? error.message : '来源请求失败',
+                  },
+                },
+              });
+            }
+            if (upstreamPage === 1 && page === 1) {
+              const tempBatches = new Map(pool.batches);
+              tempBatches.set(1, names.flatMap((n) => (parts.has(n) ? [parts.get(n)!] : [])));
+              publish(sliceForPage(rebuildPool(tempBatches), false));
+            }
+          }),
+        );
+
+        pool.batches.set(upstreamPage, names.flatMap((n) => (parts.has(n) ? [parts.get(n)!] : [])));
+        pool.combined = rebuildPool(pool.batches);
+        pool.nextUpstreamPage = upstreamPage + 1;
+        batchesTaken += 1;
+        if (receivedCount === 0 || pool.combined.items.length === prevCount) {
+          pool.exhausted = true;
+        }
+      }
+
+      return sliceForPage(pool.combined, pool.exhausted);
     },
-    [signature, sources, page],
+    [signature, sources, page, pageSize, poolKey],
   );
   const query = useViewQuery(options.enabled ? key : null, load, options);
   useEffect(() => {
     if (query.data?.provider_status) useAppStore.getState().recordSources(query.data.provider_status);
   }, [query.data]);
-  return { ...query, page, setPage };
+  const poolData = query.data as PagedSearchResponse | undefined;
+  return {
+    ...query,
+    page,
+    setPage,
+    hasNext: poolData?.has_next,
+    poolTotal: poolData?.pool_total,
+  };
 }

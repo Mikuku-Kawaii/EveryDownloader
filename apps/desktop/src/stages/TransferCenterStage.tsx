@@ -186,7 +186,7 @@ const tabs: Record<string, TaskStatus[]> = {
   '排队/后处理': ['queued', 'postprocessing'],
   已暂停: ['paused'],
   已完成: ['completed'],
-  异常: ['failed'],
+  异常: ['failed', 'cancelled'],
 };
 
 export function TransferCenterStage({ active = true }: { active?: boolean }) {
@@ -196,6 +196,7 @@ export function TransferCenterStage({ active = true }: { active?: boolean }) {
   const pauseAll = useAppStore((s) => s.pauseAllTasks);
   const resumeAll = useAppStore((s) => s.resumeAllTasks);
   const clearCompleted = useAppStore((s) => s.clearCompletedTasks);
+  const clearFailed = useAppStore((s) => s.clearFailedTasks);
   const clearInactive = useAppStore((s) => s.clearInactiveTasks);
   const deleteTask = useAppStore((s) => s.deleteTask);
   const torrent = useAppStore((s) => s.openTorrentDialog);
@@ -205,13 +206,20 @@ export function TransferCenterStage({ active = true }: { active?: boolean }) {
   const [confirm, setConfirm] = useState(false);
   const [deleteFiles, setDeleteFiles] = useState(false);
   const [pendingDeleteTask, setPendingDeleteTask] = useState<DownloadTask | null>(null);
+  const [deleteSingleFiles, setDeleteSingleFiles] = useState(false);
   useEffect(() => {
     if (!active) {
       setConfirm(false);
       setDeleteFiles(false);
       setPendingDeleteTask(null);
+      setDeleteSingleFiles(false);
     }
   }, [active]);
+  const requestDeleteSingle = (task: DownloadTask) => {
+    setDeleteSingleFiles(task.status !== 'completed');
+    setPendingDeleteTask(task);
+  };
+  const failedCount = tasks.filter((t) => t.status === 'failed' || t.status === 'cancelled').length;
   const visible = tasks.filter(
     (task) =>
       (status === '全部' || tabs[status].includes(task.status)) &&
@@ -260,10 +268,13 @@ export function TransferCenterStage({ active = true }: { active?: boolean }) {
           <button className="ml-button sm" onClick={() => void clearCompleted()}>
             清理已完成
           </button>
+          <button className="ml-button sm" disabled={!failedCount} onClick={() => void clearFailed()}>
+            清理失败/未完成
+          </button>
           <button className="ml-button sm danger-ghost" disabled={!tasks.length} onClick={() => setConfirm(true)}>
             清空非活动
           </button>
-          <small>默认只移除记录，保留下载文件。</small>
+          <small>失败或未完成任务默认同步清理临时目录。</small>
         </div>
       </div>
       <ConfirmDialog
@@ -272,19 +283,42 @@ export function TransferCenterStage({ active = true }: { active?: boolean }) {
         description={
           pendingDeleteTask
             ? ['downloading', 'resolving', 'queued', 'postprocessing'].includes(pendingDeleteTask.status)
-              ? `确定移除「${pendingDeleteTask.title}」？将中止当前传输并移除队列记录，已落盘文件会保留。`
-              : `确定从队列中移除「${pendingDeleteTask.title}」？仅移除任务记录，不会删除本地已下载文件。`
+              ? `确定移除「${pendingDeleteTask.title}」？将中止当前传输并彻底移除队列记录。`
+              : pendingDeleteTask.status === 'completed'
+                ? `确定从队列中移除「${pendingDeleteTask.title}」？默认仅移除任务记录，不会删除已下载文件。`
+                : `确定移除「${pendingDeleteTask.title}」？可同步清理该任务未完成的临时文件与目录。`
             : ''
         }
         confirmLabel="确认移除"
         tone="danger"
-        onCancel={() => setPendingDeleteTask(null)}
+        onCancel={() => {
+          setPendingDeleteTask(null);
+          setDeleteSingleFiles(false);
+        }}
         onConfirm={() => {
           const targetId = pendingDeleteTask?.id;
+          const shouldDeleteFiles = deleteSingleFiles;
           setPendingDeleteTask(null);
-          if (targetId) void deleteTask(targetId);
+          setDeleteSingleFiles(false);
+          if (targetId) {
+            if (shouldDeleteFiles) void deleteTask(targetId, true);
+            else void deleteTask(targetId);
+          }
         }}
-      />
+      >
+        <label className="confirm-option">
+          <input
+            type="checkbox"
+            checked={deleteSingleFiles}
+            onChange={(e) => setDeleteSingleFiles(e.target.checked)}
+          />
+          <span>
+            {pendingDeleteTask?.status === 'completed'
+              ? '同时删除本地已下载文件（不可撤销）'
+              : '同时删除未完成的临时文件与目录'}
+          </span>
+        </label>
+      </ConfirmDialog>
       <ConfirmDialog
         open={confirm}
         title="清空非活动任务"
@@ -338,7 +372,7 @@ export function TransferCenterStage({ active = true }: { active?: boolean }) {
             action={{ label: '新建下载', onClick: () => torrent() }}
           />
         ) : visible.length ? (
-          visible.map((task) => <TransferRow key={task.id} task={task} onRequestDelete={setPendingDeleteTask} />)
+          visible.map((task) => <TransferRow key={task.id} task={task} onRequestDelete={requestDeleteSingle} />)
         ) : (
           <EmptyState
             title="没有符合条件的任务"
