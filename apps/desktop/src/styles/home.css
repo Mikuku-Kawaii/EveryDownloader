@@ -175,9 +175,18 @@
   text-align: left;
   align-items: center;
   gap: 14px;
-  padding: 8px 0;
   min-width: 0;
-  transition: background-color var(--dur-fast) var(--ease);
+  transition:
+    background-color var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease),
+    transform var(--dur-instant) var(--ease);
+}
+.activity-row {
+  width: calc(100% + 16px);
+  margin-inline: -8px;
+  padding: 9px 10px;
+  border-radius: var(--radius-md);
+  border: 1px solid transparent;
 }
 .activity-row > span:nth-child(2) {
   display: grid;
@@ -192,9 +201,15 @@
 .activity-row svg {
   color: var(--accent-text);
 }
-.activity-row + .activity-row,
+.activity-row + .activity-row {
+  margin-top: -6px;
+}
 .result-row + .result-row {
   border-top: 1px solid var(--line);
+}
+.results-group .ed-card:has(> .result-row) {
+  overflow: hidden;
+  padding: 5px;
 }
 .download-shortcuts {
   display: grid;
@@ -210,11 +225,25 @@
   height: 120px;
 }
 .result-row {
-  padding: 14px 16px;
+  padding: 11px 12px;
+  border-radius: var(--radius-sm);
 }
 .result-row:hover,
 .activity-row:hover {
   background: var(--hover);
+}
+.activity-row:hover {
+  border-color: color-mix(in srgb, var(--accent) 16%, transparent);
+}
+.activity-row:active {
+  transform: scale(0.99);
+}
+.activity-row:focus-visible {
+  outline-offset: -1px;
+}
+.result-row:hover,
+.result-row:hover + .result-row {
+  border-top-color: transparent;
 }
 .result-cover {
   container-type: inline-size;

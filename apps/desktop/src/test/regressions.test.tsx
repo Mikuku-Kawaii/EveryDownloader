@@ -168,15 +168,25 @@ it('音声聚合等待慢源时只显示骨架，缺少 yt-dlp 时仍允许手�
   await waitFor(() => expect(search).toHaveBeenCalledWith(expect.objectContaining({ provider: 'youtube' })));
 });
 
-it.each([
-  ['[喵萌奶茶屋] 【字幕组】（双语）… 葬送的芙莉莲', '葬'],
-  ['…【先行】 - [发布组] 《山海之间》', '山'],
-  ['(前缀) 「42」', '4'],
-  ['【标签】', '标'],
-  ['...！', '♪'],
-])('缺失封面时从「%s」提取可辨认的首字', (alt, expected) => {
-  render(<CoverImage alt={alt} src={null} />);
-  expect(screen.getByRole('img', { name: alt })).toHaveTextContent(expected);
+it('缺失或加载失败封面显示插画预设徽标与类型标签，加载中显示呼吸加载预设', () => {
+  const { container } = render(<CoverImage alt="葬送的芙莉莲" kind="anime" src={null} />);
+  const fallback = screen.getByRole('img', { name: '葬送的芙莉莲' });
+  expect(fallback).toHaveAttribute('data-state', 'fallback');
+  expect(fallback).toHaveAttribute('data-kind', 'anime');
+  expect(fallback.querySelector('.cover-emblem svg')).toBeInTheDocument();
+  expect(fallback).toHaveTextContent('番剧');
+  expect(fallback).toHaveTextContent('暂无封面');
+
+  const pending = render(<CoverImage alt="城市之声" kind="audio" src="https://example.test/cover.jpg" />);
+  const shimmer = pending.container.querySelector('.cover-shimmer[data-state="loading"]');
+  expect(shimmer).toBeInTheDocument();
+  expect(shimmer).toHaveAttribute('data-kind', 'audio');
+  expect(shimmer?.querySelector('.cover-emblem-loading svg')).toBeInTheDocument();
+
+  const img = pending.container.querySelector('img')!;
+  fireEvent.error(img);
+  expect(pending.container.querySelector('.cover-fallback[data-kind="audio"]')).toBeInTheDocument();
+  expect(container.isConnected).toBe(true);
 });
 
 it('提交英文解析枚举、强制刷新、精确文件和可空字幕字段', async () => {

@@ -4,7 +4,7 @@ import { formatDateTime } from '@/utils/format';
 import { copyText, downloadMedia, mediaLink } from '@/utils/media';
 import { SOURCE_NAMES, sourceFailure, type useMediaSearch } from '@/utils/useMediaSearch';
 import type { MediaItem, ProviderHealth } from '@/types/api';
-import { CoverImage } from './CoverImage';
+import { CoverImage, type CoverKind } from './CoverImage';
 import { EmptyState } from './ui/EmptyState';
 import { InlineAlert } from './ui/InlineAlert';
 import { openContextMenu } from './ui/ContextMenu';
@@ -118,6 +118,8 @@ export function DenseTorrentRow({
   const download = () => downloadMedia(item);
   const copyLabel = link.startsWith('magnet:') ? '复制磁链' : '复制链接';
   const source = item.metadata.subgroup || SOURCE_NAMES[item.provider] || item.provider;
+  const coverKind: CoverKind =
+    item.subtype === 'asmr' ? 'asmr' : item.category === 'streaming' ? 'stream' : item.category;
   return (
     <div
       className={'dense-torrent-row' + (compact ? ' compact' : '')}
@@ -144,7 +146,7 @@ export function DenseTorrentRow({
       <div role="cell" className="resource-title">
         {!compact && !hideCover && (
           <span className="row-cover">
-            <CoverImage src={item.cover_url} alt={item.title} withScrim={false} />
+            <CoverImage src={item.cover_url} alt={item.title} kind={coverKind} withScrim={false} />
           </span>
         )}
         <div className="stack-xs">

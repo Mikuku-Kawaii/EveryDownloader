@@ -231,7 +231,7 @@ export function AnimeStage({ active = true }: { active?: boolean }) {
                   }
                 >
                   <span className="tile-art">
-                    <CoverImage alt={card.title} src={card.cover_url} withScrim={false} />
+                    <CoverImage alt={card.title} src={card.cover_url} kind="anime" withScrim={false} />
                     <span className="overlay-label">{week.data?.source === 'bangumi' ? 'Bangumi' : 'Mikan'}</span>
                     {card.updated_today && <span className="overlay-label bottom">今日更新</span>}
                   </span>

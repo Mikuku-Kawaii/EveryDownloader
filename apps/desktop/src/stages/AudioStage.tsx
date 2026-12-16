@@ -255,7 +255,12 @@ export function AudioStage({ active = true }: { active?: boolean }) {
                   }
                 >
                   <div className="tile-art">
-                    <CoverImage src={item.cover_url} alt={item.title} withScrim={false} />
+                    <CoverImage
+                      src={item.cover_url}
+                      alt={item.title}
+                      kind={branch === 'asmr' ? 'asmr' : 'audio'}
+                      withScrim={false}
+                    />
                     <span className="overlay-label">
                       {meta.rj_code || SOURCE_NAMES[item.provider] || item.provider}
                     </span>
