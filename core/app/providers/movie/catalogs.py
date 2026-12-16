@@ -77,6 +77,29 @@ def is_movie_noise(title: str, *, has_imdb: bool = False) -> bool:
     return bool(_SOFT_NOISE_RE.search(title) and not _VIDEO_HINT_RE.search(title))
 
 
+def movie_quality_search_term(quality: str) -> str:
+    """将界面画质选项转换为影视站点通用的检索词。"""
+    q_norm = quality.casefold().strip()
+    if not q_norm or q_norm == "all" or q_norm.startswith("全部"):
+        return ""
+    mapping = {
+        "4k": "2160p",
+        "2160p": "2160p",
+        "4k remux": "2160p remux",
+        "4k web-dl": "2160p web-dl",
+        "1080p bluray": "1080p bluray",
+        "1080p": "1080p",
+        "720p": "720p",
+        "剧集合集": "complete season",
+    }
+    return mapping.get(q_norm, quality.strip())
+
+
+def _is_specialized_torrent_quality(quality: str) -> bool:
+    """判断是否为仅商业光盘/流媒体/剧集种子源适用的专项筛选条件。"""
+    return quality.casefold().strip() in {"4k remux", "4k web-dl", "1080p bluray", "剧集合集"}
+
+
 def _matches(item, filters):
     """保留满足画质、最低做种人数且非明显噪音的版本。"""
     has_imdb = bool(item and getattr(item.metadata, "imdb_id", None))
@@ -142,7 +165,7 @@ class NasaProvider(CatalogProvider):
 
     async def fetch(self, reader, query, filters, page):
         """检索航天纪录影像，从资源清单读取完整影片。"""
-        if filters.get("min_seeders"):
+        if filters.get("min_seeders") or _is_specialized_torrent_quality(filters.get("quality") or ""):
             return []
         params = {"media_type": "video", "page_size": 8, "page": page}
         if query:
@@ -184,12 +207,22 @@ class YtsProvider(CatalogProvider):
     preferred_engine = EngineType.ARIA2
 
     async def fetch(self, reader, query, filters, page):
-        """切换官方新端点 movies-api.accel.li + yts.rs 备镜，按片名或 IMDb ID 查询。"""
-        params = {
-            "limit": 8,
+        """切换官方新端点 movies-api.accel.li + yts.rs 备镜，支持按画质下推与片名/IMDb 查询。"""
+        quality = str(filters.get("quality") or "").strip()
+        q_norm = quality.casefold()
+        if q_norm in {"4k remux", "剧集合集"}:
+            return []
+        params: dict[str, Any] = {
+            "limit": 20,
             "page": page,
             "sort_by": "seeds" if filters.get("sort") in ("做种数优先", "seeders") else "date_added",
         }
+        if "4k" in q_norm or "2160p" in q_norm:
+            params["quality"] = "2160p"
+        elif "1080p" in q_norm:
+            params["quality"] = "1080p"
+        elif "720p" in q_norm:
+            params["quality"] = "720p"
         if query:
             params["query_term"] = query
         try:
@@ -204,13 +237,16 @@ class YtsProvider(CatalogProvider):
         data = r.json()
         if data.get("status") != "ok" or not isinstance(data.get("data"), dict):
             raise ValueError("YTS 电影目录响应无效")
+        type_labels = {"web": "WEB-DL", "bluray": "BluRay"}
         items = []
         for movie in data["data"].get("movies") or []:
             name = movie.get("title_long") or movie.get("title")
             if not name:
                 continue
             for row in movie.get("torrents") or []:
-                title = " ".join(filter(None, (name, row.get("quality"), row.get("type"), row.get("video_codec"))))
+                raw_type = str(row.get("type") or "").strip()
+                norm_type = type_labels.get(raw_type.casefold(), raw_type)
+                title = " ".join(filter(None, (name, row.get("quality"), norm_type, row.get("video_codec"))))
                 it = _release(
                     self.name,
                     title,
@@ -235,8 +271,14 @@ class KnabenProvider(CatalogProvider):
     preferred_engine = EngineType.ARIA2
 
     async def fetch(self, reader, query, filters, page):
-        """按片名补搜电影类种子（cat=3000000），并保留聚合站给出的原始发布来源。"""
-        hits = await knaben_search(reader, [3000000], query, page)
+        """按片名及画质词补搜电影类种子（cat=3000000），并保留聚合站给出的原始发布来源。"""
+        quality = str(filters.get("quality") or "")
+        if quality.casefold().strip() == "剧集合集":
+            return []
+        quality_term = movie_quality_search_term(quality)
+        effective_query = query or quality_term
+        size = 50 if quality_term else 40
+        hits = await knaben_search(reader, [3000000], effective_query, page, size=size)
         items = []
         for row in hits:
             if not str(row.get("category")).lower().startswith("movies"):
@@ -266,8 +308,12 @@ class KnabenTvProvider(CatalogProvider):
     preferred_engine = EngineType.ARIA2
 
     async def fetch(self, reader, query, filters, page):
-        """聚合检索美剧/英剧/纪录片剧集种子（cat=2000000），强制开启成人内容与安全过滤。"""
-        hits = await knaben_search(reader, [2000000], query, page)
+        """聚合检索美剧/英剧/纪录片剧集种子（cat=2000000），支持画质筛选词下推。"""
+        quality = str(filters.get("quality") or "")
+        quality_term = movie_quality_search_term(quality)
+        effective_query = query or quality_term
+        size = 50 if quality_term else 40
+        hits = await knaben_search(reader, [2000000], effective_query, page, size=size)
         items = []
         for row in hits:
             category = str(row.get("category") or "").lower()
@@ -392,11 +438,12 @@ class TorrentsCsvProvider(CatalogProvider):
     preferred_engine = EngineType.ARIA2
 
     async def fetch(self, reader, query, filters, page):
-        """检索开源全网 DHT 索引 Torrents-CSV。"""
-        term = query or "1080p"
+        """检索开源全网 DHT 索引 Torrents-CSV，空词时按所选画质检索。"""
+        quality_term = movie_quality_search_term(filters.get("quality") or "")
+        term = query or quality_term or "1080p"
         response = await reader.get(
             "https://torrents-csv.com/service/search",
-            {"q": term, "size": 25},
+            {"q": term, "size": 50},
         )
         data = response.json()
         rows = data.get("torrents") if isinstance(data, dict) else None
@@ -434,7 +481,7 @@ class BlenderProvider(CatalogProvider):
 
     async def fetch(self, reader, query, filters, page):
         """从官方频道取片，只使用作者开放下载的渐进式视频文件。"""
-        if filters.get("min_seeders"):
+        if filters.get("min_seeders") or _is_specialized_torrent_quality(filters.get("quality") or ""):
             return []
         params = {"start": (page - 1) * 8, "count": 8}
         if query:

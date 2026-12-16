@@ -1320,3 +1320,60 @@ async def test_audio_same_provider_and_albums_not_collapsed_and_unified_timeout_
         first_call = False
         cat2 = (await client.get("/api/cloud/resources/catalog", params={"refresh": "true"})).raise_for_status().json()
         assert cat2["is_fallback"] is True and len(cat2["popular"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_deleted_task_suppresses_stale_publish_and_cleans_empty_staging(config: Settings, tmp_path: Path) -> None:
+    """任务删除后：1) 迟到的状态更新不会复活记录或广播 WS；2) 未完成任务的空临时目录会被自动清理。"""
+    download_root = tmp_path / "downloads"
+    download_root.mkdir()
+    failing_engine = ControlledEngine(available=True)
+
+    async def fail_download(task, payload, options, settings, on_progress, cancel_event, pause_event):
+        staging = Path(settings.download_dir) / f"{sanitize_filename(task.title)}-{task.id}"
+        staging.mkdir(parents=True, exist_ok=True)
+        raise RuntimeError("boom")
+
+    failing_engine.download = fail_download
+    app = app_with_engine(config, failing_engine)
+    async with open_api(app) as client:
+        cur = (await client.get("/api/settings")).raise_for_status().json()
+        cur["download_dir"] = str(download_root)
+        (await client.put("/api/settings", json=cur)).raise_for_status()
+
+        created = (await client.post("/api/tasks", json={
+            "title": "失败待删除媒体",
+            "category": "movie",
+            "provider": "tpb",
+            "engine": "aria2",
+            "engine_badge": "aria2c",
+            "payload": {"magnet": "magnet:?xt=urn:btih:deadbeef"},
+        })).raise_for_status().json()
+        task_id = created["id"]
+        staging_dir = download_root / f"失败待删除媒体-{task_id}"
+
+        for _ in range(40):
+            snapshot = (await client.get("/api/tasks")).raise_for_status().json()["tasks"]
+            if snapshot and snapshot[0]["status"] == "failed":
+                break
+            await asyncio.sleep(0.02)
+
+        assert staging_dir.is_dir()
+        deleted = await client.delete(f"/api/tasks/{task_id}")
+        assert deleted.status_code == 200
+        assert not staging_dir.exists()
+        assert (await client.get("/api/tasks")).raise_for_status().json()["tasks"] == []
+
+        services = app.state.services
+        async with open_websocket(app) as receive:
+            accepted = await receive()
+            assert accepted["type"] == "websocket.accept"
+            init_msg = await receive_event(receive, "snapshot")
+            assert init_msg["tasks"] == []
+            stale_task = await services.orchestrator._publish_locked(
+                DownloadTask.model_validate(created).model_copy(update={"status": TaskStatus.FAILED})
+            )
+            assert stale_task.id == task_id
+            with pytest.raises(TimeoutError):
+                await asyncio.wait_for(receive(), timeout=0.15)
+        assert (await client.get("/api/tasks")).raise_for_status().json()["tasks"] == []

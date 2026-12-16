@@ -16,7 +16,8 @@ import { canAttach, downloadMedia } from '@/utils/media';
 import { viewKey } from '@/utils/viewCache';
 import { useViewQuery } from '@/utils/useViewQuery';
 
-const QUALITY_PILLS = ['全部画质', '4K REMUX', '4K WEB-DL', '1080P BluRay', '剧集合集'];
+const MOVIE_PAGE_SIZE = 20;
+const QUALITY_PILLS = ['全部画质', '4K', '4K REMUX', '4K WEB-DL', '1080P BluRay', '剧集合集'];
 const DIRECT_SOURCES = ['archive_movies', 'blender', 'nasa'];
 
 /** 从电影种子发行标题中提取干净片名（用于动态联动 TMDB 与字幕检索） */
@@ -171,15 +172,16 @@ export function MovieStage({ active = true }: { active?: boolean }) {
       q,
       sort,
       min_seeders: minimumSeeders(minSeeders),
-      quality: series || quality === '全部画质' ? undefined : quality,
+      quality: quality === '全部画质' ? undefined : quality,
     },
     sources.join(','),
-    { enabled: active && online, retryKey: nonce },
+    { enabled: active && online, retryKey: nonce, pageSize: MOVIE_PAGE_SIZE },
   );
   const rows = query.data?.items || [];
   const items = series
-    ? rows.filter((i) => /合集|全集|剧集|complete|season|S\d{1,2}/i.test([i.title, ...i.quality_tags].join(' ')))
+    ? rows.filter((i) => /合集|全集|剧集|complete|season|S\d{1,2}\b/i.test([i.title, ...i.quality_tags].join(' ')))
     : rows;
+  const totalCount = query.poolTotal ?? query.data?.total ?? items.length;
   const item = items.find((i) => i.id === selected);
   return (
     <section className="workbench">
@@ -208,7 +210,9 @@ export function MovieStage({ active = true }: { active?: boolean }) {
         <div className="work-body stack">
           <div className="line">
             <h2>影视资源</h2>
-            <small className="grow">{items.length} 条结果</small>
+            <small className="grow">
+              {totalCount > items.length ? `本页 ${items.length} 条 · 已聚合 ${totalCount} 条` : `${items.length} 条结果`}
+            </small>
             {!item && !!items.length && <small className="muted push-hint">点击任意影片查看介绍与字幕</small>}
             <Select
               size="sm" ariaLabel="电影排序" align="end"
@@ -220,7 +224,13 @@ export function MovieStage({ active = true }: { active?: boolean }) {
           <QueryNotice query={query} empty={!items.length} />
           {!items.length && query.loading && <RowsSkeleton />}
           {!!items.length && <TorrentList items={items} selected={selected} select={select} />}
-          <SearchPages {...query} count={rows.length} />
+          <SearchPages
+            {...query}
+            count={items.length}
+            total={totalCount}
+            pageSize={MOVIE_PAGE_SIZE}
+            hasNext={query.hasNext}
+          />
         </div>
         {item && <Pairing key={item.id} active={active} item={item} close={() => select('')} />}
       </div>

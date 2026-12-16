@@ -710,7 +710,7 @@ it('系统设置常规页支持检查更新、下载并触发立即安装', asyn
   const checkSpy = vi.spyOn(api, 'checkAppUpdate').mockResolvedValue({
     ok: true,
     status: 'available',
-    current_version: '1.0.0',
+    current_version: '1.0.1',
     latest_version: '1.1.0',
     update_available: true,
     repo: 'Mikuku-Kawaii/EveryDownloader',
@@ -745,7 +745,7 @@ it('系统设置常规页支持检查更新、下载并触发立即安装', asyn
   });
 
   render(<SettingsStage active />);
-  expect(screen.getByText('v1.0.0')).toBeVisible();
+  expect(screen.getByText('v1.0.1')).toBeVisible();
 
   click('检查更新');
   await waitFor(() => expect(checkSpy).toHaveBeenCalledWith(true));
@@ -757,4 +757,93 @@ it('系统设置常规页支持检查更新、下载并触发立即安装', asyn
 
   click('立即安装并重启');
   await waitFor(() => expect(installSpy).toHaveBeenCalledOnce());
+});
+
+it('删除失败任务默认清理临时文件并防迟到 WS 复活，且支持一键清理失败任务', async () => {
+  const deleteSpy = vi.spyOn(api, 'deleteTask').mockResolvedValue({ ok: true, id: 't-fail' });
+  useAppStore.setState({
+    tasks: [
+      {
+        id: 't-fail',
+        title: '失败下载视频',
+        status: 'failed',
+        category: 'streaming',
+        provider: 'youtube',
+        engine: 'ytdlp',
+        engine_badge: 'yt-dlp',
+        progress: 0,
+        downloaded_bytes: 0,
+        detail_text: '',
+        error_code: 'DOWNLOAD_FAILED',
+        error_message: '下载失败',
+        created_at: '2026-12-16T08:00:00Z',
+        updated_at: '2026-12-16T08:00:00Z',
+        speed_bps: 0,
+        speed_text: '0 B/s',
+        files_done: 0,
+      } as DownloadTask,
+    ],
+  });
+
+  render(<TransferCenterStage active />);
+  fireEvent.click(screen.getByRole('button', { name: '移除任务 失败下载视频' }));
+  click('确认移除');
+
+  await waitFor(() => expect(deleteSpy).toHaveBeenCalledWith('t-fail', true));
+  expect(screen.queryByText('失败下载视频')).toBeNull();
+
+  // 迟到的 WebSocket task_update 不得将刚删除的任务复活回队列
+  useAppStore.getState().upsertTask(
+    { id: 't-fail', title: '失败下载视频', status: 'failed' } as DownloadTask,
+    { active_count: 0, total_speed_bps: 0, total_speed_text: '0 B/s', free_disk_bytes: 0, free_disk_text: '--' },
+  );
+  expect(useAppStore.getState().tasks).toEqual([]);
+});
+
+it('影视页支持 4K 快捷筛选并按每页固定 20 条聚合分页', async () => {
+  const makeMovie = (idx: number): MediaItem => ({
+    ...movie,
+    id: `m-${idx}`,
+    provider: 'knaben',
+    title: `4K.Film.${idx}.2160p.REMUX`,
+    quality_tags: ['4K REMUX'],
+  });
+  const searchSpy = vi.spyOn(api, 'search').mockImplementation(async (params): Promise<SearchResponse> => {
+    if (params.provider === 'knaben') {
+      const page = Number(params.page || 1);
+      if (page === 1) {
+        return {
+          items: Array.from({ length: 25 }, (_, i) => makeMovie(i + 1)),
+          total: 25,
+          page: 1,
+          is_fallback: false,
+          provider_status: { knaben: { ok: true, count: 25, status: 'healthy', error_code: null, message: null, latency_ms: 10, cached: false, is_fallback: false, cooldown_until: null } },
+        };
+      }
+      if (page === 2) {
+        return {
+          items: Array.from({ length: 20 }, (_, i) => makeMovie(26 + i)),
+          total: 20,
+          page: 2,
+          is_fallback: false,
+          provider_status: { knaben: { ok: true, count: 20, status: 'healthy', error_code: null, message: null, latency_ms: 10, cached: false, is_fallback: false, cooldown_until: null } },
+        };
+      }
+    }
+    return { items: [], total: 0, page: Number(params.page || 1), is_fallback: false, provider_status: {} };
+  });
+
+  render(<MovieStage active />);
+  click('4K');
+  await waitFor(() => expect(searchSpy).toHaveBeenCalledWith(expect.objectContaining({ quality: '4K' })));
+  await waitFor(() => expect(screen.getAllByRole('button', { name: '下载' })).toHaveLength(20));
+
+  click('下一页');
+  await waitFor(() => expect(screen.getByText('4K.Film.21.2160p.REMUX')).toBeVisible());
+  expect(screen.getAllByRole('button', { name: '下载' })).toHaveLength(20);
+
+  click('下一页');
+  await waitFor(() => expect(screen.getByText('4K.Film.41.2160p.REMUX')).toBeVisible());
+  expect(screen.getAllByRole('button', { name: '下载' })).toHaveLength(5);
+  expect(screen.getByRole('button', { name: '下一页' })).toBeDisabled();
 });

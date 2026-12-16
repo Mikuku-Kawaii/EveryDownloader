@@ -10,10 +10,19 @@ from app.api.anime_routes import anime_router
 from app.config import Settings
 from app.core.models import EngineType
 from app.main import create_app
+from app.providers.anime import mikan as mikan_module
 from app.providers.anime.mikan import MikanProvider
 from test_core_api import open_api
 
 pytestmark = pytest.mark.asyncio
+
+
+@pytest.fixture(autouse=True)
+def _reset_mikan_mirror():
+    """确保各用例之间隔离首选镜像缓存，互不污染。"""
+    mikan_module._PREFERRED_SITE.clear()
+    yield
+    mikan_module._PREFERRED_SITE.clear()
 SITE = "https://mikanani.me"
 HOME = """
 <div class="sk-bangumi" data-dayofweek="1"><ul class="an-ul"><li>

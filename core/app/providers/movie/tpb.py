@@ -233,12 +233,14 @@ async def _fill_movie_covers(
 def _quality_tags(title: str) -> list[str]:
     """识别电影发行版的分辨率、来源和视听规格。"""
     tags = []
-    for resolution, pattern in (("4K", r"2160p|4k"), ("1080P", r"1080p"), ("720P", r"720p")):
+    for resolution, pattern in (("4K", r"2160p|4k|uhd"), ("1080P", r"1080p"), ("720P", r"720p")):
         if _matches_pattern(pattern, title):
             tags.append(resolution)
             break
     for label, pattern in (
-        ("REMUX", r"remux"), ("WEB-DL", r"web[. _-]?dl"), ("BluRay", r"blu[. _-]?ray|bdrip"),
+        ("REMUX", r"remux"),
+        ("WEB-DL", r"web(?:[. _-]?(?:dl|rip))?|\bweb\b"),
+        ("BluRay", r"blu[. _-]?ray|bdrip|brrip"),
     ):
         if _matches_pattern(pattern, title):
             if tags:
@@ -253,6 +255,24 @@ def _quality_tags(title: str) -> list[str]:
         if _matches_pattern(pattern, title):
             tags.append(label)
     return tags
+
+
+def _tpb_catalog_target(query: str, quality: str) -> tuple[str, dict[str, str], str]:
+    """根据片名或空词画质偏好选择 TPB 上游目录/搜索接口。"""
+    if query:
+        return "https://apibay.org/q.php", {"q": query, "cat": "200"}, ""
+    q_norm = quality.casefold().strip()
+    if q_norm in {"4k", "2160p"}:
+        return "https://apibay.org/precompiled/data_top100_211.json", {}, "top211"
+    if q_norm == "4k remux":
+        return "https://apibay.org/q.php", {"q": "2160p remux", "cat": "200"}, "q_4k_remux"
+    if q_norm == "4k web-dl":
+        return "https://apibay.org/q.php", {"q": "2160p web-dl", "cat": "200"}, "q_4k_webdl"
+    if q_norm == "1080p bluray":
+        return "https://apibay.org/q.php", {"q": "1080p bluray", "cat": "200"}, "q_1080p_bluray"
+    if q_norm in {"剧集合集", "series", "collection"}:
+        return "https://apibay.org/precompiled/data_top100_208.json", {}, "top208"
+    return "https://apibay.org/precompiled/data_top100_207.json", {}, ""
 
 
 class _MovieCatalog(BaseModel):
@@ -274,15 +294,13 @@ class TpbProvider(BaseProvider):
         """与接口共享缓存容量、显式刷新和清理操作。"""
         self._cache = cache if cache is not None else ApiResponseCache[BaseModel]()
 
-    async def _fetch_catalog(self, query: str, settings: AppSettings) -> tuple[_MovieCatalog, int]:
-        """取回完整候选集，使不同画质、排序和页码复用同一份上游响应。"""
+    async def _fetch_catalog(self, query: str, settings: AppSettings, *, quality: str = "") -> tuple[_MovieCatalog, int]:
+        """取回候选集，使不同排序和页码复用同一份上游响应；空关键词下按画质路由 4K/剧集榜单。"""
         message = None
+        url, params, _ = _tpb_catalog_target(query, quality)
         try:
             async with build_http_client(settings) as client:
-                if query:
-                    response = await client.get("https://apibay.org/q.php", params={"q": query, "cat": "200"})
-                else:
-                    response = await client.get("https://apibay.org/precompiled/data_top100_207.json")
+                response = await client.get(url, params=params or None)
                 response.raise_for_status()
             data = response.json()
             if not isinstance(data, list):
@@ -299,11 +317,13 @@ class TpbProvider(BaseProvider):
     ) -> tuple[list[MediaItem], ProviderHealth]:
         """先在完整候选集上筛选排序，再截取当前页并补充海报。"""
         query = query.strip()
-        key = api_cache_key(settings, query)
+        quality = str(filters.get("quality") or "")
+        _, _, variant = _tpb_catalog_target(query, quality)
+        key = api_cache_key(settings, query, variant) if variant else api_cache_key(settings, query)
         catalog = None if filters.get("refresh") else self._cache.get("movie-catalog", key)
         if not isinstance(catalog, _MovieCatalog):
             catalog = await asyncio.shield(self._cache.refresh(
-                "movie-catalog", key, lambda: self._fetch_catalog(query, settings),
+                "movie-catalog", key, lambda: self._fetch_catalog(query, settings, quality=quality),
             ))
         assert isinstance(catalog, _MovieCatalog)
         quality = filters.get("quality") or ""

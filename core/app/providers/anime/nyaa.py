@@ -205,17 +205,29 @@ def _anime_item(
 
 
 def _quality_matches(item: MediaItem, value: str) -> bool:
-    """匹配复合画质标签和界面提供的画质选项。"""
+    """匹配复合画质标签和界面提供的画质选项（同时兼顾标题规范与剧集合集识别）。"""
     quality = value.casefold().strip()
     if not quality or quality == "all" or quality.startswith("全部"):
         return True
-    text = " ".join(item.quality_tags).casefold()
-    if quality == "4k / bdrip 无损":
-        return "4k" in text or "bdrip" in text
+    if quality in {"剧集合集", "series", "collection"}:
+        combined = " ".join([item.title, *item.quality_tags])
+        return bool(re.search(r"合集|全集|剧集|complete|season|S\d{1,2}\b", combined, re.I))
+    raw_text = " ".join([*item.quality_tags, item.title]).casefold()
+    text = (
+        raw_text.replace("x265", "hevc")
+        .replace("h.265", "hevc")
+        .replace("h265", "hevc")
+        .replace("2160p", "4k")
+        .replace("uhd", "4k")
+        .replace("blu-ray", "bluray")
+        .replace("bdrip", "bluray")
+        .replace("brrip", "bluray")
+        .replace("webrip", "web-dl")
+    )
+    text = re.sub(r"\bweb(?:[. _-]+dl)?\b", "web-dl", text)
     quality = {"720p 轻量": "720p", "2160p uhd remux / dv": "4k remux"}.get(quality, quality)
-    text = text.replace("x265", "hevc")
     quality = quality.replace("h.265", "hevc").replace("h265", "hevc").replace("x265", "hevc")
-    quality = quality.replace("2160p", "4k").replace("hevc-10bit", "hevc 10bit")
+    quality = quality.replace("2160p", "4k").replace("uhd", "4k").replace("hevc-10bit", "hevc 10bit")
     return all(term in text for term in re.findall(r"[\w.-]+", quality))
 
 

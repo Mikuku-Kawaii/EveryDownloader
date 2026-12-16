@@ -178,8 +178,9 @@ def _pick_checksum_asset(assets: list[Any], msi_name: str) -> dict[str, Any] | N
 
 
 def _parse_checksum_text(text: str, target_name: str) -> str | None:
-    """从校验文本中提取对应目标文件名的 64 位 SHA-256 十六进制串。"""
+    """从校验文本中提取对应目标文件名的 64 位 SHA-256 十六进制串（兼容 GitHub 将空格替换为点号）。"""
     target_lower = target_name.lower()
+    target_norm = re.sub(r"[\s.]+", ".", target_lower)
     bare_candidate: str | None = None
     lines = text.splitlines()
     for line in lines:
@@ -193,7 +194,7 @@ def _parse_checksum_text(text: str, target_name: str) -> str | None:
                 bare_candidate = digest
             continue
         basename = filename.rsplit("/", 1)[-1].rsplit("\\", 1)[-1].lower()
-        if basename == target_lower:
+        if basename == target_lower or re.sub(r"[\s.]+", ".", basename) == target_norm:
             return digest
     return bare_candidate
 

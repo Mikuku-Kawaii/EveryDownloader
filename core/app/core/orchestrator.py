@@ -306,9 +306,10 @@ class TaskOrchestrator:
         return task
 
     async def _publish_locked(self, task: DownloadTask) -> DownloadTask:
-        """持久化最新任务状态，再广播给订阅方。"""
+        """持久化最新任务状态，再广播给订阅方（记录已删除时丢弃广播以防止复活）。"""
         task = task.model_copy(update={"updated_at": datetime.now(UTC)})
-        await self.db.update_task(task)
+        if not await self.db.update_task(task):
+            return task
         await self.events.task_update(task, await self._summary_locked())
         return task
 
@@ -456,6 +457,9 @@ class TaskOrchestrator:
             if delete_files:
                 settings = await self.db.get_settings()
                 await self._delete_exclusive_artifacts(task, Path(settings.download_dir))
+            elif task.status != TaskStatus.COMPLETED:
+                settings = await self.db.get_settings()
+                await self._cleanup_empty_staging(task, Path(settings.download_dir))
             free = await self._get_free_disk()
             async with self._lock:
                 await self.db.delete_task(task_id)
@@ -591,6 +595,45 @@ class TaskOrchestrator:
             if not retry_needed:
                 break
         return deleted
+
+    @classmethod
+    def _cleanup_empty_staging_sync(
+        cls, task_id: str, candidates: list[Path], download_root: Path
+    ) -> None:
+        """删除未完成任务留下的空隔离临时目录（目录非空时绝不强制删文件）。"""
+        root = download_root.resolve()
+        for raw in candidates:
+            try:
+                target = raw.resolve()
+                is_task_dir = target.name == task_id or target.name.endswith(f"-{task_id}")
+                if (
+                    target == root
+                    or not target.is_relative_to(root)
+                    or not is_task_dir
+                    or target.name.casefold() in _SHARED_MEDIA_ROOTS
+                    or not target.is_dir()
+                    or any(target.iterdir())
+                ):
+                    continue
+                target.rmdir()
+                cls._prune_empty_parents(target.parent, root)
+            except OSError:
+                continue
+
+    async def _cleanup_empty_staging(self, task: DownloadTask, download_root: Path) -> None:
+        """移除未完成任务残留的空临时目录，保持下载目录整洁。"""
+        candidates: list[Path] = []
+        for raw_path, kind in await self.db.list_task_artifacts(task.id, kind="staging"):
+            if not await self.db.has_other_task_artifact(raw_path, exclude_task_id=task.id):
+                candidates.append(Path(raw_path))
+        try:
+            staging = task_directory(task, AppSettings(download_dir=str(download_root)))
+            if staging not in candidates:
+                candidates.append(staging)
+        except EngineError:
+            pass
+        if candidates:
+            await asyncio.to_thread(self._cleanup_empty_staging_sync, task.id, candidates, download_root)
 
     async def clear_inactive(self, *, delete_files: bool = False) -> tuple[int, int, int]:
         """删除除正在下载/处理中之外的所有任务，可选按产物清单安全删除独占文件与残留临时目录。"""

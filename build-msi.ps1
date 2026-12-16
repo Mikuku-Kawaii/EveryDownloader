@@ -35,8 +35,13 @@ $Msi = Get-ChildItem "$Root\apps\desktop\src-tauri\target\release\bundle\msi\*.m
 if ($Msi) {
     $Hash = (Get-FileHash -LiteralPath $Msi.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
     $SumPath = Join-Path $Msi.DirectoryName "SHA256SUMS.txt"
-    $SumLine = "$Hash  $($Msi.Name)`n"
-    [System.IO.File]::WriteAllText($SumPath, $SumLine, [System.Text.UTF8Encoding]::new($false))
+    $GhName = $Msi.Name -replace ' ', '.'
+    $SumLines = if ($GhName -ne $Msi.Name) {
+        "$Hash  $GhName`n$Hash  $($Msi.Name)`n"
+    } else {
+        "$Hash  $($Msi.Name)`n"
+    }
+    [System.IO.File]::WriteAllText($SumPath, $SumLines, [System.Text.UTF8Encoding]::new($false))
     Write-Host "`n构建完成：$($Msi.FullName) ($([math]::Round($Msi.Length / 1MB, 2)) MB)" -ForegroundColor Yellow
     Write-Host "SHA-256 ($($Msi.Name))：$Hash" -ForegroundColor Cyan
     Write-Host "校验和文件：$SumPath" -ForegroundColor Cyan

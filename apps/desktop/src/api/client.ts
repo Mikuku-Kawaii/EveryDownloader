@@ -287,10 +287,11 @@ export const api = {
   retryTask: (id: string) =>
     request<DownloadTask>(`/api/tasks/${encodeURIComponent(id)}/retry`, { method: 'POST' }),
 
-  deleteTask: (id: string) =>
-    request<{ ok: boolean; id: string }>(`/api/tasks/${encodeURIComponent(id)}`, {
-      method: 'DELETE',
-    }),
+  deleteTask: (id: string, deleteFiles = false) =>
+    request<{ ok: boolean; id: string }>(
+      `/api/tasks/${encodeURIComponent(id)}${deleteFiles ? '?delete_files=true' : ''}`,
+      { method: 'DELETE' },
+    ),
 
   pauseAllTasks: () => request<{ affected: number }>('/api/tasks/pause-all', { method: 'POST' }),
 
