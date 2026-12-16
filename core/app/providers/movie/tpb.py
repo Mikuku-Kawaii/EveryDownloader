@@ -3,6 +3,7 @@
 import asyncio
 import re
 from datetime import datetime, timezone
+from difflib import SequenceMatcher
 from hashlib import sha256
 from typing import Any
 from urllib.parse import quote
@@ -17,10 +18,11 @@ from app.core.models import (
 )
 from app.providers.anime.nyaa import _magnet, _matches_pattern, _nonnegative_int, _quality_matches
 from app.providers.base import BaseProvider, build_http_client
-from app.providers.movie.tmdb import _API, _IMDB_SUGGESTION, _POSTER, _is_dune_part_two, _title_key
+from app.providers.movie.tmdb import _API, _IMDB_SUGGESTION, _POSTER, _TVMAZE, _is_dune_part_two, _title_key
 
 _PAGE_SIZE = 25
 _COVER_TIMEOUT = 4.0
+_METAHUB_POSTER = "https://images.metahub.space/poster/small/{imdb_id}/img"
 _THEMES = ("slate", "stone", "sand", "plum", "sage")
 
 
@@ -31,7 +33,11 @@ class _MoviePoster(BaseModel):
     imdb_id: str | None = None
 _RELEASE_TAG = re.compile(
     r"\b(?:2160p|1080[pi]|720p|480p|4k|uhd|blu[ -]?ray|bdrip|web[ -]?(?:dl|rip)|"
-    r"[hx][ -]?26[45]|hevc|remux|hdr(?:10\+?)?|dolby vision|atmos)\b", re.I,
+    r"[hx][ -]?26[45]|hevc|remux|hdr(?:10\+?)?|dolby vision|atmos|xvid|divx|hdtv)\b", re.I,
+)
+_EPISODE_TAG = re.compile(
+    r"\b(?:S\d{1,2}(?:E\d{1,3}(?:[-~]E?\d{1,3})?)?|Season\s*\d+|Episode\s*\d+|COMPLETE(?:\s+SERIES)?|Mini[- ]?Series)\b",
+    re.I,
 )
 _TRACKERS = (
     "udp://tracker.opentrackr.org:1337/announce",
@@ -47,18 +53,19 @@ _SNAPSHOT = (
 
 
 def _movie_title(title: str) -> tuple[str, str]:
-    """提取片名和发行年份，用年份区分同名翻拍片。"""
+    """提取干净片名和发行年份，剥离季集标签与编码后缀以准确匹配封面。"""
     title = re.sub(r"[._]+", " ", title)
     title = re.sub(r"[\[(]((?:19|20)\d{2})[\])]", r" \1 ", title)
     title = re.sub(r"\[[^\]]*\]|\([^)]*\)", " ", title)
     title = _RELEASE_TAG.split(title, maxsplit=1)[0]
+    title = _EPISODE_TAG.split(title, maxsplit=1)[0]
     year = ""
     for match in reversed(list(re.finditer(r"\b(?:19|20)\d{2}\b", title))):
         if title[:match.start()].strip(" -") and int(match[0]) <= datetime.now().year + 1:
             year, title = match[0], title[:match.start()]
             break
     title = title.rsplit(" · ", 1)[-1]
-    return " ".join(title.split()).strip(" -–—"), year
+    return " ".join(title.split()).strip(" -–—:"), year
 
 
 def _placeholder(item_id: str, title: str) -> dict[str, str]:
@@ -70,21 +77,40 @@ def _placeholder(item_id: str, title: str) -> dict[str, str]:
 async def _movie_poster(
     client: httpx.AsyncClient, title: str, year: str, imdb_id: str | None, api_key: str,
 ) -> tuple[str, str | None] | None:
-    """先按编号或片名查询 IMDb，未命中时用片名及年份查询 TMDB。"""
+    """依次通过 IMDb、TMDB、TVMaze 与 Metahub 补全电影或剧集海报。"""
     query = imdb_id or title
+    matched_imdb = imdb_id if imdb_id and re.fullmatch(r"tt\d+", imdb_id) else None
     try:
         response = await client.get(f"{_IMDB_SUGGESTION}/{quote(query, safe='')}.json")
         suggestions = response.raise_for_status().json().get("d") or []
+        clean_query = _title_key(title)
+        best_fuzzy: tuple[float, dict[str, Any]] | None = None
         for row in suggestions:
             if not isinstance(row, dict) or not re.fullmatch(r"tt\d+", str(row.get("id"))):
                 continue
+            if row.get("qid") in ("tvEpisode", "videoGame") and not imdb_id:
+                continue
             if imdb_id and row["id"] != imdb_id:
                 continue
-            if not imdb_id and (
-                _title_key(str(row.get("l") or "")) != _title_key(title)
-                or (year and row.get("y") and str(row["y"]) != year)
-            ):
-                continue
+            if not imdb_id:
+                if year and row.get("y") and str(row["y"]) != year:
+                    continue
+                row_key = _title_key(str(row.get("l") or ""))
+                if not row_key:
+                    continue
+                if row_key != clean_query:
+                    ratio = SequenceMatcher(None, clean_query, row_key).ratio()
+                    if ratio >= 0.84 and (best_fuzzy is None or ratio > best_fuzzy[0]):
+                        best_fuzzy = (ratio, row)
+                    continue
+            matched_imdb = matched_imdb or row["id"]
+            image = row.get("i")
+            poster = image.get("imageUrl") if isinstance(image, dict) else None
+            if isinstance(poster, str) and poster.startswith(("https://", "http://")):
+                return poster.replace("_V1_.jpg", "_V1_UX500_.jpg"), row["id"]
+        if best_fuzzy is not None:
+            row = best_fuzzy[1]
+            matched_imdb = matched_imdb or row["id"]
             image = row.get("i")
             poster = image.get("imageUrl") if isinstance(image, dict) else None
             if isinstance(poster, str) and poster.startswith(("https://", "http://")):
@@ -100,19 +126,46 @@ async def _movie_poster(
             path = row.get("poster_path") if isinstance(row, dict) else None
             if isinstance(path, str) and path.startswith("/"):
                 return _POSTER + path, imdb_id
+    if title:
+        try:
+            tv = await client.get(f"{_TVMAZE}/singlesearch/shows", params={"q": title})
+            if tv.status_code == 200:
+                show = tv.json()
+                if isinstance(show, dict):
+                    show_year = str(show.get("premiered") or "")[:4]
+                    if not year or not show_year or show_year == year:
+                        externals = show.get("externals") or {}
+                        tv_imdb = externals.get("imdb") if isinstance(externals, dict) else None
+                        valid_imdb = tv_imdb if isinstance(tv_imdb, str) and re.fullmatch(r"tt\d+", tv_imdb) else None
+                        image = show.get("image") or {}
+                        poster = (image.get("medium") or image.get("original")) if isinstance(image, dict) else None
+                        if isinstance(poster, str) and poster.startswith(("https://", "http://")):
+                            return poster, matched_imdb or valid_imdb
+        except Exception:
+            pass
+    if matched_imdb:
+        return _METAHUB_POSTER.format(imdb_id=matched_imdb), matched_imdb
     return None
 
 
 async def _fill_movie_covers(
-    items: list[MediaItem], settings: AppSettings, cache: ApiResponseCache[BaseModel] | None = None,
+    items: list[MediaItem],
+    settings: AppSettings,
+    cache: ApiResponseCache[BaseModel] | None = None,
+    *,
+    max_groups: int = 16,
+    known_poster: tuple[str, str | None] | None = None,
 ) -> None:
-    """当前页内合并同片发行版，限时查询前十六部影片并复用统一缓存中的高清海报。"""
+    """当前页内合并同片发行版，限时查询前 max_groups 部影片并复用统一缓存中的高清海报。"""
     groups: dict[tuple[str, str], list[MediaItem]] = {}
     for item in items:
         if item.cover_url:
             continue
         title, year = _movie_title(item.title)
         imdb_id = getattr(item.metadata, "imdb_id", None)
+        if known_poster and known_poster[1] and imdb_id == known_poster[1]:
+            item.cover_url = known_poster[0]
+            continue
         key = (imdb_id, "") if imdb_id else (_title_key(title), year)
         if key[0]:
             groups.setdefault(key, []).append(item)
@@ -130,7 +183,7 @@ async def _fill_movie_covers(
         cached = cache.get("movie-cover", api_cache_key(settings, *key)) if cache is not None else None
         if isinstance(cached, _MoviePoster):
             apply(group, (cached.url, cached.imdb_id))
-        elif index < 16:
+        elif index < max_groups:
             pending[key] = group
     if not pending:
         return

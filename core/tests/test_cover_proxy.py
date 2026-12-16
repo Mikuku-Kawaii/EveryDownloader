@@ -79,7 +79,10 @@ async def test_image_headers_authentication_and_cache(desktop_api, dns, respx_mo
     assert request.headers["Host"] == host
     assert request.headers.get("Referer") == referer
     assert request.headers["Accept"] == "image/avif,image/webp,image/apng,image/*,*/*;q=0.8"
+    assert "Mozilla/5.0" in request.headers["User-Agent"]
     assert (await desktop_api.get(_PROXY_PATH, params={"url": url})).status_code == 401
+
+    assert str(_ROUTER._normalize_image_url(httpx.URL("http://p2.music.126.net/cover.jpg"))) == "https://p2.music.126.net/cover.jpg"
 
 
 @pytest.mark.parametrize("url", [

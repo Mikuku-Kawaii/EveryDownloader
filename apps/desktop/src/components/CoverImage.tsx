@@ -79,7 +79,7 @@ function Poster({ url, src, alt, className = 'art-cover-img', withScrim = true, 
   return <>
     {state === 'loading' && <div className="cover-shimmer" aria-hidden="true" />}
     <img key={attempt} ref={image} className={className + (state === 'loaded' ? ' is-loaded' : '')}
-      src={source} alt={alt} loading={priority ? 'eager' : 'lazy'} fetchPriority={priority === 'high' ? 'high' : 'auto'}
+      src={source} alt={alt} draggable={false} loading={priority ? 'eager' : 'lazy'} fetchPriority={priority === 'high' ? 'high' : 'auto'}
       decoding="async" crossOrigin={source.includes('/api/proxy/image?') ? 'anonymous' : undefined}
       referrerPolicy="no-referrer" onLoad={() => setState('loaded')} onError={() => setState('failed')} />
     {withScrim && state === 'loaded' && <div className="art-cover-scrim" aria-hidden="true" />}

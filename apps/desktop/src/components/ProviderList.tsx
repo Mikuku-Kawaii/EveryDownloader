@@ -67,7 +67,8 @@ export function ProviderList({ compact = false }: { compact?: boolean }) {
   }
   const name = (p: ProviderDiagnosticItem) => SOURCE_NAMES[p.id] || p.name || p.id;
   const issue =
-    items.find((p) => !p.ok) || all.find((p) => !p.ok && !['auth_required', 'proxy_required'].includes(p.status));
+    items.find((p) => !p.ok && p.id !== 'slskd' && p.status !== 'auth_required') ||
+    all.find((p) => !p.ok && p.id !== 'slskd' && !['auth_required', 'proxy_required'].includes(p.status));
   const alternatives = items.find((p) => p.id === detail);
   return (
     <section className={compact ? 'ed-card dashboard-panel' : 'stack'}>

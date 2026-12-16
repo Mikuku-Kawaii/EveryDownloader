@@ -20,6 +20,147 @@ _CINEMETA = "https://v3-cinemeta.strem.io"
 _TVMAZE = "https://api.tvmaze.com"
 _DUNE_IMDB = "tt15239678"
 _HTML_TAG = re.compile(r"<[^>]+>")
+_WIKIDATA_FILM_DESC = re.compile(
+    r"\b(?:film|movie|motion picture|animated feature|television series|tv series|miniseries|anime)\b",
+    re.I,
+)
+_ZHWIKI_MEDIA_DESC = re.compile(
+    r"(?:电影|影片|动画片|纪录片|电视剧|剧集|连续剧|动漫|漫威|film|movie|television|series)",
+    re.I,
+)
+_ENGLISH_DISAMBIG_RE = re.compile(
+    r"\s*\((?:(?:\d{4}\s+)?(?:film|movie|TV series|miniseries|video game|anime)|film series)\)\s*$",
+    re.I,
+)
+_SEQUEL_ARABIC_RE = re.compile(r"^(.+?)\s*(?:第\s*)?([1-9]|1[0-9])\s*(?:部|季)?$")
+_SEQUEL_CJK_RE = re.compile(r"^(.+?)\s*(?:第\s*)?([一二三四五六七八九十])[部季]?$")
+_SEQUEL_ROMAN_RE = re.compile(r"^(.+?)\s+(I|II|III|IV|V|VI|VII|VIII)$", re.I)
+_CJK_NUM_MAP = {"一": "1", "二": "2", "三": "3", "四": "4", "五": "5", "六": "6", "七": "7", "八": "8", "九": "9", "十": "10"}
+_ROMAN_NUM_MAP = {"i": "1", "ii": "2", "iii": "3", "iv": "4", "v": "5", "vi": "6", "vii": "7", "viii": "8"}
+
+# 常见中文影视系列与热门续集直通词典，防止海外站译名差异或未上映新片返回 0 结果
+_FRANCHISE_ALIASES: dict[str, str] = {
+    "蜘蛛侠": "Spider-Man",
+    "超凡蜘蛛侠": "The Amazing Spider-Man",
+    "蜘蛛侠纵横宇宙": "Spider-Man: Across the Spider-Verse",
+    "蜘蛛侠平行宇宙": "Spider-Man: Into the Spider-Verse",
+    "复仇者联盟": "Avengers",
+    "复仇者": "Avengers",
+    "阿凡达": "Avatar",
+    "沙丘": "Dune",
+    "蝙蝠侠": "Batman",
+    "黑暗骑士": "The Dark Knight",
+    "钢铁侠": "Iron Man",
+    "美国队长": "Captain America",
+    "雷神": "Thor",
+    "银河护卫队": "Guardians of the Galaxy",
+    "奇异博士": "Doctor Strange",
+    "黑豹": "Black Panther",
+    "毒液": "Venom",
+    "死侍": "Deadpool",
+    "金刚狼": "Wolverine",
+    "x战警": "X-Men",
+    "超人": "Superman",
+    "正义联盟": "Justice League",
+    "海王": "Aquaman",
+    "神奇女侠": "Wonder Woman",
+    "哈利波特": "Harry Potter",
+    "神奇动物": "Fantastic Beasts",
+    "指环王": "Lord of the Rings",
+    "魔戒": "Lord of the Rings",
+    "霍比特人": "The Hobbit",
+    "星球大战": "Star Wars",
+    "变形金刚": "Transformers",
+    "速度与激情": "Fast & Furious",
+    "碟中谍": "Mission Impossible",
+    "007": "James Bond",
+    "黑客帝国": "The Matrix",
+    "疾速追杀": "John Wick",
+    "侏罗纪世界": "Jurassic World",
+    "侏罗纪公园": "Jurassic Park",
+    "加勒比海盗": "Pirates of the Caribbean",
+    "终结者": "Terminator",
+    "异形": "Alien",
+    "铁血战士": "Predator",
+    "生化危机": "Resident Evil",
+    "寂静岭": "Silent Hill",
+    "流浪地球": "The Wandering Earth",
+    "哪吒": "Ne Zha",
+    "哪吒之魔童闹海": "Ne Zha 2",
+    "哪吒之魔童降世": "Ne Zha",
+    "封神": "Creation of the Gods",
+    "疯狂动物城": "Zootopia",
+    "冰雪奇缘": "Frozen",
+    "功夫熊猫": "Kung Fu Panda",
+    "头脑特工队": "Inside Out",
+    "玩具总动员": "Toy Story",
+    "神偷奶爸": "Despicable Me",
+    "小黄人": "Minions",
+    "怪兽电力公司": "Monsters, Inc.",
+    "驯龙高手": "How to Train Your Dragon",
+    "星际穿越": "Interstellar",
+    "盗梦空间": "Inception",
+    "奥本海默": "Oppenheimer",
+    "信条": "Tenet",
+    "记忆碎片": "Memento",
+    "肖申克的救赎": "The Shawshank Redemption",
+    "教父": "The Godfather",
+    "阿甘正传": "Forrest Gump",
+    "泰坦尼克号": "Titanic",
+    "楚门的世界": "The Truman Show",
+    "寄生虫": "Parasite",
+    "千与千寻": "Spirited Away",
+    "你的名字": "Your Name",
+    "天气之子": "Weathering with You",
+    "铃芽之旅": "Suzume",
+    "哈尔的移动城堡": "Howl's Moving Castle",
+    "龙猫": "My Neighbor Totoro",
+    "幽灵公主": "Princess Mononoke",
+    "你想活出怎样的人生": "The Boy and the Heron",
+    "灌篮高手": "The First Slam Dunk",
+    "名侦探柯南": "Detective Conan",
+    "海贼王": "One Piece",
+    "火影忍者": "Naruto",
+    "进击的巨人": "Attack on Titan",
+    "鬼灭之刃": "Demon Slayer",
+    "咒术回战": "Jujutsu Kaisen",
+    "葬送的芙莉莲": "Frieren",
+    "药屋少女的呢喃": "The Apothecary Diaries",
+    "电锯人": "Chainsaw Man",
+    "权力的游戏": "Game of Thrones",
+    "龙之家族": "House of the Dragon",
+    "绝命毒师": "Breaking Bad",
+    "风骚律师": "Better Call Saul",
+    "怪奇物语": "Stranger Things",
+    "最后生还者": "The Last of Us",
+    "黑镜": "Black Mirror",
+    "神探夏洛克": "Sherlock",
+    "生活大爆炸": "The Big Bang Theory",
+    "老友记": "Friends",
+    "行尸走肉": "The Walking Dead",
+    "黑袍纠察队": "The Boys",
+    "双城之战": "Arcane",
+    "辐射": "Fallout",
+    "鱿鱼游戏": "Squid Game",
+}
+
+_SEQUEL_EXACT_ALIASES: dict[str, tuple[str, int | None]] = {
+    "蜘蛛侠4": ("Spider-Man: Brand New Day", 2026),
+    "蜘蛛侠崭新之日": ("Spider-Man: Brand New Day", 2026),
+    "沙丘2": ("Dune: Part Two", 2024),
+    "沙丘第二部": ("Dune: Part Two", 2024),
+    "沙丘3": ("Dune: Part Three", None),
+    "阿凡达2": ("Avatar: The Way of Water", 2022),
+    "阿凡达3": ("Avatar: Fire and Ash", 2025),
+    "复仇者联盟5": ("Avengers: Doomsday", 2026),
+    "复仇者联盟6": ("Avengers: Secret Wars", None),
+    "哪吒2": ("Ne Zha 2", 2025),
+    "疯狂动物城2": ("Zootopia 2", 2025),
+    "死侍3": ("Deadpool & Wolverine", 2024),
+    "头脑特工队2": ("Inside Out 2", 2024),
+    "美国队长4": ("Captain America: Brave New World", 2025),
+}
+
 _OTHER_SNAPSHOTS = (
     (
         ("interstellar", "星际穿越", "星際穿越", "tt0816692"),
@@ -51,6 +192,74 @@ def needs_movie_alias(title: str) -> bool:
     return bool(re.search(r"[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]", title) or re.fullmatch(r"tt\d+", title, re.I))
 
 
+def split_sequel_query(title: str) -> tuple[str, str] | None:
+    """拆分片名与续集序号（支持阿拉伯数字、中文数字及罗马数字）。"""
+    text = " ".join(normalize("NFKC", title).split())
+    if not text:
+        return None
+    if match := _SEQUEL_ARABIC_RE.fullmatch(text):
+        base, num = match[1].strip(" ：:·-"), match[2]
+        if base and not _title_key(text) in _FRANCHISE_ALIASES:
+            return base, num
+    if match := _SEQUEL_CJK_RE.fullmatch(text):
+        base, cjk = match[1].strip(" ：:·-"), match[2]
+        if base and _title_key(base) in _FRANCHISE_ALIASES:
+            return base, _CJK_NUM_MAP[cjk]
+    if match := _SEQUEL_ROMAN_RE.fullmatch(text):
+        base, roman = match[1].strip(" ：:·-"), match[2].lower()
+        if base:
+            return base, _ROMAN_NUM_MAP[roman]
+    return None
+
+
+def local_movie_alias(title: str) -> tuple[str, int | None] | None:
+    """通过本地系列词典为常见中文片名和续集提供快速英文译名。"""
+    key = _title_key(title)
+    if not key:
+        return None
+    if key in _SEQUEL_EXACT_ALIASES:
+        return _SEQUEL_EXACT_ALIASES[key]
+    if key in _FRANCHISE_ALIASES:
+        return _FRANCHISE_ALIASES[key], None
+    if parts := split_sequel_query(title):
+        base, num = parts
+        base_key = _title_key(base)
+        exact_key = f"{base_key}{num}"
+        if exact_key in _SEQUEL_EXACT_ALIASES:
+            return _SEQUEL_EXACT_ALIASES[exact_key]
+        if base_key in _FRANCHISE_ALIASES:
+            return f"{_FRANCHISE_ALIASES[base_key]} {num}", None
+    return None
+
+
+def movie_fallback_aliases(query: str, primary_alias: str = "") -> tuple[str, ...]:
+    """为中文续集或未命中精确片名的检索生成由近及远的英文回退词。"""
+    title, _ = movie_query_parts(query)
+    if re.fullmatch(r"tt\d+", title, re.I):
+        return ()
+    candidates: list[str] = []
+    if parts := split_sequel_query(title):
+        base, num = parts
+        base_key = _title_key(base)
+        if base_key in _FRANCHISE_ALIASES:
+            en_base = _FRANCHISE_ALIASES[base_key]
+            candidates.append(f"{en_base} {num}")
+            candidates.append(en_base)
+    if primary_alias and (needs_movie_alias(title) or split_sequel_query(title)):
+        if ":" in primary_alias:
+            candidates.append(primary_alias.split(":", 1)[0].strip())
+        if seq := split_sequel_query(primary_alias):
+            candidates.append(seq[0])
+    seen = {title.casefold(), primary_alias.casefold()}
+    unique: list[str] = []
+    for cand in candidates:
+        cleaned = " ".join(cand.split()).strip()
+        if cleaned and cleaned.casefold() not in seen:
+            seen.add(cleaned.casefold())
+            unique.append(cleaned)
+    return tuple(unique)
+
+
 def _parse_year(value: object) -> int | None:
     """从年份或日期前缀提取四位年份。"""
     match = re.match(r"((?:18|19|20)\d{2})", str(value or "").strip())
@@ -73,25 +282,101 @@ def _clean_html(text: object) -> str:
     return " ".join(_HTML_TAG.sub(" ", text).split()).strip()
 
 
-async def _localized_film(title: str, year: int | None, settings: AppSettings) -> MovieMeta | None:
-    """按 Wikidata 的精确译名、电影描述及上映年份识别影片，排除同名人物和书籍。"""
-    language = "ja" if re.search(r"[\u3040-\u30ff]", title) else "ko" if re.search(r"[\uac00-\ud7af]", title) else "zh"
+async def _zhwiki_english_title(title: str, year: int | None, settings: AppSettings) -> str | None:
+    """当 Wikidata 未匹配时，借助中文维基百科跨语种链接补全英文片名。"""
     try:
-        async with build_http_client(settings, timeout=4) as client:
+        async with build_http_client(settings, timeout=2.5) as client:
+            response = await client.get(
+                "https://zh.wikipedia.org/w/api.php",
+                params={
+                    "action": "query",
+                    "generator": "search",
+                    "gsrsearch": title,
+                    "gsrlimit": 5,
+                    "prop": "langlinks|description",
+                    "lllang": "en",
+                    "format": "json",
+                    "formatversion": 2,
+                },
+            )
+            pages = (response.raise_for_status().json().get("query") or {}).get("pages") or []
+    except (httpx.HTTPError, ValueError, TypeError, AttributeError, TimeoutError):
+        return None
+    if not isinstance(pages, list):
+        return None
+    for page in sorted(pages, key=lambda row: row.get("index", 99) if isinstance(row, dict) else 99):
+        if not isinstance(page, dict):
+            continue
+        desc = str(page.get("description") or "")
+        page_title = str(page.get("title") or "")
+        if not (_ZHWIKI_MEDIA_DESC.search(desc) or _ZHWIKI_MEDIA_DESC.search(page_title)):
+            continue
+        if year is not None and (desc_year := _parse_year(desc)) is not None and desc_year != year:
+            continue
+        links = page.get("langlinks") or []
+        if not links or not isinstance(links[0], dict):
+            continue
+        en_title = str(links[0].get("title") or "").strip()
+        en_title = _ENGLISH_DISAMBIG_RE.sub("", en_title).strip()
+        if en_title and re.search(r"[A-Za-z]", en_title):
+            return en_title
+    return None
+
+
+async def _localized_film(title: str, year: int | None, settings: AppSettings) -> MovieMeta | None:
+    """串联 Wikidata、中文维基百科与本地系列词典识别中文片名及续集译名。"""
+    language = "ja" if re.search(r"[\u3040-\u30ff]", title) else "ko" if re.search(r"[\uac00-\ud7af]", title) else "zh"
+    rows: list[Any] = []
+    try:
+        async with build_http_client(settings, timeout=3.5) as client:
             response = await client.get("https://www.wikidata.org/w/api.php", params={
                 "action": "wbsearchentities", "search": title, "language": language, "uselang": "en",
-                "type": "item", "limit": 6, "format": "json",
+                "type": "item", "limit": 8, "format": "json",
             })
             rows = response.raise_for_status().json().get("search") or []
-        for row in rows:
-            if not isinstance(row, dict) or _title_key((row.get("match") or {}).get("text") or "") != _title_key(title):
-                continue
-            description, label = row.get("description") or "", row.get("label")
-            film = re.match(r"^((?:18|19|20)\d{2})\b[^;]*?\b(?:film|movie|television series|tv series)\b", description, re.I)
-            if film and label and (year is None or int(film[1]) == year):
-                return MovieMeta(title=f"{title} · {label} ({film[1]})", original_title=label, year=int(film[1]))
-    except (httpx.HTTPError, ValueError, AttributeError, TypeError):
-        pass
+    except (httpx.HTTPError, ValueError, AttributeError, TypeError, TimeoutError):
+        rows = []
+
+    exact_key = _title_key(title)
+    best_exact: MovieMeta | None = None
+    best_fuzzy: MovieMeta | None = None
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        description, label = str(row.get("description") or ""), row.get("label")
+        if not isinstance(label, str) or not label.strip() or not _WIKIDATA_FILM_DESC.search(description):
+            continue
+        year_match = re.search(r"\b((?:18|19|20)\d{2})\b", description)
+        desc_year = int(year_match[1]) if year_match else None
+        if year is not None and desc_year is not None and desc_year != year:
+            continue
+        matched_text = _title_key((row.get("match") or {}).get("text") or "")
+        candidate = MovieMeta(
+            title=f"{title} · {label} ({desc_year})" if desc_year else f"{title} · {label}",
+            original_title=label,
+            year=desc_year,
+        )
+        if matched_text == exact_key:
+            best_exact = candidate
+            break
+        if best_fuzzy is None and re.search(r"[A-Za-z]", label):
+            best_fuzzy = candidate
+
+    if best_exact is not None:
+        return best_exact
+    if en_wiki := await _zhwiki_english_title(title, year, settings):
+        return MovieMeta(title=f"{title} · {en_wiki}", original_title=en_wiki, year=year)
+    if best_fuzzy is not None:
+        return best_fuzzy
+    if local := local_movie_alias(title):
+        alias, alias_year = local
+        picked_year = year or alias_year
+        return MovieMeta(
+            title=f"{title} · {alias} ({picked_year})" if picked_year else f"{title} · {alias}",
+            original_title=alias,
+            year=picked_year,
+            is_fallback=True,
+        )
     return None
 
 
@@ -419,10 +704,11 @@ class TmdbProvider(MovieMetaProvider):
                 key = _title_key(title)
                 movie = max(
                     candidates,
-                    key=lambda row: key in (_title_key(row["title"]), _title_key(str(row.get("original_title") or ""))),
+                    key=lambda row: (
+                        key in (_title_key(row["title"]), _title_key(str(row.get("original_title") or ""))),
+                        float(row.get("popularity") or 0),
+                    ),
                 )
-                if needs_movie_alias(title) and key not in (_title_key(movie["title"]), _title_key(movie.get("original_title") or "")):
-                    return None
                 response = await client.get(f"{_API}/movie/{movie['id']}/external_ids", params={"api_key": api_key})
                 response.raise_for_status()
                 imdb_id = response.json().get("imdb_id")

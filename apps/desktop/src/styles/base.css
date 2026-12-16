@@ -36,7 +36,39 @@ h3 { font-size: var(--size-body); }
 }
 
 *, *::before, *::after { box-sizing: border-box; }
-html, body, #root { height: 100%; margin: 0; overflow: hidden; }
+html, body, #root {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+  user-select: none;
+  -webkit-user-select: none;
+}
+img, a, button { -webkit-user-drag: none; }
+input,
+textarea,
+[contenteditable='true'],
+.selectable,
+code,
+pre,
+.synopsis,
+.archive-path,
+.inline-alert > span,
+.status-toast > span,
+.clipboard-card p,
+.meta-block h2,
+.meta-block small,
+.stream-preview h2,
+.stream-preview .list-entry small,
+.transfer-row > header strong,
+.transfer-details .ellipsis,
+.settings-hint,
+.settings-error,
+.flat-row-info small,
+.engine-grid small.numeric,
+.engine-role {
+  user-select: text;
+  -webkit-user-select: text;
+}
 button, input, textarea { font: inherit; color: inherit; }
 button { cursor: pointer; }
 button:disabled { cursor: not-allowed; opacity: 0.48; }

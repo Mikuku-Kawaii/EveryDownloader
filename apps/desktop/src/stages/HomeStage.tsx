@@ -280,7 +280,17 @@ function Overview({ active }: { active: boolean }) {
         <div className="home-posters">
           {loading && !cards.length && Array.from({ length: 5 }, (_, i) => <div key={i} className="sk-box" />)}
           {cards.map((card) => (
-            <button key={card.bangumi_id} title={card.title} onClick={() => openCategory('anime', card.title)}>
+            <button
+              key={card.bangumi_id}
+              title={card.title}
+              onClick={() => openCategory('anime', card.title)}
+              onContextMenu={(e) =>
+                openContextMenu(e, [
+                  { label: '查看番剧', onClick: () => openCategory('anime', card.title) },
+                  { label: '复制番剧标题', onClick: () => void copyText(card.title) },
+                ])
+              }
+            >
               <span>
                 <CoverImage alt={card.title} src={card.cover_url} withScrim={false} />
               </span>
