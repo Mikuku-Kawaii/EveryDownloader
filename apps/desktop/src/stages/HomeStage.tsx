@@ -166,7 +166,7 @@ function Results({ active, query }: { active: boolean; query: string }) {
     if (data) useAppStore.getState().recordSources(data.provider_status);
   }, [data]);
   return (
-    <div className="stage-view">
+    <div className="stage-view view-swap-enter">
       <header className="results-title">
         <h2>融合搜索</h2>
         {data && (
@@ -223,7 +223,7 @@ function Overview({ active }: { active: boolean }) {
   const latest = data?.items.filter((item) => item.day_of_week === today || item.updated_today) ?? [];
   const cards = (latest.length ? latest : (data?.items ?? [])).slice(0, 5);
   return (
-    <div className="stage-view">
+    <div className="stage-view view-swap-enter">
       <section className="start-panel ed-card">
         <div>
           <h2>查找资源或解析链接</h2>

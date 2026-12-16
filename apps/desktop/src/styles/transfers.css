@@ -68,6 +68,21 @@
   overflow: auto;
   scrollbar-width: none;
 }
+.transfer-row {
+  transition: background-color var(--dur-fast) var(--ease);
+}
+.transfer-row:hover {
+  background: var(--hover);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .transfer-row:is([data-status='downloading'], [data-status='postprocessing']) .progress-track > span::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.38), transparent);
+    animation: ed-progress-sheen 1.6s linear infinite;
+  }
+}
 .transfer-row header .transfer-status + .numeric {
   color: inherit;
 }

@@ -59,12 +59,12 @@ h1, h2, h3 { text-wrap: balance; }
 }
 
 /* =========================================================================
-   全站克制切换动效体系（舞台切换 / 详情钻取 / 子视图切换 / 弹窗与弹层入场）
+   全站克制切换动效体系（舞台切换 / 详情钻取 / 弹层 / 检视面板 / 网格与进度）
    ========================================================================= */
 @keyframes ed-view-enter {
   from {
     opacity: 0;
-    transform: translateY(7px);
+    transform: translateY(8px);
   }
   to {
     opacity: 1;
@@ -94,50 +94,187 @@ h1, h2, h3 { text-wrap: balance; }
   }
 }
 
+@keyframes ed-pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.965);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes ed-slide-up {
+  from {
+    opacity: 0;
+    transform: translateY(12px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes ed-toast-in {
+  from {
+    opacity: 0;
+    transform: translateX(16px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+}
+
+@keyframes ed-panel-in {
+  from {
+    opacity: 0;
+    transform: translateX(14px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes ed-drawer-in {
+  from {
+    opacity: 0;
+    transform: translateX(28px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes ed-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes ed-card-enter {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes ed-progress-sheen {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(220%); }
+}
+
 .stage-pane.is-active {
-  animation: ed-view-enter 210ms var(--ease) backwards;
+  animation: ed-view-enter var(--dur-normal) var(--ease) backwards;
 }
 
 .view-swap-enter {
-  animation: ed-view-enter 190ms var(--ease) backwards;
+  animation: ed-view-enter 200ms var(--ease) backwards;
 }
 
 .view-detail-enter {
-  animation: ed-detail-enter 220ms var(--ease) backwards;
+  animation: ed-detail-enter var(--dur-normal) var(--ease) backwards;
 }
 
 .engine-config-box {
-  animation: ed-expand-enter 170ms var(--ease) backwards;
+  animation: ed-expand-enter 180ms var(--ease) backwards;
 }
 
+.dropdown-popover {
+  opacity: 0;
+  transition-property: opacity, transform, display, overlay;
+  transition-duration: 170ms;
+  transition-timing-function: var(--ease);
+  transition-behavior: allow-discrete;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .dropdown-popover {
+    transform-origin: top right;
+    transform: translateY(-6px) scale(0.965);
+  }
+}
 .dropdown-popover:is(:popover-open, [data-open]) {
-  transition: opacity 150ms var(--ed-dock-ease), transform 170ms var(--ed-dock-ease);
   opacity: 1;
-  transform: translateY(0) scale(1);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .dropdown-popover:is(:popover-open, [data-open]) {
+    transform: translateY(0) scale(1);
+  }
 }
 @starting-style {
   .dropdown-popover:is(:popover-open, [data-open]) {
     opacity: 0;
-    transform: translateY(-6px) scale(0.98);
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  @starting-style {
+    .dropdown-popover:is(:popover-open, [data-open]) {
+      transform: translateY(-6px) scale(0.965);
+    }
   }
 }
 
+.ml-dialog {
+  opacity: 0;
+  transition-property: opacity, transform, display, overlay;
+  transition-duration: 200ms;
+  transition-timing-function: var(--ease);
+  transition-behavior: allow-discrete;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .ml-dialog {
+    transform: translateY(10px) scale(0.97);
+  }
+}
 .ml-dialog[open] {
-  transition: opacity 170ms var(--ed-dock-ease), transform 200ms var(--ed-dock-ease);
   opacity: 1;
-  transform: translateY(0) scale(1);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .ml-dialog[open] {
+    transform: translateY(0) scale(1);
+  }
 }
 @starting-style {
   .ml-dialog[open] {
     opacity: 0;
-    transform: translateY(8px) scale(0.975);
   }
 }
+@media (prefers-reduced-motion: no-preference) {
+  @starting-style {
+    .ml-dialog[open] {
+      transform: translateY(10px) scale(0.97);
+    }
+  }
+}
+
 .ml-dialog::backdrop {
-  transition: opacity 170ms ease;
+  background-color: transparent;
+  backdrop-filter: blur(0px);
+  transition-property: background-color, backdrop-filter, display, overlay;
+  transition-duration: 200ms;
+  transition-timing-function: ease;
+  transition-behavior: allow-discrete;
+}
+.ml-dialog[open]::backdrop {
+  background-color: var(--ed-overlay-backdrop);
+  backdrop-filter: blur(4px);
 }
 @starting-style {
   .ml-dialog[open]::backdrop {
-    opacity: 0;
+    background-color: transparent;
+    backdrop-filter: blur(0px);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .dropdown-popover,
+  .ml-dialog,
+  .ml-dialog::backdrop {
+    transition-duration: 90ms;
   }
 }

@@ -32,7 +32,7 @@ function Discover({ active, parse }: { active: boolean; parse: (url: string) => 
   const items = query.data?.items || [];
   const fault = query.error?.message || query.data?.provider_status?.[source]?.message;
   return (
-    <div className="stack">
+    <div className="stack view-swap-enter">
       <form
         className="line"
         onSubmit={(e) => {
@@ -169,7 +169,7 @@ function TrackPicker({ data, scan }: { data: StreamParseResult; scan: StageFilte
     setBusy(false);
   }
   return (
-    <div className="stream-grid">
+    <div className="stream-grid view-swap-enter">
       <div className="ed-card stream-preview">
         <div className="video-art">
           <CoverImage src={data.cover_url} alt={data.title} withScrim={false} />
@@ -419,12 +419,14 @@ export function LinkSnifferStage({ active = true }: { active?: boolean }) {
               )}
             </div>
             {cloud ? (
-              <CloudDirectory
-                key={text}
-                active={active && (!pendingCloud || text === pendingCloud.url)}
-                text={text}
-                links={links}
-              />
+              <div className="view-swap-enter" key="cloud-dir">
+                <CloudDirectory
+                  key={text}
+                  active={active && (!pendingCloud || text === pendingCloud.url)}
+                  text={text}
+                  links={links}
+                />
+              </div>
             ) : (
               <>
                 {hasCloud && (
