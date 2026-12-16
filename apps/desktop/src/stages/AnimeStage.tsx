@@ -8,9 +8,11 @@ import { SearchPages } from '@/components/SearchPages';
 import { GridSkeleton, RowsSkeleton } from '@/components/Skeleton';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { InlineAlert } from '@/components/ui/InlineAlert';
+import { openContextMenu } from '@/components/ui/ContextMenu';
 import { Select } from '@/components/ui/Select';
 import { useAppStore } from '@/store/useAppStore';
 import type { BangumiListResponse } from '@/types/api';
+import { copyText } from '@/utils/media';
 import { useViewQuery } from '@/utils/useViewQuery';
 import { ANIME_SOURCES as sources, minimumSeeders, useMediaSearch } from '@/utils/useMediaSearch';
 
@@ -174,6 +176,12 @@ export function AnimeStage({ active = true }: { active?: boolean }) {
                     key={card.bangumi_id}
                     aria-pressed={card.bangumi_id === selected}
                     onClick={() => select(card.bangumi_id)}
+                    onContextMenu={(e) =>
+                      openContextMenu(e, [
+                        { label: '查看字幕组与分集', onClick: () => select(card.bangumi_id) },
+                        { label: '复制番剧标题', onClick: () => void copyText(card.title) },
+                      ])
+                    }
                   >
                     <span className="tile-art">
                       <CoverImage alt={card.title} src={card.cover_url} withScrim={false} />

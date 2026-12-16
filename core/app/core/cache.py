@@ -316,6 +316,14 @@ class ApiResponseCache(Generic[_Response]):
         while len(bucket) > limit:
             bucket.popitem(last=False)
 
+    def values(self, namespace: str) -> list[_Response]:
+        """返回指定命名空间中当前仍有效的全部响应副本。"""
+        self._drop_expired(time.monotonic(), namespace=namespace)
+        bucket = self._buckets.get(namespace)
+        if not bucket:
+            return []
+        return [response for _, response in bucket.values()]
+
     def count(self) -> int:
         """返回全部命名空间中当前仍有效的响应数量。"""
         self._drop_expired(time.monotonic())

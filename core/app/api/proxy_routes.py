@@ -21,9 +21,26 @@ proxy_router = APIRouter()
 
 _IMAGE_MAX_BYTES = 8 * 1024 * 1024
 _IMAGE_ACCEPT = "image/avif,image/webp,image/apng,image/*,*/*;q=0.8"
+_IMAGE_USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36"
+)
 _TUN_FAKE_IP_NET = ip_network("198.18.0.0/15")
 # Teredo 的前 32 位标识协议，后 32 位是服务器 IPv4。全零服务器无法路由。
 _TEREDO_WITHOUT_SERVER = ip_network("2001::/64")
+
+_HTTPS_UPGRADE_HOSTS = (
+    "music.126.net",
+    "y.gtimg.cn",
+    "hdslb.com",
+    "m.media-amazon.com",
+    "image.tmdb.org",
+    "static.tvmaze.com",
+    "cdn-images.dzcdn.net",
+    "bcbits.com",
+    "yts.mx",
+    "movies-api.accel.li",
+)
 
 _IMAGE_REFERERS: tuple[tuple[tuple[str, ...], str], ...] = (
     (("hdslb.com", "bilibili.com"), "https://www.bilibili.com/"),
@@ -34,15 +51,20 @@ _IMAGE_REFERERS: tuple[tuple[tuple[str, ...], str], ...] = (
     (("y.gtimg.cn",), "https://y.qq.com/"),
     (("dlsite.jp",), "https://www.dlsite.com/"),
     (("nimg.jp", "nicovideo.jp"), "https://www.nicovideo.jp/"),
+    (("vgmsite.com", "vgmtreasurechest.com", "khinsider.com"), "https://downloads.khinsider.com/"),
+    (("bcbits.com",), "https://bandcamp.com/"),
+    (("yts.mx",), "https://yts.mx/"),
 )
 
 
 def _normalize_image_url(url: httpx.URL) -> httpx.URL:
-    """修正已知站点的大小写跳转陷阱（如 mikanime.tv 会 301 到全小写导致 mikanani.me 404）。"""
+    """修正已知站点的大小写跳转陷阱并将支持 HTTPS 的封面链接统一升级为 HTTPS。"""
     host = url.raw_host.decode("ascii").rstrip(".").lower() if url.raw_host else ""
     if url.scheme == "https" and host in ("mikanime.tv", "mikanani.me") and url.path.lower().startswith("/images/bangumi/"):
         fixed_path = "/images/Bangumi/" + url.path[len("/images/bangumi/"):]
         return url.copy_with(host="mikanani.me", path=fixed_path)
+    if url.scheme == "http" and any(host == domain or host.endswith("." + domain) for domain in _HTTPS_UPGRADE_HOSTS):
+        return url.copy_with(scheme="https", port=None)
     return url
 
 
@@ -207,7 +229,7 @@ async def _fetch_image(url: httpx.URL, settings: AppSettings) -> tuple[bytes, st
         url = _normalize_image_url(url)
         address, keep_domain = await _public_image_address(url, has_proxy=has_explicit_proxy)
         host = url.raw_host.decode("ascii").rstrip(".")
-        headers = {"Accept": _IMAGE_ACCEPT, "Accept-Encoding": "identity"}
+        headers = {"Accept": _IMAGE_ACCEPT, "Accept-Encoding": "identity", "User-Agent": _IMAGE_USER_AGENT}
         if referer := _referer_for_host(host):
             headers["Referer"] = referer
 

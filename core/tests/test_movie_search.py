@@ -109,3 +109,76 @@ async def test_localized_movie_lookup_ignores_other_entities_and_wrong_year(resp
     meta = await TmdbProvider().get_meta("泰坦尼克号（1997）", AppSettings())
     assert (meta.original_title, meta.year, meta.imdb_id) == ("Titanic", 1997, "tt0120338")
     assert meta.tmdb_rating == 7.9 and "aristocrat" in meta.overview
+
+
+def test_sequel_aliases_hyphen_matching_and_episode_cover_titles():
+    """验证中文续集词典回退、连字符容错、EZTV 编号优先及剧集标题去季集清洗。"""
+    from app.providers.movie.tmdb import local_movie_alias, movie_fallback_aliases
+    from app.providers.movie.tpb import _movie_title
+
+    assert local_movie_alias("蜘蛛侠4") == ("Spider-Man: Brand New Day", 2026)
+    fallbacks = movie_fallback_aliases("蜘蛛侠4", "Spider-Man: Brand New Day")
+    assert fallbacks == ("Spider-Man 4", "Spider-Man")
+
+    lookup = MovieLookup.from_query("蜘蛛侠4", None)
+    assert lookup.alias == "Spider-Man: Brand New Day"
+    assert lookup.terms("tpb") == ("Spider-Man: Brand New Day", "蜘蛛侠4", "Spider-Man 4", "Spider-Man")
+    assert lookup.rank(film("Spider-Man.Brand.New.Day.2026.1080p.WEB-DL")) == 2
+    assert lookup.rank(film("Spiderman.Brand.New.Day.2026.1080p")) == 2
+    assert lookup.rank(film("Spider-Man.No.Way.Home.2021.1080p.BluRay")) == 1
+    assert lookup.rank(film("Random Documentary 2026 1080p")) == 0
+
+    by_id = MovieLookup.from_query("tt0903747", MovieMeta(title="Breaking Bad", original_title="Breaking Bad", imdb_id="tt0903747"))
+    assert by_id.terms("eztv")[0] == "tt0903747"
+
+    assert _movie_title("Stick S02E08 XviD-AFG") == ("Stick", "")
+    assert _movie_title("Dune Prophecy (2024) S01 (1080p BluRay x265)") == ("Dune Prophecy", "2024")
+
+
+@pytest.mark.asyncio
+async def test_wikidata_flexible_desc_and_zhwiki_fallback(respx_mock):
+    """Wikidata 接受无前置年份的影视描述，并在未命中时通过中文维基跨语种链接补全英文片名。"""
+    respx_mock.get("https://www.wikidata.org/w/api.php").respond(json={"search": []})
+    respx_mock.get("https://zh.wikipedia.org/w/api.php").respond(json={"query": {"pages": [{
+        "index": 0,
+        "title": "蜘蛛侠：崭新之日",
+        "description": "2026年美国超级英雄电影",
+        "langlinks": [{"lang": "en", "title": "Spider-Man: Brand New Day (film)"}],
+    }]}})
+    respx_mock.get(host="v3.sg.media-imdb.com").respond(json={"d": []})
+    respx_mock.get(host="v3-cinemeta.strem.io").respond(404)
+    respx_mock.get(host="api.tvmaze.com").respond(json=[])
+
+    meta = await TmdbProvider().get_meta("蜘蛛侠4", AppSettings())
+    assert meta.original_title == "Spider-Man: Brand New Day"
+
+
+@pytest.mark.asyncio
+async def test_all_audio_search_skips_unconfigured_slskd(tmp_path):
+    """未配置 Soulseek API 密钥时，provider=all 全量音频检索跳过 slskd 避免产生误报警告。"""
+    called: list[str] = []
+
+    class DummyAudio:
+        supported_categories = [MediaCategory.AUDIO]
+
+        def __init__(self, name):
+            self.name = name
+            self.display_name = name
+
+        async def search(self, query, filters, page, settings):
+            called.append(self.name)
+            if self.name == "slskd":
+                return [], ProviderHealth(ok=False, status="auth_required", message="未配置 slskd API 密钥")
+            return [MediaItem(id="1", title="Ost Track", provider=self.name, category="audio", preferred_engine="http_tree")], ProviderHealth(ok=True, count=1)
+
+    registry = ProviderRegistry()
+    registry.register(DummyAudio("bandcamp"))
+    registry.register(DummyAudio("slskd"))
+    app = create_app(Settings(data_dir=tmp_path), providers=registry)
+    async with app.router.lifespan_context(app), httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test",
+    ) as client:
+        res = (await client.get("/api/search", params={"category": "audio", "provider": "all", "q": "ost"})).raise_for_status().json()
+    assert called == ["bandcamp"]
+    assert "slskd" not in res["provider_status"]
+    assert not res["is_fallback"] and len(res["items"]) == 1

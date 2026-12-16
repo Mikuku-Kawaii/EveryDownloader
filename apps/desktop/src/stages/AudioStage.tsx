@@ -37,7 +37,14 @@ export function AudioStage({ active = true }: { active?: boolean }) {
     (s) => s.engines.length > 0 && !s.engines.some((e) => e.name === 'yt-dlp' && e.installed),
   );
   const ready = useAppStore(
-    (s) => s.settings.has_slskd_api_key && s.engines.some((e) => e.name === 'slskd' && e.installed),
+    (s) =>
+      s.settings.has_slskd_api_key &&
+      s.engines.some(
+        (e) =>
+          e.name === 'slskd' &&
+          e.installed &&
+          !/(未启动|未运行|未连接|未配置|不可用|离线|认证)/.test(e.status_text || ''),
+      ),
   );
   const { setAudioBranch, setStageFilter, openSettings } = useAppStore.getState();
   const [source, setSource] = useState('all');

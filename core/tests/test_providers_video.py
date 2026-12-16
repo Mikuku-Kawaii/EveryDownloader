@@ -265,6 +265,7 @@ async def test_tmdb_falls_back_for_missing_key_and_failed_request():
         mock.get(host="v3-cinemeta.strem.io").respond(404)
         mock.get(host="api.tvmaze.com").respond(json=[])
         mock.get("https://www.wikidata.org/w/api.php", params__contains={"search": "未知电影"}).respond(json={"search": []})
+        mock.get("https://zh.wikipedia.org/w/api.php", params__contains={"gsrsearch": "未知电影"}).respond(json={"query": {"pages": []}})
         offline = await provider.get_meta("沙丘２", _SETTINGS)
         interstellar = await provider.get_meta("Interstellar (2014)", _SETTINGS)
         unknown = await provider.get_meta("未知电影", _SETTINGS)
@@ -273,6 +274,7 @@ async def test_tmdb_falls_back_for_missing_key_and_failed_request():
         mock.get(host="v3.sg.media-imdb.com").mock(side_effect=httpx.ConnectTimeout)
         mock.get(host="v3-cinemeta.strem.io").mock(side_effect=httpx.ConnectTimeout)
         mock.get(host="api.tvmaze.com").mock(side_effect=httpx.ConnectTimeout)
+        mock.get(host="zh.wikipedia.org").mock(side_effect=httpx.ConnectTimeout)
         failed = await provider.get_movie_meta("Dune Part Two", AppSettings(tmdb_api_key="test-key"))
     assert offline == failed and offline.is_fallback and offline.imdb_id == _IMDB
     assert offline.year == 2024 and offline.poster_code == "DUNE II" and offline.overview

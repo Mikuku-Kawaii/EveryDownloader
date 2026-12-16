@@ -7,6 +7,7 @@ import { useDesktop } from '@/components/shell/useDesktop';
 import { InlineAlert } from '@/components/ui/InlineAlert';
 import { StatusToast } from '@/components/ui/StatusToast';
 import { DEFAULT_SETTINGS, useAppStore } from '@/store/useAppStore';
+import { sourceFailure } from '@/utils/useMediaSearch';
 import { clearAllViewCache } from '@/utils/viewCache';
 
 const initial = useAppStore.getInitialState();
@@ -81,4 +82,53 @@ it('同步原生托盘的五个事件，快速变速时仅提交最终提示', a
   expect(invoke.mock.calls.filter(([command]) => command === 'update_tray_tooltip')).toEqual([
     ['update_tray_tooltip', { tooltip: 'Every Downloader · 3 项传输 · 2 KB/s' }],
   ]);
+});
+
+it('多源检索忽略可选未配置的 Soulseek 告警，全军覆没时保留提示', () => {
+  const baseStatus = {
+    ok: true, count: 1, status: 'healthy' as const, error_code: null, latency_ms: 100,
+    cached: false, is_fallback: false, cooldown_until: null, message: null,
+  };
+  expect(sourceFailure({
+    items: [], total: 0, page: 1, is_fallback: false,
+    provider_status: {
+      netease: baseStatus,
+      slskd: { ...baseStatus, ok: false, count: 0, status: 'auth_required', message: '未配置 slskd API 密钥' },
+    },
+  })).toBe('');
+  expect(sourceFailure({
+    items: [], total: 0, page: 1, is_fallback: true,
+    provider_status: {
+      slskd: { ...baseStatus, ok: false, count: 0, status: 'auth_required', message: '未配置 slskd API 密钥' },
+    },
+  })).toContain('未配置 slskd API 密钥');
+});
+
+it('全局右键限定：拦截界面 chrome，放行输入框，选中可复制文本时提供复制菜单', () => {
+  renderHook(useDesktop);
+  const { container } = render(
+    <div>
+      <button type="button">普通按钮</button>
+      <input aria-label="输入框" defaultValue="abc" />
+      <p className="synopsis">可选中简介文本</p>
+    </div>,
+  );
+  const btn = container.querySelector('button')!;
+  const input = container.querySelector('input')!;
+  const synopsis = container.querySelector('.synopsis')!;
+
+  const chromeEvent = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
+  btn.dispatchEvent(chromeEvent);
+  expect(chromeEvent.defaultPrevented).toBe(true);
+  expect(useAppStore.getState().contextMenu).toBeNull();
+
+  const inputEvent = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
+  input.dispatchEvent(inputEvent);
+  expect(inputEvent.defaultPrevented).toBe(false);
+
+  vi.spyOn(window, 'getSelection').mockReturnValue({ toString: () => '可选中简介文本' } as Selection);
+  const textEvent = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 20, clientY: 30 });
+  synopsis.dispatchEvent(textEvent);
+  expect(textEvent.defaultPrevented).toBe(true);
+  expect(useAppStore.getState().contextMenu?.items.map((i) => i.label)).toEqual(['复制选中文本']);
 });

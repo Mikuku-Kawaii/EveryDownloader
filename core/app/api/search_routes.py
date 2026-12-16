@@ -41,7 +41,8 @@ from app.providers.cloud.platforms import PLATFORMS
 from app.providers.cloud.public_libraries import LIBRARIES, search_library
 from app.providers.movie import search_all_subtitles
 from app.providers.movie.search import MovieLookup
-from app.providers.movie.tmdb import movie_query_parts, needs_movie_alias
+from app.providers.movie.tmdb import TmdbProvider, movie_query_parts, needs_movie_alias
+from app.providers.movie.tpb import _fill_movie_covers
 from app.providers.torrent_feeds import bt_hash
 
 logger = logging.getLogger(__name__)
@@ -246,6 +247,35 @@ async def _search_source(
         )
 
 
+def _fill_anime_covers_from_cache(services: Services, items: list[MediaItem]) -> None:
+    """利用已缓存的番剧墙封面，零请求补全动漫种子的封面图。"""
+    values_fn = getattr(services.api_cache, "values", None)
+    if not callable(values_fn):
+        return
+    missing = [item for item in items if not item.cover_url]
+    if not missing:
+        return
+    candidates: list[tuple[str, str]] = []
+    for wall in values_fn("bangumi_list"):
+        for card in getattr(wall, "items", None) or ():
+            cover = getattr(card, "cover_url", None)
+            title = getattr(card, "title", "")
+            if not cover or cover.startswith("/api/proxy/image") or "/api/proxy/image?" in cover:
+                continue
+            key = _norm_key(title)
+            if len(key) >= 3:
+                candidates.append((key, cover))
+    if not candidates:
+        return
+    candidates.sort(key=lambda pair: len(pair[0]), reverse=True)
+    for item in missing:
+        norm_title = _norm_key(item.title)
+        for key, cover in candidates:
+            if key in norm_title:
+                item.cover_url = cover
+                break
+
+
 async def _run_category_search(
     request: Request,
     services: Services,
@@ -266,18 +296,21 @@ async def _run_category_search(
     settings: AppSettings | None = None,
     source_timeout: float | None = None,
 ) -> SearchResponse:
-    """执行分类检索，按严格非连坐语义计算整页 is_fallback 并代理化封面。"""
+    """执行分类检索，按严格非连坐语义计算整页 is_fallback，补全并代理化封面。"""
     filters = {
         "category": category, "subtype": subtype, "day": day, "quality": quality, "genre": genre,
         "subtitle_lang": subtitle_lang, "sort": sort, "min_seeders": min_seeders,
         "has_lrc_only": has_lrc_only,
     }
+    settings = settings if settings is not None else await services.db.get_settings()
     if provider == "all":
         sources = services.providers.for_category(category)
+        if category == MediaCategory.AUDIO and not settings.slskd_api_key.strip():
+            # 未配置 Soulseek API 密钥时，不将其纳入全量音频默认并发，避免干扰正常来源返回
+            sources = [source for source in sources if source.name != "slskd"]
     else:
         selected = services.providers.get(provider)
         sources = [selected] if selected is not None and category in selected.supported_categories else []
-    settings = settings if settings is not None else await services.db.get_settings()
     if not sources and provider != "all":
         return SearchResponse(
             page=page, is_fallback=True,
@@ -297,6 +330,39 @@ async def _run_category_search(
         raw_items.sort(key=lambda item: getattr(item.metadata, "search_relevance", 0), reverse=True)
     elif keyword and category in (MediaCategory.ANIME, MediaCategory.AUDIO) and sort in (None, "相关度", "来源推荐"):
         raw_items.sort(key=lambda item: _score_search_item(category, item, keyword), reverse=True)
+
+    if category == MediaCategory.MOVIE and isinstance(services.providers.movie_meta_provider, TmdbProvider):
+        # TpbProvider 内部已完成封面填充，此处仅为其他缺图影视来源补齐海报
+        missing_movie_items = [item for item in raw_items[:25] if not item.cover_url and item.provider != "tpb"]
+        if missing_movie_items:
+            copied_items = [item.model_copy(deep=True) for item in raw_items[:25]]
+            target_items = [item for item in copied_items if not item.cover_url and item.provider != "tpb"]
+            known_poster: tuple[str, str | None] | None = None
+            if keyword:
+                title_part, _ = movie_query_parts(keyword)
+                if needs_movie_alias(title_part):
+                    cached_meta = services.api_cache.get(
+                        "movie_meta",
+                        api_cache_key(
+                            settings,
+                            keyword,
+                            id(services.providers.movie_meta_provider),
+                            provider_settings=(settings.tmdb_api_key,),
+                        ),
+                    )
+                    if isinstance(cached_meta, MovieMeta) and cached_meta.poster_url:
+                        known_poster = (cached_meta.poster_url, cached_meta.imdb_id)
+            await _fill_movie_covers(
+                target_items,
+                settings,
+                services.api_cache,
+                max_groups=25,
+                known_poster=known_poster,
+            )
+            raw_items[:25] = copied_items
+    elif category == MediaCategory.ANIME and any(not item.cover_url for item in raw_items):
+        raw_items = [item.model_copy(deep=True) for item in raw_items]
+        _fill_anime_covers_from_cache(services, raw_items)
 
     items: list[MediaItem] = []
     seen_ids: set[str] = set()

@@ -8,10 +8,11 @@ import { SearchPages } from '@/components/SearchPages';
 import { RowsSkeleton } from '@/components/Skeleton';
 import { InlineAlert } from '@/components/ui/InlineAlert';
 import { EmptyState } from '@/components/ui/EmptyState';
+import { openContextMenu } from '@/components/ui/ContextMenu';
 import { useAppStore, type StageFilterValues } from '@/store/useAppStore';
 import type { ExtractedCloudLink, StreamParseResult, StreamingDiscoverResponse } from '@/types/api';
 import { formatBytes } from '@/utils/format';
-import { mediaLink } from '@/utils/media';
+import { copyText, mediaLink } from '@/utils/media';
 import { quickLocalSniff } from '@/utils/sniff';
 import { useViewQuery } from '@/utils/useViewQuery';
 import { viewKey } from '@/utils/viewCache';
@@ -80,7 +81,19 @@ function Discover({ active, parse }: { active: boolean; parse: (url: string) => 
         {items.map((item) => {
           const url = String(item.download_payload.url || mediaLink(item));
           return (
-            <button key={item.id} disabled={!url} className="ed-card media-tile" onClick={() => parse(url)}>
+            <button
+              key={item.id}
+              disabled={!url}
+              className="ed-card media-tile"
+              onClick={() => parse(url)}
+              onContextMenu={(e) =>
+                openContextMenu(e, [
+                  { label: '解析轨道', disabled: !url, onClick: () => parse(url) },
+                  { label: '复制视频链接', disabled: !url, onClick: () => void copyText(url) },
+                  { label: '复制标题', onClick: () => void copyText(item.title) },
+                ])
+              }
+            >
               <span className="video-art">
                 <CoverImage src={item.cover_url} alt={item.title} withScrim={false} />
               </span>

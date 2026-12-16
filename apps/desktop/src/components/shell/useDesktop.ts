@@ -2,7 +2,30 @@ import { useEffect, useRef } from 'react';
 import { listenDesktopEvent, updateTrayTooltip } from '@/api/client';
 import { useAppStore } from '@/store/useAppStore';
 import { formatSpeed } from '@/utils/format';
+import { copyText } from '@/utils/media';
 import { stageOrder } from './navigation';
+
+const SELECTABLE_TEXT_SELECTOR = [
+  '.selectable',
+  'code',
+  'pre',
+  '.synopsis',
+  '.archive-path',
+  '.inline-alert > span',
+  '.status-toast > span',
+  '.clipboard-card p',
+  '.meta-block h2',
+  '.meta-block small',
+  '.stream-preview h2',
+  '.stream-preview .list-entry small',
+  '.transfer-row > header strong',
+  '.transfer-details .ellipsis',
+  '.settings-hint',
+  '.settings-error',
+  '.flat-row-info small',
+  '.engine-grid small.numeric',
+  '.engine-role',
+].join(', ');
 
 export function useDesktop() {
   const lastUpdate = useRef(performance.now());
@@ -99,5 +122,29 @@ export function useDesktop() {
     };
     document.addEventListener('keydown', shortcut);
     return () => document.removeEventListener('keydown', shortcut);
+  }, []);
+
+  useEffect(() => {
+    const handleContextMenu = (e: MouseEvent) => {
+      if (e.defaultPrevented) return;
+      const target = e.target instanceof Element ? e.target : null;
+      if (target?.closest('input, textarea, [contenteditable="true"]')) {
+        useAppStore.getState().setContextMenu(null);
+        return;
+      }
+      e.preventDefault();
+      const selected = window.getSelection()?.toString().trim() ?? '';
+      if (selected && target?.closest(SELECTABLE_TEXT_SELECTOR)) {
+        useAppStore.getState().setContextMenu({
+          x: e.clientX,
+          y: e.clientY,
+          items: [{ label: '复制选中文本', onClick: () => void copyText(selected) }],
+        });
+        return;
+      }
+      useAppStore.getState().setContextMenu(null);
+    };
+    document.addEventListener('contextmenu', handleContextMenu);
+    return () => document.removeEventListener('contextmenu', handleContextMenu);
   }, []);
 }

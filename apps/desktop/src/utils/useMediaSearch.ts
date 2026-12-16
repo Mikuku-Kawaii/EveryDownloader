@@ -137,9 +137,14 @@ export function sourceFailure(data?: SearchResponse) {
   const statuses = Object.entries(data?.provider_status ?? {});
   const failed = statuses.filter(([, status]) => !status.ok);
   if (!failed.length) return '';
-  const names = failed.map(([key]) => SOURCE_NAMES[key] || key).join('、');
-  return failed.length === statuses.length
-    ? `当前来源均未能完成检索（${names}）。${failed[0][1].message || '请检查网络或代理后重试。'}`
+  const hasHealthy = failed.length < statuses.length;
+  const surfaced = hasHealthy
+    ? failed.filter(([key, status]) => status.status !== 'auth_required' && key !== 'slskd')
+    : failed;
+  if (!surfaced.length) return '';
+  const names = surfaced.map(([key]) => SOURCE_NAMES[key] || key).join('、');
+  return surfaced.length === statuses.length
+    ? `当前来源均未能完成检索（${names}）。${surfaced[0][1].message || '请检查网络或代理后重试。'}`
     : `${names} 暂不可用，其余来源已返回。`;
 }
 
