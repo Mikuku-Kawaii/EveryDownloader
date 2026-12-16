@@ -296,3 +296,38 @@ async def test_anime_routes_preserve_source_and_block_cross_id_fallback(tmp_path
         auto_detail = (await client.get("/api/anime/bangumi/90", params={"source": "auto"})).raise_for_status().json()
         assert auto_detail["source"] == "mikan" and auto_detail["is_fallback"] is True
         bgm.get_bangumi_detail.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_bangumi_detail_disk_cache_stale_while_revalidate(tmp_path):
+    """番剧详情落盘持久化：冷内存重启或过期后立即秒回磁盘快照，并在后台静默刷新；refresh=true 强制拉取。"""
+    app = create_app(Settings(data_dir=tmp_path, db_path=tmp_path / "core.sqlite", bin_dir=tmp_path, session_token="abc"))
+    app.include_router(anime_router)
+    async with app.router.lifespan_context(app), httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver", headers={"X-ED-Token": "abc"},
+    ) as client:
+        with respx.mock(base_url=SITE) as mock:
+            route = mock.get("/Home/Bangumi/90").respond(text=DETAIL)
+            first = (await client.get("/api/anime/bangumi/90")).raise_for_status().json()
+            assert first["title"] == "银河：第一季" and route.call_count == 1
+
+            # 清空内存缓存（模拟应用重启或过期），上游较慢时立即秒回磁盘快照并异步刷新
+            import asyncio
+            app.state.services.api_cache.clear()
+            slow_text = DETAIL.replace("银河 - 02", "银河 - 03")
+
+            async def slow_detail(_request):
+                await asyncio.sleep(0.06)
+                return httpx.Response(200, text=slow_text)
+
+            route.mock(side_effect=slow_detail)
+            cached = (await client.get("/api/anime/bangumi/90")).raise_for_status().json()
+            assert cached["torrents"][0]["title"] == "[联合发布] 银河 - 02 [1080P]"
+
+            # 等待后台刷新完成并落盘，随后 refresh=true 取最新
+            pending = [t for (ns, _), t in app.state.services.api_cache._pending.items() if ns == "bangumi_detail"]
+            if pending:
+                await asyncio.gather(*pending, return_exceptions=True)
+            route.respond(text=slow_text)
+            fresh = (await client.get("/api/anime/bangumi/90", params={"refresh": "true"})).raise_for_status().json()
+            assert any("银河 - 03" in item["title"] for item in fresh["torrents"])

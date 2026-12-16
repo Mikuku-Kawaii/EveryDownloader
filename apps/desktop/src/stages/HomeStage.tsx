@@ -1,5 +1,5 @@
 import '@/styles/home.css';
-import { useCallback, useEffect } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 import {
   ArrowRight,
   ChevronRight,
@@ -19,6 +19,7 @@ import { openContextMenu } from '@/components/ui/ContextMenu';
 import { accessLabel, copyText, downloadMedia, findDownloadableAudio, isDownloadableMedia, mediaLink, openShare } from '@/utils/media';
 import { api, ApiError, loadBangumiWeek } from '@/api/client';
 import { CoverImage, type CoverKind } from '@/components/CoverImage';
+import { prefetchBangumiDetail } from '@/components/AnimeDetails';
 import { ProviderList } from '@/components/ProviderList';
 import { InlineAlert } from '@/components/ui/InlineAlert';
 import { EmptyState } from '@/components/ui/EmptyState';
@@ -237,6 +238,8 @@ function loadSchedule(refresh: boolean, snapshot: (value: BangumiListResponse) =
 function Overview({ active }: { active: boolean }) {
   const navigate = useAppStore((s) => s.setActiveStage);
   const { data, error, loading, refresh } = useViewQuery('anime:wall:all:', loadSchedule, { enabled: active });
+  const hoverTimer = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(hoverTimer.current), []);
   const today = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'][new Date().getDay()];
   const latest = data?.items.filter((item) => item.day_of_week === today || item.updated_today) ?? [];
   const cards = (latest.length ? latest : (data?.items ?? [])).slice(0, 5);
@@ -301,6 +304,18 @@ function Overview({ active }: { active: boolean }) {
             <button
               key={card.bangumi_id}
               title={card.title}
+              onMouseEnter={() => {
+                window.clearTimeout(hoverTimer.current);
+                hoverTimer.current = window.setTimeout(
+                  () => prefetchBangumiDetail(card.bangumi_id, data?.source),
+                  120,
+                );
+              }}
+              onMouseLeave={() => window.clearTimeout(hoverTimer.current)}
+              onPointerDown={() => {
+                window.clearTimeout(hoverTimer.current);
+                prefetchBangumiDetail(card.bangumi_id, data?.source);
+              }}
               onClick={() => useAppStore.getState().openBangumiDetail(card, data?.source)}
               onContextMenu={(e) =>
                 openContextMenu(e, [

@@ -14,6 +14,16 @@ anime_router = APIRouter(prefix="/api/anime", tags=["anime"], dependencies=[Depe
 
 DayFilter = Literal["all", "weekend", BangumiDay]
 BANGUMI_HOME_PREFIX = "mikan:bangumi:home:"
+BANGUMI_DETAIL_PREFIX = "mikan:bangumi:detail:"
+
+
+async def _saved_detail(services: ApiServices, key: str) -> BangumiDetailResponse | None:
+    """读取上次成功持久化的番剧详情快照，解码失败时忽略。"""
+    try:
+        saved = await services.db.get_cache(key)
+        return BangumiDetailResponse.model_validate(saved) if saved is not None else None
+    except Exception:
+        return None
 
 
 def _mikan(services: Services) -> MikanProvider:
@@ -129,22 +139,36 @@ async def get_bangumi_detail(
     request: Request, services: Services, bangumi_id: Annotated[str, Path(pattern=r"^[0-9]+$")], refresh: bool = False,
     source: Literal["auto", "mikan", "bangumi"] = "auto",
 ) -> BangumiDetailResponse:
-    """查询番剧海报、字幕组订阅地址及其发行条目，支持 Bangumi.tv 与 Mikan 自动回退。"""
+    """查询番剧海报、字幕组订阅地址及其发行条目；命中持久化快照时秒开并在后台静默刷新。"""
     provider = _mikan(services)
     bangumi_provider = getattr(services.providers, "bangumi_provider", None)
     settings = await services.db.get_settings()
-    key = api_cache_key(settings, id(provider), source, bangumi_id)
+    proxy_enabled, proxy_digest = api_cache_key(settings)
+    key = (proxy_enabled, proxy_digest, id(provider), source, bangumi_id)
+    disk_key = f"{BANGUMI_DETAIL_PREFIX}{proxy_enabled}:{proxy_digest}:{source}:{bangumi_id}"
     result = None if refresh else services.api_cache.get("bangumi_detail", key)
     if not isinstance(result, BangumiDetailResponse):
         async def fetch() -> tuple[BangumiDetailResponse, int]:
-            """获取详情并按是否降级选择缓存时长。"""
+            """获取详情并在成功时落盘缓存，后续重开直接秒回。"""
             if source == "bangumi" and bangumi_provider is not None:
                 detail = await bangumi_provider.get_bangumi_detail(bangumi_id, settings, mikan_provider=provider)
-                return detail.model_copy(update={"source": "bangumi"}), 30 if detail.is_fallback else 300
-            detail = await provider.get_bangumi_detail(bangumi_id, settings)
-            return detail.model_copy(update={"source": detail.source or "mikan"}), 30 if detail.is_fallback else 300
+                payload = detail.model_copy(update={"source": "bangumi"})
+            else:
+                detail = await provider.get_bangumi_detail(bangumi_id, settings)
+                payload = detail.model_copy(update={"source": detail.source or "mikan"})
+            if not payload.is_fallback:
+                try:
+                    await services.db.set_cache(disk_key, payload.model_dump(mode="json"), ttl_seconds=24 * 3600)
+                except Exception:
+                    pass
+            return payload, 30 if payload.is_fallback else 300
 
-        result = await asyncio.shield(services.api_cache.refresh("bangumi_detail", key, fetch))
+        pending = services.api_cache.refresh("bangumi_detail", key, fetch)
+        snapshot = None if refresh else await _saved_detail(services, disk_key)
+        if snapshot is not None and not snapshot.is_fallback and not pending.done():
+            result = snapshot
+        else:
+            result = await asyncio.shield(pending)
     torrents = [
         item.model_copy(update={"cover_url": _proxied_cover(request, services, item.cover_url)})
         if item.cover_url else item

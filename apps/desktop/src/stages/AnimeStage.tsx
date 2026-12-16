@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { loadBangumiWeek } from '@/api/client';
 import { CoverImage } from '@/components/CoverImage';
-import { AnimeDetails, RssList } from '@/components/AnimeDetails';
+import { AnimeDetails, RssList, prefetchBangumiDetail } from '@/components/AnimeDetails';
 import { FilterPopoverButton } from '@/components/FilterPopover';
 import { QueryNotice, Refresh, SourcePicker, TorrentList } from '@/components/MediaTools';
 import { SearchPages } from '@/components/SearchPages';
@@ -46,7 +46,10 @@ export function AnimeStage({ active = true }: { active?: boolean }) {
   const [selected, select] = useState('');
   const [selectedCard, setSelectedCard] = useState<BangumiCard | null>(null);
   const [selectedSource, setSelectedSource] = useState<string | undefined>(undefined);
+  const hoverTimer = useRef<number | undefined>(undefined);
   const today = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'][new Date().getDay()];
+
+  useEffect(() => () => window.clearTimeout(hoverTimer.current), []);
 
   const openDetail = useCallback((card: BangumiCard, detailSource?: string) => {
     select(card.bangumi_id);
@@ -222,6 +225,18 @@ export function AnimeStage({ active = true }: { active?: boolean }) {
                   className="ed-card media-tile"
                   key={card.bangumi_id}
                   aria-pressed={card.bangumi_id === selected}
+                  onMouseEnter={() => {
+                    window.clearTimeout(hoverTimer.current);
+                    hoverTimer.current = window.setTimeout(
+                      () => prefetchBangumiDetail(card.bangumi_id, week.data?.source),
+                      120,
+                    );
+                  }}
+                  onMouseLeave={() => window.clearTimeout(hoverTimer.current)}
+                  onPointerDown={() => {
+                    window.clearTimeout(hoverTimer.current);
+                    prefetchBangumiDetail(card.bangumi_id, week.data?.source);
+                  }}
                   onClick={() => openDetail(card, week.data?.source)}
                   onContextMenu={(e) =>
                     openContextMenu(e, [

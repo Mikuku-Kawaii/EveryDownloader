@@ -654,3 +654,46 @@ it('网盘目录页渲染去重后的层级面包屑，当前目录置为不可�
   fireEvent.click(rootBtn);
   await waitFor(() => expect(parse).toHaveBeenCalledWith(expect.objectContaining({ folder_id: '', save_history: false })));
 });
+
+it('按下番剧卡片提前预取详情，点击进入后直接复用在途/缓存请求不重复发包', async () => {
+  const card = {
+    bangumi_id: 'bg-prefetch',
+    title: '预取测试番剧',
+    cover_url: null,
+    day_of_week: 'fri',
+    day_label: '周五',
+    update_text: '更新至第 1 话',
+    updated_today: true,
+    rss_url: 'https://mikan.test/rss/prefetch',
+    cover_theme: 'plum',
+  };
+  vi.spyOn(api, 'listBangumi').mockResolvedValue({
+    source: 'mikan',
+    season: '2026-Q4',
+    seasons: ['2026-Q4'],
+    items: [card],
+    total: 1,
+    is_fallback: false,
+    message: null,
+  });
+  const detailSpy = vi.spyOn(api, 'bangumiDetail').mockResolvedValue({
+    bangumi_id: 'bg-prefetch',
+    source: 'mikan',
+    title: '预取测试番剧',
+    cover_url: null,
+    day_of_week: 'fri',
+    day_label: '周五',
+    rss_url: 'https://mikan.test/rss/prefetch',
+    subgroups: [],
+    torrents: [],
+    is_fallback: false,
+    message: null,
+  });
+
+  render(<AnimeStage active />);
+  const tile = (await screen.findByText('预取测试番剧')).closest('button')!;
+  fireEvent.pointerDown(tile);
+  fireEvent.click(tile);
+  expect(await screen.findByRole('button', { name: '返回番剧放送墙' })).toBeVisible();
+  await waitFor(() => expect(detailSpy).toHaveBeenCalledOnce());
+});
