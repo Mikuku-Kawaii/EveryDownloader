@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { useAppStore, type ContextMenuState } from '@/store/useAppStore';
 import { openContextMenu } from '@/components/ui/ContextMenu';
+import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { InlineAlert } from '@/components/ui/InlineAlert';
 import { ProgressBar } from '@/components/ui/ProgressBar';
@@ -67,11 +68,16 @@ function SpeedGraph() {
   );
 }
 
-function TransferRow({ task }: { task: DownloadTask }) {
+function TransferRow({
+  task,
+  onRequestDelete,
+}: {
+  task: DownloadTask;
+  onRequestDelete: (task: DownloadTask) => void;
+}) {
   const pause = useAppStore((s) => s.pauseTask);
   const resume = useAppStore((s) => s.resumeTask);
   const retry = useAppStore((s) => s.retryTask);
-  const remove = useAppStore((s) => s.deleteTask);
   const open = useAppStore((s) => s.systemOpen);
   const settings = useAppStore((s) => s.openSettings);
   const { id, title, status, save_path, recovery_action } = task;
@@ -84,9 +90,7 @@ function TransferRow({ task }: { task: DownloadTask }) {
   items.push({
     label: '移除任务',
     danger: true,
-    onClick: () => {
-      if (window.confirm('从队列中移除此任务？')) void remove(id);
-    },
+    onClick: () => onRequestDelete(task),
   });
   const recovery = {
     'open_settings:engines': { label: '去配置引擎', onClick: () => settings('engines') },
@@ -193,16 +197,19 @@ export function TransferCenterStage({ active = true }: { active?: boolean }) {
   const resumeAll = useAppStore((s) => s.resumeAllTasks);
   const clearCompleted = useAppStore((s) => s.clearCompletedTasks);
   const clearInactive = useAppStore((s) => s.clearInactiveTasks);
+  const deleteTask = useAppStore((s) => s.deleteTask);
   const torrent = useAppStore((s) => s.openTorrentDialog);
   const [term, setTerm] = useState('');
   const [status, setStatus] = useState('全部');
   const [category, setCategory] = useState('');
   const [confirm, setConfirm] = useState(false);
   const [deleteFiles, setDeleteFiles] = useState(false);
+  const [pendingDeleteTask, setPendingDeleteTask] = useState<DownloadTask | null>(null);
   useEffect(() => {
     if (!active) {
       setConfirm(false);
       setDeleteFiles(false);
+      setPendingDeleteTask(null);
     }
   }, [active]);
   const visible = tasks.filter(
@@ -259,34 +266,46 @@ export function TransferCenterStage({ active = true }: { active?: boolean }) {
           <small>默认只移除记录，保留下载文件。</small>
         </div>
       </div>
-      {confirm && (
-        <InlineAlert
-          level="warn"
-          actions={[
-            {
-              label: '取消',
-              onClick: () => {
-                setConfirm(false);
-                setDeleteFiles(false);
-              },
-            },
-            {
-              label: deleteFiles ? '确认删除文件和记录' : '仅移除记录',
-              onClick: () => {
-                void clearInactive(deleteFiles);
-                setDeleteFiles(false);
-                setConfirm(false);
-              },
-            },
-          ]}
-        >
-          将清空排队、暂停、已完成、失败和取消的任务。勾选删除时仅清理该任务独占产物，绝不删除共享媒体库目录。
-          <label>
-            <input type="checkbox" checked={deleteFiles} onChange={(e) => setDeleteFiles(e.target.checked)} />
-            同时删除任务文件（不可撤销）
-          </label>
-        </InlineAlert>
-      )}
+      <ConfirmDialog
+        open={Boolean(pendingDeleteTask)}
+        title="移除下载任务"
+        description={
+          pendingDeleteTask
+            ? ['downloading', 'resolving', 'queued', 'postprocessing'].includes(pendingDeleteTask.status)
+              ? `确定移除「${pendingDeleteTask.title}」？将中止当前传输并移除队列记录，已落盘文件会保留。`
+              : `确定从队列中移除「${pendingDeleteTask.title}」？仅移除任务记录，不会删除本地已下载文件。`
+            : ''
+        }
+        confirmLabel="确认移除"
+        tone="danger"
+        onCancel={() => setPendingDeleteTask(null)}
+        onConfirm={() => {
+          const targetId = pendingDeleteTask?.id;
+          setPendingDeleteTask(null);
+          if (targetId) void deleteTask(targetId);
+        }}
+      />
+      <ConfirmDialog
+        open={confirm}
+        title="清空非活动任务"
+        description="将清空排队、暂停、已完成、失败和取消的任务。勾选删除时仅清理该任务独占产物，绝不删除共享媒体库目录。"
+        confirmLabel={deleteFiles ? '确认删除文件和记录' : '仅移除记录'}
+        tone={deleteFiles ? 'danger' : 'warn'}
+        onCancel={() => {
+          setConfirm(false);
+          setDeleteFiles(false);
+        }}
+        onConfirm={() => {
+          void clearInactive(deleteFiles);
+          setDeleteFiles(false);
+          setConfirm(false);
+        }}
+      >
+        <label className="confirm-option">
+          <input type="checkbox" checked={deleteFiles} onChange={(e) => setDeleteFiles(e.target.checked)} />
+          <span>同时删除任务文件（不可撤销）</span>
+        </label>
+      </ConfirmDialog>
       <div className="line transfer-controls">
         <div className="segments">
           {Object.entries(tabs).map(([name, values]) => (
@@ -319,7 +338,7 @@ export function TransferCenterStage({ active = true }: { active?: boolean }) {
             action={{ label: '新建下载', onClick: () => torrent() }}
           />
         ) : visible.length ? (
-          visible.map((task) => <TransferRow key={task.id} task={task} />)
+          visible.map((task) => <TransferRow key={task.id} task={task} onRequestDelete={setPendingDeleteTask} />)
         ) : (
           <EmptyState
             title="没有符合条件的任务"

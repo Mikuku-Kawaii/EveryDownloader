@@ -59,6 +59,16 @@ def _norm_key(text: str) -> str:
     return re.sub(r"[\W_]+", "", text.casefold())
 
 
+def _is_downloadable_audio(item: MediaItem) -> bool:
+    """判断音频条目是否具备可直接提交下载引擎的载荷（不含仅外链或试听条目）。"""
+    if item.provider == "asmr_one":
+        return True
+    if getattr(item.metadata, "access_mode", None) in ("platform", "preview"):
+        return False
+    payload = item.download_payload.model_dump(exclude_none=True)
+    return any(bool(value) for value in payload.values())
+
+
 def _score_search_item(category: MediaCategory, item: MediaItem, query: str) -> float:
     """计算检索条目与关键词的综合相关度，优先高相关与可直接下载的曲目。"""
     q_norm = _norm_key(query)
@@ -81,7 +91,7 @@ def _score_search_item(category: MediaCategory, item: MediaItem, query: str) -> 
             score += 24.0
     if category == MediaCategory.AUDIO:
         mode = getattr(item.metadata, "access_mode", None)
-        if mode in ("download", "account_download"):
+        if _is_downloadable_audio(item):
             score += 28.0
         elif mode in ("preview", "platform"):
             score -= 10.0
@@ -212,6 +222,9 @@ async def _search_source(
             if filters["category"] == MediaCategory.AUDIO and filters["subtype"] in (AudioSubtype.SINGLE, AudioSubtype.OST):
                 items = [item for item in items if item.subtype == filters["subtype"]]
                 status = status.model_copy(update={"count": len(items)})
+            if filters["category"] == MediaCategory.AUDIO and filters.get("direct_only"):
+                items = [item for item in items if _is_downloadable_audio(item)]
+                status = status.model_copy(update={"count": len(items)})
         elapsed_ms = round((monotonic() - started) * 1000)
         if status.latency_ms is None:
             status = status.model_copy(update={"latency_ms": elapsed_ms})
@@ -291,6 +304,7 @@ async def _run_category_search(
     sort: str | None = None,
     min_seeders: int | None = None,
     has_lrc_only: bool | None = None,
+    direct_only: bool | None = None,
     page: int = 1,
     refresh: bool = False,
     settings: AppSettings | None = None,
@@ -300,7 +314,7 @@ async def _run_category_search(
     filters = {
         "category": category, "subtype": subtype, "day": day, "quality": quality, "genre": genre,
         "subtitle_lang": subtitle_lang, "sort": sort, "min_seeders": min_seeders,
-        "has_lrc_only": has_lrc_only,
+        "has_lrc_only": has_lrc_only, "direct_only": bool(direct_only),
     }
     settings = settings if settings is not None else await services.db.get_settings()
     if provider == "all":
@@ -308,6 +322,9 @@ async def _run_category_search(
         if category == MediaCategory.AUDIO and not settings.slskd_api_key.strip():
             # 未配置 Soulseek API 密钥时，不将其纳入全量音频默认并发，避免干扰正常来源返回
             sources = [source for source in sources if source.name != "slskd"]
+        if category == MediaCategory.AUDIO and direct_only:
+            # 仅看可下载视图自动跳过无登录 0% 可下载的纯浏览曲库
+            sources = [source for source in sources if source.name not in ("qqmusic", "deezer")]
     else:
         selected = services.providers.get(provider)
         sources = [selected] if selected is not None and category in selected.supported_categories else []
@@ -330,6 +347,8 @@ async def _run_category_search(
         raw_items.sort(key=lambda item: getattr(item.metadata, "search_relevance", 0), reverse=True)
     elif keyword and category in (MediaCategory.ANIME, MediaCategory.AUDIO) and sort in (None, "相关度", "来源推荐"):
         raw_items.sort(key=lambda item: _score_search_item(category, item, keyword), reverse=True)
+    elif not keyword and category == MediaCategory.AUDIO and sort in (None, "相关度", "来源推荐"):
+        raw_items.sort(key=lambda item: 0 if _is_downloadable_audio(item) else 1)
 
     if category == MediaCategory.MOVIE and isinstance(services.providers.movie_meta_provider, TmdbProvider):
         # TpbProvider 内部已完成封面填充，此处仅为其他缺图影视来源补齐海报
@@ -635,10 +654,12 @@ async def unified_search(
         ),
         _search_public_library_group(request, services, keyword, limit_per_category, settings),
     )
+    downloadable_audio = [item for item in audio_res.items if _is_downloadable_audio(item)]
+    audio_items = downloadable_audio if downloadable_audio else audio_res.items
     groups = {
         "anime": anime_res.items[:limit_per_category],
         "movie": movie_res.items[:limit_per_category],
-        "audio": audio_res.items[:limit_per_category],
+        "audio": audio_items[:limit_per_category],
         "public_library": public_items[:limit_per_category],
     }
     provider_status = {
@@ -671,6 +692,7 @@ async def search(
     sort: str | None = None,
     min_seeders: Annotated[int | None, Query(ge=0)] = None,
     has_lrc_only: bool | None = None,
+    direct_only: bool | None = None,
     page: Annotated[int, Query(ge=1)] = 1,
     refresh: bool = False,
 ) -> SearchResponse:
@@ -689,6 +711,7 @@ async def search(
         sort=sort,
         min_seeders=min_seeders,
         has_lrc_only=has_lrc_only,
+        direct_only=direct_only,
         page=page,
         refresh=refresh,
     )

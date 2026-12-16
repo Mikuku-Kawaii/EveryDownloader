@@ -16,7 +16,7 @@ import {
   Tv,
 } from 'lucide-react';
 import { openContextMenu } from '@/components/ui/ContextMenu';
-import { accessLabel, copyText, downloadMedia, mediaLink, openShare } from '@/utils/media';
+import { accessLabel, copyText, downloadMedia, findDownloadableAudio, isDownloadableMedia, mediaLink, openShare } from '@/utils/media';
 import { api, ApiError, loadBangumiWeek } from '@/api/client';
 import { CoverImage } from '@/components/CoverImage';
 import { ProviderList } from '@/components/ProviderList';
@@ -104,6 +104,7 @@ function extractCloudTarget(item: MediaItem | CloudResourceHit) {
 function ResultRow({ item }: { item: MediaItem | CloudResourceHit }) {
   const cloud = extractCloudTarget(item);
   const media = 'platform' in item ? null : item;
+  const externalAudio = Boolean(media && media.category === 'audio' && !isDownloadableMedia(media));
   const open = () => {
     if (cloud && cloud.url) openShare(cloud.url, cloud.passcode);
     else if (media && media.provider === 'asmr_one') downloadMedia(media);
@@ -113,12 +114,15 @@ function ResultRow({ item }: { item: MediaItem | CloudResourceHit }) {
   const label =
     cloud || media?.provider === 'asmr_one'
       ? '查看详情'
-      : media && accessLabel(media) === '可直下'
-        ? '下载'
-        : media
-          ? accessLabel(media)
-          : '查看详情';
-  const act = () => (cloud ? open() : media ? downloadMedia(media) : undefined);
+      : externalAudio
+        ? '搜可下载源'
+        : media && accessLabel(media) === '可直下'
+          ? '下载'
+          : media
+            ? accessLabel(media)
+            : '查看详情';
+  const act = () =>
+    cloud ? open() : externalAudio && media ? findDownloadableAudio(media) : media ? downloadMedia(media) : undefined;
   const link = cloud ? cloud.url : media ? mediaLink(media) : '';
   const tag = cloud ? cloud.tag : media?.quality_tags[0] || media?.metadata.formats?.[0];
   return (
@@ -128,6 +132,7 @@ function ResultRow({ item }: { item: MediaItem | CloudResourceHit }) {
         openContextMenu(e, [
           { label: '查看详情', onClick: open },
           ...(label !== '查看详情' ? [{ label, onClick: act }] : []),
+          ...(externalAudio && media ? [{ label: accessLabel(media), onClick: () => downloadMedia(media) }] : []),
           { label: '复制链接', disabled: !link, onClick: () => void copyText(link) },
         ])
       }

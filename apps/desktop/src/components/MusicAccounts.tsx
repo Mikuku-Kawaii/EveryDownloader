@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { api, type MusicAccount, type MusicLoginCode } from '@/api/client';
+import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { useAppStore } from '@/store/useAppStore';
 import { invalidateMusicSource } from '@/utils/viewCache';
 
@@ -16,6 +17,7 @@ export function MusicAccounts() {
   const [code, setCode] = useState<MusicLoginCode | null>(null);
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState('');
+  const [confirmDisconnect, setConfirmDisconnect] = useState(false);
   const mounted = useRef(false);
   useEffect(() => {
     mounted.current = true;
@@ -102,7 +104,7 @@ export function MusicAccounts() {
         {code ? <button type="button" className="ml-button sm" onClick={() => { setCode(null); setFeedback('已取消扫码'); }}>取消扫码</button> :
           account?.status === 'connected' ? <>
             <button type="button" className="ml-button sm" disabled={busy} onClick={() => void act('verify')}>验证登录</button>
-            <button type="button" className="ml-button sm" disabled={busy} onClick={() => void act('disconnect')}>退出账号</button>
+            <button type="button" className="ml-button sm" disabled={busy} onClick={() => setConfirmDisconnect(true)}>退出账号</button>
           </> : <button type="button" className="ml-button sm" disabled={busy} onClick={() => void act('login')}>{busy ? '正在获取…' : '扫码登录'}</button>}
       </div>
     </div>
@@ -110,5 +112,18 @@ export function MusicAccounts() {
       <div className="flat-row-info"><strong>{site.name}</strong><small>{site.hint}</small></div>
       <button type="button" className="ml-button sm" aria-label={`登录 ${site.name} 官网`} onClick={() => void open('url', site.url)}>官网登录</button>
     </div>)}
+    <ConfirmDialog
+      open={confirmDisconnect}
+      title="退出网易云音乐账号"
+      description="退出后将无法下载仅会员或已购权限的歌曲，已下载文件不受影响。"
+      confirmLabel="确认退出"
+      tone="danger"
+      busy={busy}
+      onCancel={() => setConfirmDisconnect(false)}
+      onConfirm={() => {
+        setConfirmDisconnect(false);
+        void act('disconnect');
+      }}
+    />
   </>;
 }

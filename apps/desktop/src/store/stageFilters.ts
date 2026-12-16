@@ -6,7 +6,7 @@ export interface StageFilterValues {
   wall: { updates: string; sort: string };
   anime: { resolution: string; subtitle: string; minSeeders: string; sort: string };
   movie: { source: string; quality: string; subSource: string; subLang: string; minSeeders: string; sort: string };
-  audio: { source: string; kind: string; audioQuality: string; genre: string; sort: string };
+  audio: { source: string; kind: string; audioQuality: string; genre: string; downloadableOnly: string; sort: string };
   asmr: { lrcOnly: string; duration: string; sort: string; treePreset: string };
   podcasts: { duration: string; sort: string };
   streaming: {
@@ -29,7 +29,14 @@ export const DEFAULT_STAGE_FILTERS: StageFilterValues = {
     minSeeders: '不限',
     sort: '相关度',
   },
-  audio: { source: 'all', kind: 'album', audioQuality: '全部音质', genre: '全部风格', sort: '来源推荐' },
+  audio: {
+    source: 'all',
+    kind: 'album',
+    audioQuality: '全部音质',
+    genre: '全部风格',
+    downloadableOnly: '仅看可下载',
+    sort: '来源推荐',
+  },
   asmr: { lrcOnly: '全部作品', duration: '不限时长', sort: '销量 / 热度优先', treePreset: 'FLAC + LRC' },
   podcasts: { duration: '不限时长', sort: '来源推荐' },
   streaming: { tracks: '全部轨道', codec: 'hevc', audio: 'auto', proxyPolicy: 'auto' },

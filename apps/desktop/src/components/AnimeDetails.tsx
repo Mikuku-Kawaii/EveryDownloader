@@ -11,6 +11,7 @@ import { BangumiDetailSkeleton } from './Skeleton';
 import { InspectorPanel } from './ui/InspectorPanel';
 import { Select } from './ui/Select';
 import { InlineAlert } from './ui/InlineAlert';
+import { ConfirmDialog } from './ui/ConfirmDialog';
 import { EmptyState } from './ui/EmptyState';
 
 export function AnimeDetails({
@@ -179,6 +180,7 @@ export function RssList() {
   const { toggleRssEnabled, deleteRss, syncRssNow, setRssAddDialogOpen } = useAppStore.getState();
   const [confirm, setConfirm] = useState('');
   const [syncing, setSyncing] = useState(false);
+  const confirmTarget = items.find((s) => s.id === confirm) ?? null;
   return (
     <div className="work-body stack">
       <div className="line">
@@ -235,26 +237,22 @@ export function RssList() {
               <span className="mini-tag">排除 {s.exclude_regex || '无'}</span>
               <small>上次同步 {formatDateTime(s.last_synced_at)}</small>
             </div>
-            {confirm === s.id && (
-              <InlineAlert
-                level="warn"
-                actions={[
-                  { label: '取消', onClick: () => setConfirm('') },
-                  {
-                    label: '确认删除',
-                    onClick: () => {
-                      setConfirm('');
-                      void deleteRss(s.id);
-                    },
-                  },
-                ]}
-              >
-                删除「{s.title}」的订阅？已下载文件会保留。
-              </InlineAlert>
-            )}
           </article>
         ))}
       </div>
+      <ConfirmDialog
+        open={Boolean(confirmTarget)}
+        title="删除追番订阅"
+        description={confirmTarget ? `删除「${confirmTarget.title}」的订阅？已下载文件会保留。` : ''}
+        confirmLabel="确认删除"
+        tone="danger"
+        onCancel={() => setConfirm('')}
+        onConfirm={() => {
+          const targetId = confirmTarget?.id;
+          setConfirm('');
+          if (targetId) void deleteRss(targetId);
+        }}
+      />
     </div>
   );
 }

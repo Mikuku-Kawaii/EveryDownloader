@@ -16,11 +16,47 @@ export function mediaLink(item: MediaItem) {
   return String(magnet || torrent_url || item.metadata.source_url || url || '');
 }
 
-export function accessLabel(item: MediaItem) {
+function hasDownloadPayload(payload: Record<string, unknown> | null | undefined): boolean {
+  if (!payload) return false;
+  return Object.values(payload).some((value) => {
+    if (Array.isArray(value)) return value.length > 0;
+    return value !== null && value !== undefined && value !== '' && value !== false;
+  });
+}
+
+export function isDownloadableMedia(item: MediaItem): boolean {
+  if (item.provider === 'asmr_one') return true;
+  const mode = item.metadata.access_mode;
+  if (mode === 'platform' || mode === 'preview') return false;
+  return hasDownloadPayload(item.download_payload);
+}
+
+export function accessLabel(item: MediaItem): string {
   if (item.provider === 'asmr_one') return '选择音轨';
-  return { preview: '去官网试听', platform: '打开原页', download: '可直下', account_download: '账号下载' }[
-    item.metadata.access_mode || 'download'
-  ];
+  const mode = item.metadata.access_mode;
+  if (mode === 'account_download') return '账号下载';
+  if (mode === 'preview') return '去官网试听';
+  if (mode === 'platform') return '打开原页';
+  if (isDownloadableMedia(item)) return '可直下';
+  return '打开原页';
+}
+
+export function findDownloadableAudio(item: MediaItem): void {
+  const artist = String(item.metadata.artist || item.subtitle || '').trim();
+  const title = item.title.trim();
+  const query =
+    artist && !title.toLocaleLowerCase().includes(artist.toLocaleLowerCase())
+      ? `${title} ${artist}`.trim()
+      : title;
+  const state = useAppStore.getState();
+  state.setAudioBranch('albums');
+  state.setStageFilter('audio', {
+    ...state.stageFilters.audio,
+    source: 'all',
+    downloadableOnly: '仅看可下载',
+  });
+  state.submitStageSearch('audio', query);
+  state.setActiveStage('audio');
 }
 
 export function openShare(url: string, passcode?: string) {
@@ -47,10 +83,17 @@ export function downloadMedia(item: MediaItem, subtitle?: SubtitleItem | null, m
     else state.showToast('暂无可用下载地址，请刷新来源', 'warn');
     return;
   }
-  const engine =
+  const rawEngine =
     payload.magnet || payload.torrent_url || ['aria2', 'qbit'].includes(item.preferred_engine)
       ? state.settings.bt_engine
       : item.preferred_engine;
+  const engine =
+    rawEngine === 'bbdown' &&
+    state.engines.length > 0 &&
+    !state.engines.some((e) => e.name.toLowerCase() === 'bbdown' && e.installed) &&
+    state.engines.some((e) => e.name.toLowerCase() === 'yt-dlp' && e.installed)
+      ? 'ytdlp'
+      : rawEngine;
   const badge = {
     aria2: 'aria2c',
     qbit: 'qBittorrent',

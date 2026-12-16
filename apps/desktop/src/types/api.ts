@@ -22,7 +22,7 @@ export type AccentName = 'sakura' | 'mono' | 'cobalt' | 'emerald' | 'amber' | 'v
 
 export interface MediaItemMetadata {
   source_url?: string;
-  access_mode?: 'download' | 'account_download' | 'preview' | 'platform';
+  access_mode?: 'download' | 'account_download' | 'preview' | 'platform' | 'discover_only';
   subgroup?: string | null;
   rj_code?: string | null;
   circle?: string | null;

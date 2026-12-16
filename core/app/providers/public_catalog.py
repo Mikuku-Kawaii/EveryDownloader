@@ -39,11 +39,11 @@ class CatalogReader:
         self.slots = asyncio.Semaphore(4)
         self.warnings: list[str] = []
 
-    async def get(self, url: str, params: dict | None = None) -> httpx.Response:
+    async def get(self, url: str, params: dict | None = None, *, headers: dict[str, str] | None = None) -> httpx.Response:
         """按完整 URL 和网络设置合并并发目录请求。"""
         target = httpx.URL(url).copy_merge_params(params or {})
         key = api_cache_key(self.settings, str(target))
-        return await self._read(key, lambda: self.client.get(target))
+        return await self._read(key, lambda: self.client.get(target, headers=headers))
 
     async def post(self, url: str, body: dict) -> httpx.Response:
         """按查询体缓存只读的音乐目录和后续页。"""

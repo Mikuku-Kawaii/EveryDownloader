@@ -5,6 +5,7 @@ import { CloudAccountForm } from '@/components/CloudAccountForm';
 import { MusicAccounts } from '@/components/MusicAccounts';
 import { Refresh } from '@/components/MediaTools';
 import { InlineAlert } from '@/components/ui/InlineAlert';
+import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { useAppStore } from '@/store/useAppStore';
 import { deleteViewCache } from '@/utils/viewCache';
 import { useViewQuery } from '@/utils/useViewQuery';
@@ -21,6 +22,7 @@ export function AccountCenter() {
   const selected = platforms.find((p) => p.key === platform) || platforms[0];
   const items = accounts.data?.items || [];
   const keys = Array.from(new Set(items.map((a) => a.platform)));
+  const confirmAccount = items.find((a) => a.id === confirm) ?? null;
   function refresh() {
     sites.refresh();
     accounts.refresh();
@@ -132,22 +134,23 @@ export function AccountCenter() {
                       删除
                     </button>
                   </div>
-                  {confirm === a.id && (
-                    <InlineAlert
-                      level="warn"
-                      actions={[
-                        { label: '取消', onClick: () => setConfirm('') },
-                        { label: '确认删除', onClick: () => void manage(a.id, 'delete') },
-                      ]}
-                    >
-                      从本机移除「{a.name}」的凭证？
-                    </InlineAlert>
-                  )}
                 </div>
               ))}
           </div>
         ))}
       </section>
+      <ConfirmDialog
+        open={Boolean(confirmAccount)}
+        title="删除网盘凭证"
+        description={confirmAccount ? `从本机移除「${confirmAccount.name}」的凭证？` : ''}
+        confirmLabel="确认删除"
+        tone="danger"
+        busy={busy}
+        onCancel={() => setConfirm('')}
+        onConfirm={() => {
+          if (confirmAccount) void manage(confirmAccount.id, 'delete');
+        }}
+      />
     </>
   );
 }
