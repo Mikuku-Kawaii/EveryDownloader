@@ -198,6 +198,7 @@ def _default_specs() -> dict[str, ProviderSpec]:
             "OpenSubtitles 网页版启用 Anubis 人机验证（HTTP 401），未配置 API Key 时已熔断；请使用 OpenSubtitles v3 或配置 OPENSUBTITLES_API_KEY",
         ),
         # 音乐 / OST / ASMR / 播客 / 有声书
+        ProviderSpec("bilibili_music", "B站音乐", "audio", "direct", "direct", ("youtube_music", "nyaa_audio"), 10.0, 3),
         ProviderSpec("nyaa_audio", "Nyaa Audio", "audio", "direct", "proxy_or_direct", ("dmhy_music", "knaben_audio"), 12.0, 3),
         ProviderSpec(
             "khinsider", "KHInsider", "audio", "blocked", "proxy_or_direct", ("zophar", "ocremix", "nyaa_audio"),

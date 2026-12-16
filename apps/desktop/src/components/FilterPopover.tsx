@@ -96,6 +96,11 @@ const FILTER_SCHEMA: Record<FilterStageKey, { title: string; fields: FieldDef[] 
         label: '音乐风格',
         options: ['全部风格', 'ACG / 游戏 OST', '电子 / Synthwave', '独立 / 流行', '古典 / 爵士'],
       },
+      {
+        key: 'downloadableOnly',
+        label: '下载方式',
+        options: ['仅看可下载', '包含仅外链曲库'],
+      },
       { key: 'sort', label: '结果排序', options: ['来源推荐', '最新发布', '体积升序', '标题升序'] },
     ],
   },

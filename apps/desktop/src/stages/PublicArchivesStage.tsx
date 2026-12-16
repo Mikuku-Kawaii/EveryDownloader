@@ -5,6 +5,7 @@ import { FilterPopoverButton } from '@/components/FilterPopover';
 import { Refresh, SourcePicker } from '@/components/MediaTools';
 import { RowsSkeleton } from '@/components/Skeleton';
 import { InlineAlert } from '@/components/ui/InlineAlert';
+import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { InspectorPanel } from '@/components/ui/InspectorPanel';
 import { openContextMenu } from '@/components/ui/ContextMenu';
@@ -54,29 +55,13 @@ function Library({ active, close, drawer }: { active: boolean; close: () => void
       [item.title, item.platform_label].join(' ').toLowerCase().includes(term.trim().toLowerCase()),
     ) || [];
   return (
-    <InspectorPanel
-      drawerOpen={drawer}
-      width={340}
-      title="收藏与历史"
-      onClose={close}
-      footer={
-        confirm ? (
-          <InlineAlert
-            level="warn"
-            actions={[
-              { label: '取消', onClick: () => setConfirm(false) },
-              {
-                label: '确认清空',
-                onClick: () => {
-                  setConfirm(false);
-                  void updateLibrary(api.clearCloudHistory, 'history');
-                },
-              },
-            ]}
-          >
-            确定清空所有解析历史？只清除记录，不删除本地文件。
-          </InlineAlert>
-        ) : (
+    <>
+      <InspectorPanel
+        drawerOpen={drawer}
+        width={340}
+        title="收藏与历史"
+        onClose={close}
+        footer={
           <>
             <small>仅清除解析记录</small>
             <button
@@ -88,9 +73,8 @@ function Library({ active, close, drawer }: { active: boolean; close: () => void
               清空历史
             </button>
           </>
-        )
-      }
-    >
+        }
+      >
       <div className="stack">
         <div className="segments">
           <button aria-pressed={!history} onClick={() => setHistory(false)}>
@@ -151,7 +135,20 @@ function Library({ active, close, drawer }: { active: boolean; close: () => void
           ))}
         </div>
       </div>
-    </InspectorPanel>
+      </InspectorPanel>
+      <ConfirmDialog
+        open={confirm}
+        title="清空解析历史"
+        description="确定清空所有解析历史？只清除记录，不删除本地文件。"
+        confirmLabel="确认清空"
+        tone="danger"
+        onCancel={() => setConfirm(false)}
+        onConfirm={() => {
+          setConfirm(false);
+          void updateLibrary(api.clearCloudHistory, 'history');
+        }}
+      />
+    </>
   );
 }
 

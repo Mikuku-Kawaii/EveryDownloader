@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { api } from '@/api/client';
 import { useAppStore } from '@/store/useAppStore';
 import type { AppSettings } from '@/types/api';
-import { InlineAlert } from '@/components/ui/InlineAlert';
+import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 
 export interface FormState {
   draft: AppSettings;
@@ -55,17 +55,15 @@ export function SecretField({ name, label, form }: { name: Secret; label: string
           </button>
         )}
       </div>
-      {confirm && (
-        <InlineAlert
-          level="warn"
-          actions={[
-            { label: '取消', onClick: () => setConfirm(false) },
-            { label: '确认清除', onClick: clear },
-          ]}
-        >
-          将立即清除已保存的 {label}。
-        </InlineAlert>
-      )}
+      <ConfirmDialog
+        open={confirm}
+        title={`清除 ${label}`}
+        description={`将立即清除已保存的 ${label}。`}
+        confirmLabel="确认清除"
+        tone="danger"
+        onCancel={() => setConfirm(false)}
+        onConfirm={() => void clear()}
+      />
     </div>
   );
 }

@@ -102,6 +102,7 @@ def register_audio_providers(registry: ProviderRegistry, bin_dir: Path | None = 
     from .asmr_one import AsmrOneProvider
     from .asmr_feeds import AsmrFeedProvider
     from .bandcamp import BandcampProvider
+    from .bilibili_music import BilibiliMusicProvider
     from .chinese_music import ChineseMusicProvider
     from .youtube_music import YoutubeMusicProvider
     from .game_music import OcRemixProvider, ZopharProvider
@@ -120,6 +121,7 @@ def register_audio_providers(registry: ProviderRegistry, bin_dir: Path | None = 
 
     asmr = AsmrOneProvider(bin_dir)
     for provider in (
+        BilibiliMusicProvider(cache),
         NyaaAudioProvider(cache),
         KhinsiderProvider(),
         BandcampProvider(cache),

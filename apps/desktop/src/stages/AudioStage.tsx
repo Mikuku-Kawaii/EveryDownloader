@@ -9,8 +9,8 @@ import { GridSkeleton } from '@/components/Skeleton';
 import { openContextMenu } from '@/components/ui/ContextMenu';
 import { InlineAlert } from '@/components/ui/InlineAlert';
 import { useAppStore, type AudioBranch } from '@/store/useAppStore';
-import { accessLabel, copyText, downloadMedia, mediaLink } from '@/utils/media';
-import { MUSIC_SOURCES, SOURCE_NAMES, useMediaSearch } from '@/utils/useMediaSearch';
+import { accessLabel, copyText, downloadMedia, findDownloadableAudio, isDownloadableMedia, mediaLink } from '@/utils/media';
+import { BROWSE_ONLY_MUSIC_SOURCES, MUSIC_SOURCES, SOURCE_NAMES, useMediaSearch } from '@/utils/useMediaSearch';
 
 function matchesDuration(text: string | null | undefined, range: string) {
   if (range === '不限时长') return true;
@@ -73,12 +73,16 @@ export function AudioStage({ active = true }: { active?: boolean }) {
   const music = branch === 'albums';
   const spoken = branch === 'podcasts' ? podcasts : asmr;
   const provider = music ? audio.source : sources[branch].includes(source) ? source : 'all';
+  const directOnly = music && audio.downloadableOnly !== '包含仅外链曲库';
+  const browseOnlySource = music && BROWSE_ONLY_MUSIC_SOURCES.has(provider);
+  const effectiveDirectOnly = directOnly && !browseOnlySource;
   const lrc = branch === 'asmr' && asmr.lrcOnly !== '全部作品';
   const selectedSources = lrc
     ? 'asmr_one'
     : provider === 'all'
       ? sources[branch]
           .filter((id) => id !== 'slskd' || ready)
+          .filter((id) => !(music && effectiveDirectOnly && BROWSE_ONLY_MUSIC_SOURCES.has(id)))
           .filter((id) => !(branch === 'asmr' && id === 'youtube' && missingYtDlp))
           .join(',')
       : provider;
@@ -91,6 +95,7 @@ export function AudioStage({ active = true }: { active?: boolean }) {
       genre: music && audio.genre !== '全部风格' ? audio.genre : undefined,
       sort: music ? audio.sort : spoken.sort,
       has_lrc_only: lrc || undefined,
+      direct_only: effectiveDirectOnly || undefined,
     },
     selectedSources,
     { enabled, retryKey: nonce },
@@ -132,6 +137,25 @@ export function AudioStage({ active = true }: { active?: boolean }) {
         <button className={'badge dot ' + (connected ? 'success' : '')} onClick={() => openSettings('cloud')}>
           网易云 · {accountStatus}
         </button>
+        {music && (
+          <button
+            className={'badge dot ' + (directOnly ? 'success' : '')}
+            aria-pressed={directOnly}
+            title={
+              directOnly
+                ? '当前仅显示可直接下载的音频结果，点击可包含仅外链曲库'
+                : '当前包含仅外链试听/官网结果，点击切换为仅看可下载'
+            }
+            onClick={() =>
+              setStageFilter('audio', {
+                ...audio,
+                downloadableOnly: directOnly ? '包含仅外链曲库' : '仅看可下载',
+              })
+            }
+          >
+            仅看可下载
+          </button>
+        )}
         <button className={'badge dot soul ' + (ready ? 'success' : '')} onClick={() => openSettings('engines')}>
           Soulseek {ready ? '就绪' : '未就绪'}
         </button>
@@ -155,13 +179,48 @@ export function AudioStage({ active = true }: { active?: boolean }) {
               暂时无法读取音乐账号
             </InlineAlert>
           )}
+          {browseOnlySource && (
+            <InlineAlert
+              level="info"
+              actions={[
+                {
+                  label: '搜可下载源',
+                  onClick: () => setStageFilter('audio', { ...audio, source: 'all', downloadableOnly: '仅看可下载' }),
+                },
+              ]}
+            >
+              当前来源以曲库浏览为主，点击卡片上的「搜可下载源」可一键在可下载来源中匹配同曲。
+            </InlineAlert>
+          )}
+          {music && provider === 'netease' && directOnly && !items.length && !query.loading && (
+            <InlineAlert
+              level="info"
+              actions={[
+                {
+                  label: '显示全部外链曲目',
+                  onClick: () => setStageFilter('audio', { ...audio, downloadableOnly: '包含仅外链曲库' }),
+                },
+                {
+                  label: '搜可下载源',
+                  onClick: () => setStageFilter('audio', { ...audio, source: 'all', downloadableOnly: '仅看可下载' }),
+                },
+                { label: '登录网易云', onClick: () => openSettings('cloud') },
+              ]}
+            >
+              网易云当前未发现免费或已授权可下载曲目，可登录账号、切换全部可下载源或放宽至外链曲库。
+            </InlineAlert>
+          )}
           {loadingEmpty ? <GridSkeleton /> : <QueryNotice query={query} empty={!items.length} />}
           {!!items.length && <div className="audio-grid">
             {items.map((item) => {
               const meta = item.metadata;
               const label = accessLabel(item);
+              const downloadable = isDownloadableMedia(item);
+              const externalAudio = music && !downloadable;
+              const actionText = externalAudio ? '搜可下载源' : label;
               const link = mediaLink(item);
               const tree = item.provider === 'asmr_one';
+              const runPrimary = () => (externalAudio ? findDownloadableAudio(item) : downloadMedia(item));
               const selected = tree
                 ? work === String(meta.rj_code || item.download_payload.work_id || item.id)
                 : picked === item.id;
@@ -184,7 +243,12 @@ export function AudioStage({ active = true }: { active?: boolean }) {
                   }}
                   onContextMenu={(e) =>
                     openContextMenu(e, [
-                      { label: label === '可直下' ? '下载' : label, onClick: () => downloadMedia(item) },
+                      ...(externalAudio
+                        ? [
+                            { label: '搜可下载源', onClick: () => findDownloadableAudio(item) },
+                            { label, onClick: () => downloadMedia(item) },
+                          ]
+                        : [{ label: label === '可直下' ? '下载' : label, onClick: () => downloadMedia(item) }]),
                       { label: '复制链接', disabled: !link, onClick: () => void copyText(link) },
                       { label: '复制标题', onClick: () => void copyText(item.title) },
                     ])
@@ -213,14 +277,15 @@ export function AudioStage({ active = true }: { active?: boolean }) {
                         {meta.formats?.[0] || item.quality_tags[0] || SOURCE_NAMES[item.provider] || item.provider}
                       </span>
                       {meta.has_lrc && <small className="success-text">含 LRC</small>}
+                      {externalAudio && <small className="muted-text">仅外链</small>}
                       <button
                         className="ml-button ghost sm"
                         onClick={(e) => {
                           e.stopPropagation();
-                          downloadMedia(item);
+                          runPrimary();
                         }}
                       >
-                        {label}
+                        {actionText}
                       </button>
                     </div>
                   </div>

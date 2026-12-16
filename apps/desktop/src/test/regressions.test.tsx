@@ -9,7 +9,9 @@ import { useDesktop } from '@/components/shell/useDesktop';
 import { OmniSearch } from '@/components/shell/OmniSearch';
 import { CoverImage } from '@/components/CoverImage';
 import { AudioStage } from '@/stages/AudioStage';
-import type { SearchResponse } from '@/types/api';
+import { TransferCenterStage } from '@/stages/TransferCenterStage';
+import { accessLabel, downloadMedia, isDownloadableMedia } from '@/utils/media';
+import type { DownloadTask, MediaItem, SearchResponse } from '@/types/api';
 import userEvent from '@testing-library/user-event';
 
 const state = useAppStore.getInitialState();
@@ -192,4 +194,132 @@ it('提交英文解析枚举、强制刷新、精确文件和可空字幕字段'
   expect(calls[2][0]).toBe('/api/providers/' + encodeURIComponent('站点/1') + '/probe');
   expect(JSON.parse(String(calls[3][1]?.body))).toEqual(parse);
   expect(JSON.parse(String(calls[4][1]?.body)).options).toEqual(options);
+});
+
+it('Bandcamp 标注可直下、AudioStage 默认仅看可下载并支持搜索可下载源', async () => {
+  const bandcampItem: MediaItem = {
+    id: 'bc-1',
+    provider: 'bandcamp',
+    category: 'audio',
+    subtype: 'album',
+    title: 'Sky Ambient',
+    subtitle: 'Artist',
+    cover_url: null,
+    cover_theme: 'plum',
+    cover_word: 'SKY',
+    size_bytes: null,
+    size_text: '',
+    seeders: null,
+    quality_tags: ['Bandcamp'],
+    day_of_week: null,
+    published_at: null,
+    preferred_engine: 'ytdlp',
+    metadata: { artist: 'Artist', access_mode: 'discover_only', source_url: 'https://a.bandcamp.com/album/sky' },
+    download_payload: { url: 'https://a.bandcamp.com/album/sky' },
+  };
+  const qqItem: MediaItem = {
+    ...bandcampItem,
+    id: 'qq-1',
+    provider: 'qqmusic',
+    subtype: 'single',
+    title: '尘埃',
+    subtitle: '王菲',
+    preferred_engine: 'http_tree',
+    metadata: { artist: '王菲', access_mode: 'platform', source_url: 'https://y.qq.com/song/1' },
+    download_payload: {},
+  };
+  expect(isDownloadableMedia(bandcampItem)).toBe(true);
+  expect(accessLabel(bandcampItem)).toBe('可直下');
+  expect(isDownloadableMedia(qqItem)).toBe(false);
+  expect(accessLabel(qqItem)).toBe('打开原页');
+
+  const emptyResp: SearchResponse = { items: [], total: 0, page: 1, is_fallback: false, provider_status: {} };
+  const search = vi.spyOn(api, 'search').mockImplementation(async ({ provider }) => {
+    if (provider === 'bandcamp') return { ...emptyResp, items: [bandcampItem], total: 1 };
+    if (provider === 'qqmusic') return { ...emptyResp, items: [qqItem], total: 1 };
+    return emptyResp;
+  });
+  vi.spyOn(api, 'musicAccount').mockResolvedValue({ nickname: '', status: 'signed_out', persistent: false });
+  useAppStore.setState({ audioBranch: 'albums', backendOnline: true });
+
+  render(<AudioStage />);
+  expect(await screen.findByText('Sky Ambient')).toBeVisible();
+  expect(screen.getByRole('button', { name: '可直下' })).toBeVisible();
+  const initialProviders = search.mock.calls.map(([p]) => p.provider);
+  expect(initialProviders).toContain('bilibili_music');
+  expect(initialProviders).not.toContain('qqmusic');
+  expect(initialProviders).not.toContain('deezer');
+  expect(search).toHaveBeenCalledWith(expect.objectContaining({ direct_only: true }));
+
+  fireEvent.click(screen.getByRole('button', { name: '仅看可下载' }));
+  expect(await screen.findByText('尘埃')).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: '搜可下载源' }));
+  await waitFor(() => expect(useAppStore.getState().stageSubmittedQueries.audio).toBe('尘埃 王菲'));
+  expect(useAppStore.getState().stageFilters.audio.downloadableOnly).toBe('仅看可下载');
+});
+
+it('未安装 BBDown 但已安装 yt-dlp 时，B站音乐自动降级使用 ytdlp 入队', () => {
+  const enqueueTask = vi.fn().mockResolvedValue(null);
+  useAppStore.setState({
+    enqueueTask,
+    engines: [
+      { name: 'BBDown', display_name: 'BBDown', role: 'B站', installed: false, path: null, version: null, latest_version: null, update_available: false, hot_updatable: true, status_text: '未安装' },
+      { name: 'yt-dlp', display_name: 'yt-dlp', role: '流媒体', installed: true, path: 'yt-dlp.exe', version: '2026', latest_version: null, update_available: false, hot_updatable: true, status_text: '已安装' },
+    ],
+  });
+  downloadMedia({
+    id: 'bili-1',
+    provider: 'bilibili_music',
+    category: 'audio',
+    subtype: 'single',
+    title: '尘埃现场版',
+    subtitle: 'UP主',
+    cover_url: null,
+    cover_theme: 'plum',
+    cover_word: 'BV1',
+    size_bytes: null,
+    size_text: '',
+    seeders: null,
+    quality_tags: ['B站音乐'],
+    day_of_week: null,
+    published_at: null,
+    preferred_engine: 'bbdown',
+    metadata: { artist: 'UP主', access_mode: 'download' },
+    download_payload: { url: 'https://www.bilibili.com/video/BV11sCRzdEA2' },
+  });
+  expect(enqueueTask).toHaveBeenCalledWith(
+    expect.objectContaining({ engine: 'ytdlp', provider: 'bilibili_music' }),
+  );
+});
+
+it('传输中心移除单条任务使用应用内确认弹窗而非系统原生 confirm', () => {
+  const nativeConfirm = vi.spyOn(window, 'confirm');
+  const deleteTask = vi.fn().mockResolvedValue(undefined);
+  useAppStore.setState({
+    deleteTask,
+    tasks: [
+      {
+        id: 't-1',
+        title: '测试音频.flac',
+        status: 'completed',
+        category: 'audio',
+        provider: 'bilibili_music',
+        engine: 'ytdlp',
+        engine_badge: 'yt-dlp',
+        progress: 100,
+      } as DownloadTask,
+    ],
+  });
+
+  render(<TransferCenterStage />);
+  fireEvent.click(screen.getByRole('button', { name: '移除任务 测试音频.flac' }));
+  expect(nativeConfirm).not.toHaveBeenCalled();
+  expect(screen.getByText('移除下载任务')).toBeVisible();
+
+  fireEvent.click(screen.getByRole('button', { name: '取消' }));
+  expect(deleteTask).not.toHaveBeenCalled();
+
+  fireEvent.click(screen.getByRole('button', { name: '移除任务 测试音频.flac' }));
+  fireEvent.click(screen.getByRole('button', { name: '确认移除' }));
+  expect(deleteTask).toHaveBeenCalledWith('t-1');
 });

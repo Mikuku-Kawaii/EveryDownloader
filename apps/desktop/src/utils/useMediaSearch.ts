@@ -2,6 +2,7 @@ import { useAppStore } from '@/store/useAppStore';
 import { useCallback, useEffect, useState } from 'react';
 import { api } from '@/api/client';
 import type { MediaItem, SearchResponse } from '@/types/api';
+import { isDownloadableMedia } from './media';
 import { loadView, viewKey } from './viewCache';
 import { useViewQuery } from './useViewQuery';
 
@@ -38,6 +39,7 @@ export const SOURCE_NAMES: Record<string, string> = {
   netease: '网易云音乐',
   qqmusic: 'QQ 音乐',
   youtube_music: 'YouTube Music',
+  bilibili_music: 'B站音乐',
   nasa: 'NASA 影像库',
   bangumi: 'Bangumi.tv',
   bangumi_tv: 'Bangumi.tv',
@@ -113,20 +115,23 @@ export const MOVIE_SOURCES = [
   'nyaa_live',
   'nasa',
 ];
+export const BROWSE_ONLY_MUSIC_SOURCES = new Set(['qqmusic', 'deezer']);
+
 export const MUSIC_SOURCES = [
-  'netease',
-  'qqmusic',
+  'bilibili_music',
   'youtube_music',
   'nyaa_audio',
-  'bandcamp',
   'dmhy_music',
+  'knaben_audio',
+  'bandcamp',
+  'hearthis',
+  'openverse_audio',
   'zophar',
   'ocremix',
   'archive_audio',
+  'netease',
+  'qqmusic',
   'deezer',
-  'openverse_audio',
-  'hearthis',
-  'knaben_audio',
 ];
 export const SEEDER_OPTIONS = ['不限', '≥ 1', '≥ 10', '≥ 50', '≥ 100', '≥ 200'];
 export function minimumSeeders(option: string) {
@@ -148,25 +153,56 @@ export function sourceFailure(data?: SearchResponse) {
     : `${names} 暂不可用，其余来源已返回。`;
 }
 
+function normAudioText(text: string | null | undefined) {
+  return String(text || '')
+    .toLocaleLowerCase()
+    .replace(/[\W_]+/g, '');
+}
+
 function combine(results: SearchResponse[], page: number, sort: unknown): SearchResponse {
   const live = results.filter((r) => !r.is_fallback && r.items.length);
   const groups = live.length ? results.filter((r) => !r.is_fallback) : results;
   const items: MediaItem[] = [];
   const seen = new Set<string>();
-  // 交错展示各发布站的条目，同一视频或种子只留一份。
+  const singleIndexByKey = new Map<string, number>();
+  // 交错展示各发布站的条目，同一视频或种子只留一份；同曲跨源优先保留可下载条目。
   for (let index = 0; groups.some((r) => index < r.items.length); index++) {
     for (const group of groups) {
       const item = group.items[index];
       if (!item) continue;
       const key = String(item.metadata.info_hash || item.download_payload.torrent_url || item.id);
-      if (!seen.has(key)) {
-        seen.add(key);
-        items.push(item);
+      if (seen.has(key)) continue;
+      if (item.category === 'audio' && item.subtype === 'single') {
+        const titleKey = normAudioText(item.title);
+        const artistKey = normAudioText(String(item.metadata.artist || item.subtitle || ''));
+        if (titleKey) {
+          const singleKey = `${titleKey}:${artistKey}`;
+          const prevIdx = singleIndexByKey.get(singleKey);
+          if (prevIdx !== undefined && items[prevIdx].provider !== item.provider) {
+            if (!isDownloadableMedia(items[prevIdx]) && isDownloadableMedia(item)) {
+              seen.add(key);
+              items[prevIdx] = item;
+            }
+            continue;
+          }
+          singleIndexByKey.set(singleKey, items.length);
+        }
       }
+      seen.add(key);
+      items.push(item);
     }
   }
-  if (sort === '相关度')
-    items.sort((a, b) => Number(b.metadata.search_relevance ?? 0) - Number(a.metadata.search_relevance ?? 0));
+  if (!sort || sort === '来源推荐' || sort === '相关度') {
+    items.sort((a, b) => {
+      const rel = Number(b.metadata.search_relevance ?? 0) - Number(a.metadata.search_relevance ?? 0);
+      if (rel !== 0) return rel;
+      if (a.category === 'audio' && b.category === 'audio') {
+        const dlDiff = Number(isDownloadableMedia(b)) - Number(isDownloadableMedia(a));
+        if (dlDiff !== 0) return dlDiff;
+      }
+      return 0;
+    });
+  }
   if (sort === '做种数优先') items.sort((a, b) => (b.seeders ?? -1) - (a.seeders ?? -1));
   if (sort === '标题升序') items.sort((a, b) => a.title.localeCompare(b.title, 'zh-CN', { numeric: true }));
   if (sort === '文件体积升序' || sort === '体积升序')
