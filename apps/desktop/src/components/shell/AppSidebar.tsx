@@ -1,5 +1,4 @@
-import { Activity, PanelLeft } from 'lucide-react';
-import appIcon from '@/assets/app-icon.svg';
+import { Activity } from 'lucide-react';
 import type { NavStageKey } from '@/types/api';
 import { useAppStore } from '@/store/useAppStore';
 import { stageOrder, stages } from './navigation';
@@ -19,19 +18,10 @@ function NavItem({ stage }: { stage: NavStageKey }) {
 }
 
 export function AppSidebar() {
-  const collapsed = useAppStore((s) => s.sidebarCollapsed);
-  const collapse = useAppStore((s) => s.setSidebarCollapsed);
   const ready = useAppStore((s) => s.engines.filter((engine) => engine.installed).length);
   const openSettings = useAppStore((s) => s.openSettings);
   const health = useAppStore((s) => s.activeStage === 'settings' && s.settingsSection === 'engines');
-  const label = collapsed ? '展开侧栏' : '收起侧栏';
   return <aside className="app-sidebar">
-    <div className="brand" data-tauri-drag-region>
-      <img src={appIcon} alt="" width="24" height="24" />
-      <strong className="rail-text">Every Downloader</strong>
-      <button className="icon-btn-30" title={label} aria-label={label} aria-expanded={!collapsed}
-        onClick={() => collapse(!collapsed)}><PanelLeft /></button>
-    </div>
     <nav aria-label="主导航">
       <section><h2>发现与探索</h2>
         <NavItem stage="home" /><NavItem stage="anime" /><NavItem stage="movie" /><NavItem stage="audio" />

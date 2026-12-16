@@ -288,10 +288,10 @@ function Overview({ active }: { active: boolean }) {
             <button
               key={card.bangumi_id}
               title={card.title}
-              onClick={() => openCategory('anime', card.title)}
+              onClick={() => useAppStore.getState().openBangumiDetail(card, data?.source)}
               onContextMenu={(e) =>
                 openContextMenu(e, [
-                  { label: '查看番剧', onClick: () => openCategory('anime', card.title) },
+                  { label: '查看番剧', onClick: () => useAppStore.getState().openBangumiDetail(card, data?.source) },
                   { label: '复制番剧标题', onClick: () => void copyText(card.title) },
                 ])
               }

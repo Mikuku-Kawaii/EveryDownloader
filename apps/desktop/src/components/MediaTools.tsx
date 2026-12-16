@@ -105,11 +105,13 @@ export function DenseTorrentRow({
   selected,
   select,
   compact = false,
+  hideCover = false,
 }: {
   item: MediaItem;
   selected?: boolean;
   select?: () => void;
   compact?: boolean;
+  hideCover?: boolean;
 }) {
   const link = mediaLink(item);
   const copy = () => void copyText(link);
@@ -140,7 +142,7 @@ export function DenseTorrentRow({
       }
     >
       <div role="cell" className="resource-title">
-        {!compact && (
+        {!compact && !hideCover && (
           <span className="row-cover">
             <CoverImage src={item.cover_url} alt={item.title} withScrim={false} />
           </span>
@@ -188,10 +190,12 @@ export function TorrentList({
   items,
   selected,
   select,
+  hideCover = false,
 }: {
   items: MediaItem[];
   selected?: string;
   select?: (id: string) => void;
+  hideCover?: boolean;
 }) {
   return (
     <div className="ed-card torrent-list" role="table">
@@ -206,6 +210,7 @@ export function TorrentList({
         <DenseTorrentRow
           key={item.id}
           item={item}
+          hideCover={hideCover}
           selected={select && selected === item.id}
           select={select && (() => select(item.id))}
         />

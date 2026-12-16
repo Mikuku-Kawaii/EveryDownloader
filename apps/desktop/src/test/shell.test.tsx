@@ -36,15 +36,19 @@ describe('桌面外壳', () => {
     expect(useAppStore.getState().settingsSection).toBe('engines');
   });
 
-  it('活动卡随快照、折叠及导航完全收起', () => {
-    render(<App />);
+  it('活动卡随快照、折叠及导航完全收起，顶栏统一保留品牌与侧栏开关', () => {
+    const { container } = render(<App />);
+    const topbar = container.querySelector('.app-topbar') as HTMLElement;
+    expect(within(topbar).getByText('Every Downloader')).toBeVisible();
+    expect(within(topbar).getByRole('button', { name: '收起侧栏' })).toBeVisible();
     const card = () => screen.queryByRole('button', { name: '查看活动传输' });
     expect(card()).toBeNull();
     act(() => initial.applyTasksSnapshot([], { ...initial.taskSummary, active_count: 2, total_speed_bps: 1024 }));
     expect(card()).toHaveTextContent('1 KB/s');
-    fireEvent.click(screen.getByRole('button', { name: '收起侧栏' }));
+    fireEvent.click(within(topbar).getByRole('button', { name: '收起侧栏' }));
     expect(card()).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: '展开侧栏' }));
+    expect(within(topbar).getByRole('button', { name: '展开侧栏' })).toBeVisible();
+    fireEvent.click(within(topbar).getByRole('button', { name: '展开侧栏' }));
     fireEvent.click(card()!);
     expect(card()).toBeNull();
     expect(useAppStore.getState().activeStage).toBe('transfers');

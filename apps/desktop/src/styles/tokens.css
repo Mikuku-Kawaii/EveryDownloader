@@ -160,7 +160,7 @@
   --nav-height: 38px;
   --nav-gap: 4px;
   --nav-indent: 12px;
-  --brand-height: 64px;
+  --brand-height: 48px;
   --omni-width: 480px;
   --omni-height: 32px;
   --transfer-card-width: 196px;
@@ -173,7 +173,7 @@
   --inspector-audio-width: 380px;
   --inspector-archive-width: 340px;
   --control-compact: 28px;
-  --topbar: 44px;
+  --topbar: 48px;
   --sans: "PingFang SC", "Microsoft YaHei UI", "Segoe UI", "Inter", system-ui, sans-serif;
   --digits: "JetBrains Mono", "Cascadia Code", "SFMono-Regular", Consolas, monospace;
   --font-mono: var(--digits);

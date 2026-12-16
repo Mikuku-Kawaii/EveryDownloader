@@ -11,7 +11,7 @@ import { InlineAlert } from '@/components/ui/InlineAlert';
 import { openContextMenu } from '@/components/ui/ContextMenu';
 import { Select } from '@/components/ui/Select';
 import { useAppStore } from '@/store/useAppStore';
-import type { BangumiListResponse } from '@/types/api';
+import type { BangumiCard, BangumiListResponse } from '@/types/api';
 import { copyText } from '@/utils/media';
 import { useViewQuery } from '@/utils/useViewQuery';
 import { ANIME_SOURCES as sources, minimumSeeders, useMediaSearch } from '@/utils/useMediaSearch';
@@ -36,20 +36,50 @@ export function AnimeStage({ active = true }: { active?: boolean }) {
   const rssCount = useAppStore((s) => s.rssList.length);
   const { wall, anime } = useAppStore((s) => s.stageFilters);
   const mode = useAppStore((s) => s.animeMode);
+  const pendingBangumi = useAppStore((s) => s.pendingBangumi);
+  const clearPendingBangumi = useAppStore((s) => s.clearPendingBangumi);
   const setMode = (animeMode: typeof mode) => useAppStore.setState({ animeMode });
   const [day, setDay] = useState('all');
   const [source, setSource] = useState('all');
   const [season, setSeason] = useState('');
   const [seasons, setSeasons] = useState<string[]>([]);
   const [selected, select] = useState('');
+  const [selectedCard, setSelectedCard] = useState<BangumiCard | null>(null);
+  const [selectedSource, setSelectedSource] = useState<string | undefined>(undefined);
   const today = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'][new Date().getDay()];
+
+  const openDetail = useCallback((card: BangumiCard, detailSource?: string) => {
+    select(card.bangumi_id);
+    setSelectedCard(card);
+    setSelectedSource(detailSource);
+  }, []);
+
+  const closeDetail = useCallback(() => {
+    select('');
+    setSelectedCard(null);
+    setSelectedSource(undefined);
+  }, []);
+
+  const searchSeedsFor = useCallback((title: string) => {
+    closeDetail();
+    useAppStore.getState().submitStageSearch('anime', title);
+    useAppStore.setState({ animeMode: 'seeds' });
+  }, [closeDetail]);
+
+  useEffect(() => {
+    if (pendingBangumi) {
+      openDetail(pendingBangumi.card, pendingBangumi.source);
+      clearPendingBangumi();
+    }
+  }, [pendingBangumi, openDetail, clearPendingBangumi]);
+
   useEffect(() => {
     if (nonce) {
-      select('');
+      closeDetail();
       setDay('all');
       setSeason('');
     }
-  }, [nonce]);
+  }, [nonce, closeDetail]);
   const load = useCallback(
     (refresh: boolean, publish: (week: BangumiListResponse) => void) =>
       loadBangumiWeek(q ? { q } : { season: season || undefined }, refresh, publish),
@@ -81,6 +111,24 @@ export function AnimeStage({ active = true }: { active?: boolean }) {
   );
   const items = seeds.data?.items || [];
   const picked = cards.find((card) => card.bangumi_id === selected);
+  const inDetail = mode === 'wall' && Boolean(selected);
+  if (inDetail) {
+    const detailCard = picked || selectedCard || undefined;
+    const detailSource = selectedSource || week.data?.source;
+    return (
+      <section className="workbench">
+        <AnimeDetails
+          id={selected}
+          key={`${detailSource || 'auto'}:${selected}`}
+          card={detailCard}
+          source={detailSource}
+          active={enabled}
+          close={closeDetail}
+          onSearchSeeds={searchSeedsFor}
+        />
+      </section>
+    );
+  }
   return (
     <section className="workbench">
       <div className="stage-toolbar anime-tools">
@@ -122,7 +170,7 @@ export function AnimeStage({ active = true }: { active?: boolean }) {
               value={season}
               onChange={(value) => {
                 setSeason(value);
-                select('');
+                closeDetail();
               }}
               options={[
                 { value: '', label: q ? '搜索结果' : '本季' },
@@ -150,65 +198,54 @@ export function AnimeStage({ active = true }: { active?: boolean }) {
         )}
       </div>
       {mode === 'wall' && (
-        <div className="split-view view-swap-enter">
-          <div className="work-body stack">
-            <div className="line">
-              <h2>{day === today ? '今日放送' : day === 'all' ? '番剧放送' : days[day as keyof typeof days]}</h2>
-              <small>
-                {cards.length} 部 · {cards.filter((c) => c.updated_today).length} 部今日更新
-              </small>
-              {!picked && !!cards.length && <small className="muted push-hint">点击任意番剧查看字幕组与分集</small>}
-            </div>
-            {(week.error || week.data?.is_fallback) && (
-              <InlineAlert level="warn" actions={[{ label: '刷新', onClick: week.refresh }]}>
-                {week.error?.message || week.data?.message || '当前为离线快照'}
-              </InlineAlert>
-            )}
-            {week.loading && !week.data ? (
-              <GridSkeleton anime />
-            ) : !cards.length ? (
-              <EmptyState title="暂无匹配的番剧" action={{ label: '搜索种子', onClick: () => setMode('seeds') }} />
-            ) : (
-              <div className="poster-grid">
-                {cards.map((card) => (
-                  <button
-                    className="ed-card media-tile"
-                    key={card.bangumi_id}
-                    aria-pressed={card.bangumi_id === selected}
-                    onClick={() => select(card.bangumi_id)}
-                    onContextMenu={(e) =>
-                      openContextMenu(e, [
-                        { label: '查看字幕组与分集', onClick: () => select(card.bangumi_id) },
-                        { label: '复制番剧标题', onClick: () => void copyText(card.title) },
-                      ])
-                    }
-                  >
-                    <span className="tile-art">
-                      <CoverImage alt={card.title} src={card.cover_url} withScrim={false} />
-                      <span className="overlay-label">{week.data?.source === 'bangumi' ? 'Bangumi' : 'Mikan'}</span>
-                      {card.updated_today && <span className="overlay-label bottom">今日更新</span>}
-                    </span>
-                    <span className="tile-caption">
-                      <strong className="ellipsis" title={card.title}>
-                        {card.title}
-                      </strong>
-                      <small className="ellipsis">
-                        {card.day_label} · {card.update_text}
-                      </small>
-                    </span>
-                  </button>
-                ))}
-              </div>
-            )}
+        <div className="work-body stack view-swap-enter">
+          <div className="line">
+            <h2>{day === today ? '今日放送' : day === 'all' ? '番剧放送' : days[day as keyof typeof days]}</h2>
+            <small>
+              {cards.length} 部 · {cards.filter((c) => c.updated_today).length} 部今日更新
+            </small>
+            {!!cards.length && <small className="muted push-hint">点击任意番剧进入详情页查看字幕组与分集</small>}
           </div>
-          {picked && (
-            <AnimeDetails
-              id={selected}
-              key={`${week.data?.source || 'auto'}:${selected}`}
-              source={week.data?.source}
-              active={enabled}
-              close={() => select('')}
-            />
+          {(week.error || week.data?.is_fallback) && (
+            <InlineAlert level="warn" actions={[{ label: '刷新', onClick: week.refresh }]}>
+              {week.error?.message || week.data?.message || '当前为离线快照'}
+            </InlineAlert>
+          )}
+          {week.loading && !week.data ? (
+            <GridSkeleton anime />
+          ) : !cards.length ? (
+            <EmptyState title="暂无匹配的番剧" action={{ label: '搜索种子', onClick: () => setMode('seeds') }} />
+          ) : (
+            <div className="poster-grid">
+              {cards.map((card) => (
+                <button
+                  className="ed-card media-tile"
+                  key={card.bangumi_id}
+                  aria-pressed={card.bangumi_id === selected}
+                  onClick={() => openDetail(card, week.data?.source)}
+                  onContextMenu={(e) =>
+                    openContextMenu(e, [
+                      { label: '查看字幕组与分集', onClick: () => openDetail(card, week.data?.source) },
+                      { label: '复制番剧标题', onClick: () => void copyText(card.title) },
+                    ])
+                  }
+                >
+                  <span className="tile-art">
+                    <CoverImage alt={card.title} src={card.cover_url} withScrim={false} />
+                    <span className="overlay-label">{week.data?.source === 'bangumi' ? 'Bangumi' : 'Mikan'}</span>
+                    {card.updated_today && <span className="overlay-label bottom">今日更新</span>}
+                  </span>
+                  <span className="tile-caption">
+                    <strong className="ellipsis" title={card.title}>
+                      {card.title}
+                    </strong>
+                    <small className="ellipsis">
+                      {card.day_label} · {card.update_text}
+                    </small>
+                  </span>
+                </button>
+              ))}
+            </div>
           )}
         </div>
       )}

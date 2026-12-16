@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { Check, ClipboardPaste, ClipboardCheck, Magnet, Moon, Plus, ShieldCheck, Sun } from 'lucide-react';
+import { Check, ClipboardPaste, ClipboardCheck, Magnet, Moon, PanelLeft, Plus, ShieldCheck, Sun } from 'lucide-react';
+import appIcon from '@/assets/app-icon.svg';
 import { isWindowMaximized, windowAction } from '@/api/client';
 import { useAppStore } from '@/store/useAppStore';
 import { OmniSearch } from './OmniSearch';
@@ -94,11 +95,30 @@ function ProxySwitch() {
 
 export function AppTopbar() {
   const stage = useAppStore((s) => s.activeStage);
+  const collapsed = useAppStore((s) => s.sidebarCollapsed);
+  const collapse = useAppStore((s) => s.setSidebarCollapsed);
   const dark = useAppStore((s) => s.resolvedTheme === 'dark');
   const toggle = useAppStore((s) => s.quickToggleTheme);
   const label = dark ? '切换到浅色主题' : '切换到深色主题';
+  const sidebarLabel = collapsed ? '展开侧栏' : '收起侧栏';
   return <header className="app-topbar" data-tauri-drag-region>
-    <h1 data-tauri-drag-region>{stages[stage].title}</h1>
+    <div className="topbar-left" data-tauri-drag-region>
+      <div className="brand" data-tauri-drag-region>
+        <img src={appIcon} alt="" width="24" height="24" />
+        <strong>Every Downloader</strong>
+      </div>
+      <button
+        className="icon-btn-30 sidebar-toggle"
+        title={sidebarLabel}
+        aria-label={sidebarLabel}
+        aria-expanded={!collapsed}
+        onClick={() => collapse(!collapsed)}
+      >
+        <PanelLeft />
+      </button>
+      <span className="topbar-sep" aria-hidden="true" />
+      <h1 data-tauri-drag-region>{stages[stage].title}</h1>
+    </div>
     <OmniSearch />
     <div className="topbar-tools">
       <ProxySwitch />
