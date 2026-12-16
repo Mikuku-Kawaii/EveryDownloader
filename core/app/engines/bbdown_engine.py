@@ -10,10 +10,67 @@ from typing import Any
 
 from app.core.models import AppSettings, DownloadTask, EngineType, normalize_prefer_codec, normalize_proxy_policy
 from app.engines.base import EngineError, ProgressCallback, ProgressUpdate
-from app.engines.manager import ManagedEngine, download_url, parse_speed, result_path, run_cli, task_directory
+from app.engines.manager import (
+    ManagedEngine,
+    download_url,
+    parse_speed,
+    result_path,
+    run_cli,
+    sanitize_cli_error,
+    task_directory,
+)
 
 _PROGRESS = re.compile(r"(?<![\d.])(\d+(?:\.\d+)?)\s*%")
 _MEDIA_SUFFIXES = {".mp4", ".m4a", ".mkv", ".aac", ".flac", ".mp3", ".opus", ".webm"}
+_BBDOWN_AUTH_RE = re.compile(r"大会员|VIP|需要登录|尚未登录|无权|HTTP\s*40[13]", re.I)
+_BBDOWN_BOT_RE = re.compile(r"人机验证|验证码|风控校验|captcha|\b412\b", re.I)
+_BBDOWN_GEO_RE = re.compile(r"地区限制|区域限制|版权限制|仅限.*地区", re.I)
+_BBDOWN_FFMPEG_RE = re.compile(r"ffmpeg|混流失败", re.I)
+_BBDOWN_NET_RE = re.compile(r"proxy|代理|refused|timed? out|超时|无法连接", re.I)
+
+
+def _classify_bbdown_failure(exc: EngineError, lines: list[str]) -> EngineError:
+    """将 BBDown 退出错误分类为可恢复的结构化中文提示。"""
+    if exc.error_code is not None:
+        return exc
+    text = "\n".join(lines[-40:])
+    if _BBDOWN_BOT_RE.search(text):
+        return EngineError(
+            "B 站要求人机验证，请在站点完成验证并检查 Cookie 设置",
+            error_code="CAPTCHA_REQUIRED",
+            recovery_action="manual_verify",
+        )
+    if _BBDOWN_AUTH_RE.search(text):
+        return EngineError(
+            "该 B 站资源需要登录或大会员权限，请在「设置 → 账号与集成」配置 B 站 Cookie",
+            error_code="AUTH_EXPIRED",
+            recovery_action="relogin:bilibili",
+        )
+    if _BBDOWN_GEO_RE.search(text):
+        return EngineError(
+            "该 B 站资源受地区版权限制，当前网络无法直接下载",
+            error_code="DOWNLOAD_FAILED",
+            recovery_action="retry",
+        )
+    if _BBDOWN_FFMPEG_RE.search(text):
+        return EngineError(
+            "合并音视频或转换格式需要 FFmpeg，请在「设置 → 核心引擎池」安装 FFmpeg 后重试",
+            error_code="ENGINE_MISSING",
+            recovery_action="open_settings:engines",
+        )
+    if _BBDOWN_NET_RE.search(text):
+        return EngineError(
+            "BBDown 网络或代理连接失败，请检查代理策略或网络设置后重试",
+            error_code="PROXY_ERROR",
+            recovery_action="open_settings:proxy",
+        )
+    detail = next(
+        (sanitize_cli_error(line) for line in reversed(lines) if re.search(r"error|失败|异常|不支持", line, re.I)),
+        "",
+    )
+    if detail and detail not in str(exc):
+        return EngineError(f"{exc}（{detail}）")
+    return exc
 _QUALITY_NAMES = {
     "127": "8K 超高清", "126": "杜比视界", "125": "HDR 真彩", "120": "4K 超清",
     "116": "1080P 高帧率", "112": "1080P 高码率", "80": "1080P 高清",
@@ -124,12 +181,21 @@ class BBDownEngine(ManagedEngine):
             has_progress = False
             estimate = payload.get("est_size_bytes")
             total = estimate if type(estimate) is int and estimate > 0 else None
+            captured_lines: list[str] = []
 
             async def consume(line: str) -> None:
-                """读取 CLI 进度或提示需要站点验证。"""
+                """读取 CLI 进度并采集错误线索。"""
                 nonlocal has_progress
-                if re.search(r"人机验证|验证码|风控校验|captcha", line, re.I):
-                    raise EngineError("B 站要求人机验证，请在站点完成验证并检查 Cookie 设置")
+                if line.strip():
+                    captured_lines.append(line)
+                    if len(captured_lines) > 40:
+                        del captured_lines[:-40]
+                if _BBDOWN_BOT_RE.search(line):
+                    raise EngineError(
+                        "B 站要求人机验证，请在站点完成验证并检查 Cookie 设置",
+                        error_code="CAPTCHA_REQUIRED",
+                        recovery_action="manual_verify",
+                    )
                 if update := self.parse_progress(line):
                     has_progress = True
                     await on_progress(update)
@@ -154,6 +220,8 @@ class BBDownEngine(ManagedEngine):
             sampler = asyncio.create_task(sample())
             try:
                 await run_cli(args, output, self.name, consume, env=env)
+            except EngineError as exc:
+                raise _classify_bbdown_failure(exc, captured_lines) from exc
             finally:
                 sampler.cancel()
                 await asyncio.gather(sampler, return_exceptions=True)
