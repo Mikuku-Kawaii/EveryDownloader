@@ -53,7 +53,27 @@ _CHECKSUM_MAX_BYTES = 1024**2
 _GITHUB_ASSET_HOSTS = {"release-assets.githubusercontent.com", "objects.githubusercontent.com"}
 _SPEED = re.compile(r"(\d+(?:\.\d+)?)\s*([kmgt]i?b|b)(?:/s|ps)", re.I)
 _CREATE_FLAGS = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {"start_new_session": True}
+_SECRET_URL_RE = re.compile(r"([a-zA-Z][a-zA-Z0-9+.-]*://)([^\s/@]+):([^\s/@]+)@")
+_JS_RUNTIMES = (("deno", "deno"), ("node", "node"), ("bun", "bun"), ("qjs", "quickjs"))
 _T = TypeVar("_T")
+
+
+def sanitize_cli_error(line: str) -> str:
+    """清除控制字符并对含凭据的代理/服务地址进行密码掩码，截断过长文本。"""
+    cleaned = re.sub(r"[\x00-\x1f\x7f]", " ", line).strip()
+    cleaned = _SECRET_URL_RE.sub(lambda match: f"{match[1]}{match[2]}:***@", cleaned)
+    return " ".join(cleaned.split())[:180]
+
+
+def js_runtime_args(find_binary: Callable[[str], Path | None]) -> list[str]:
+    """探测本机可用的 JS 运行时，供 yt-dlp 求解站点播放器挑战脚本。"""
+    args: list[str] = []
+    for binary_name, runtime_name in _JS_RUNTIMES:
+        if path := find_binary(binary_name):
+            args += ["--js-runtimes", f"{runtime_name}:{path}"]
+    if args:
+        args += ["--remote-components", "ejs:github"]
+    return args
 
 
 def task_directory(task: DownloadTask, settings: AppSettings, *, legacy: bool = False) -> Path:
@@ -279,7 +299,17 @@ async def run_cli(
     *,
     env: dict[str, str] | None = None,
 ) -> None:
-    """逐行读取下载器输出，同时处理用回车刷新的一行进度。"""
+    """逐行读取下载器输出，同时处理用回车刷新的一行进度；失败时附带脱敏错误摘要。"""
+    recent_lines: list[str] = []
+
+    async def handle_line(raw: bytes) -> None:
+        line = raw.decode("utf-8", errors="replace")
+        if line.strip():
+            recent_lines.append(line)
+            if len(recent_lines) > 40:
+                del recent_lines[:-40]
+        await consume(line)
+
     try:
         output.mkdir(parents=True, exist_ok=True)
         async with process_scope(args, cwd=output, env=env) as process:
@@ -289,16 +319,22 @@ async def run_cli(
                 *lines, tail = re.split(rb"[\r\n]", tail + data)
                 for line in lines:
                     if line:
-                        await consume(line.decode("utf-8", errors="replace"))
+                        await handle_line(line)
                 tail = tail[-65536:]
             if tail:
-                await consume(tail.decode("utf-8", errors="replace"))
+                await handle_line(tail)
             code = await process.wait()
     except OSError as exc:
         raise EngineError(f"运行 {name} 失败，请检查核心引擎池和下载目录") from exc
     if name == "aria2c" and code == 16:
         raise EngineError("aria2c 无法写入文件（退出码 16），请选用较短且可写的下载目录后重试")
     if code != 0:
+        summary = next(
+            (sanitize_cli_error(line) for line in reversed(recent_lines) if re.search(r"\berror\b|\[error\]|异常|失败", line, re.I)),
+            "",
+        )
+        if summary:
+            raise EngineError(f"{name} 下载失败（退出码 {code}）：{summary}")
         raise EngineError(f"{name} 下载失败（退出码 {code}），请检查链接、网络或登录设置")
 
 

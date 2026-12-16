@@ -4,6 +4,7 @@ import asyncio
 import re
 from pathlib import Path, PureWindowsPath
 from typing import Any
+from urllib.parse import urlsplit
 
 from app.config import safe_join, sanitize_filename
 from app.core.models import (
@@ -15,7 +16,16 @@ from app.core.models import (
     normalize_proxy_policy,
 )
 from app.engines.base import EngineError, ProgressCallback, ProgressUpdate
-from app.engines.manager import ManagedEngine, download_url, parse_speed, result_path, run_cli, task_directory
+from app.engines.manager import (
+    ManagedEngine,
+    download_url,
+    js_runtime_args,
+    parse_speed,
+    result_path,
+    run_cli,
+    sanitize_cli_error,
+    task_directory,
+)
 
 _PROGRESS = re.compile(r"^\[download\]\s+(\d+(?:\.\d+)?)%")
 _ETA = re.compile(r"\bETA\s+(\d+(?::\d{2}){0,2})\b")
@@ -30,6 +40,96 @@ _QUALITY_PRESETS = {
 }
 _AUDIO_CODECS = {"dolby": "eac3", "flac": "flac", "opus": "opus", "aac": "aac"}
 _VIDEO_CODECS = {"hevc": "hevc", "av1": "av1", "avc": "h264", "h264": "h264", "vp9": "vp9"}
+_YOUTUBE_FALLBACK_ARGS = ["--extractor-args", "youtube:player_client=tv_simply,web_safari,ios"]
+_YTDLP_PROXY_RE = re.compile(r"Unable to connect to proxy|ProxyError|WinError 10061|Connection refused", re.I)
+_YTDLP_FFMPEG_RE = re.compile(r"ffprobe and ffmpeg not found|ffmpeg is not installed|Postprocessing:.*ffmpeg", re.I)
+_YTDLP_BOT_RE = re.compile(r"captcha|confirm you.?re not a bot|Sign in to confirm|cookies? (?:are|is) required|only works when logged-in", re.I)
+_YTDLP_CHALLENGE_RE = re.compile(r"n challenge solving failed|No supported JavaScript runtime", re.I)
+_YTDLP_RETRYABLE_403_RE = re.compile(
+    r"HTTP Error 403|403 Forbidden|n challenge solving failed|No supported JavaScript runtime|"
+    r"The downloaded file is empty|Requested format is not available",
+    re.I,
+)
+_YTDLP_UNAVAILABLE_RE = re.compile(
+    r"Video unavailable|Private video|has been removed|not available in your country|geo[- ]?restricted",
+    re.I,
+)
+_YTDLP_NET_RE = re.compile(
+    r"timed? out|ConnectionResetError|EOF occurred|getaddrinfo failed|NameResolutionError|Unable to download",
+    re.I,
+)
+
+
+def _is_youtube_url(url: str) -> bool:
+    """判断链接是否属于 YouTube 或 YouTube Music。"""
+    try:
+        host = (urlsplit(url).hostname or "").casefold().rstrip(".")
+    except ValueError:
+        return False
+    return host in {"youtube.com", "youtu.be", "music.youtube.com"} or host.endswith((".youtube.com", ".youtu.be"))
+
+
+def _should_retry_youtube_fallback(url: str, lines: list[str]) -> bool:
+    """识别 YouTube 流媒体 403 或挑战校验失败场景，可尝试切换备用播放器客户端。"""
+    if not _is_youtube_url(url):
+        return False
+    text = "\n".join(lines[-40:])
+    if _YTDLP_PROXY_RE.search(text) or _YTDLP_BOT_RE.search(text):
+        return False
+    return bool(_YTDLP_RETRYABLE_403_RE.search(text))
+
+
+def _classify_ytdlp_failure(exc: EngineError, lines: list[str], *, proxy_arg: str) -> EngineError:
+    """将 yt-dlp 子进程日志分类为结构化中文提示、错误码与恢复入口。"""
+    if exc.error_code is not None:
+        return exc
+    text = "\n".join(lines[-40:])
+    if proxy_arg and _YTDLP_PROXY_RE.search(text):
+        return EngineError(
+            "代理连接失败，请检查代理软件是否已启动或切换为直连",
+            error_code="PROXY_ERROR",
+            recovery_action="open_settings:proxy",
+        )
+    if _YTDLP_FFMPEG_RE.search(text):
+        return EngineError(
+            "提取或封装音频需要 FFmpeg，请在「设置 → 核心引擎池」安装 FFmpeg 后重试",
+            error_code="ENGINE_MISSING",
+            recovery_action="open_settings:engines",
+        )
+    if _YTDLP_BOT_RE.search(text):
+        return EngineError(
+            "下载源要求人机验证或登录，请在站点完成验证并检查登录设置",
+            error_code="CAPTCHA_REQUIRED",
+            recovery_action="manual_verify",
+        )
+    if _YTDLP_CHALLENGE_RE.search(text):
+        return EngineError(
+            "YouTube 播放校验失败，请确认本机已安装 Node.js 或 Deno，并在「设置 → 核心引擎池」更新 yt-dlp 后重试",
+            error_code="ENGINE_OUTDATED",
+            recovery_action="open_settings:engines",
+        )
+    if _YTDLP_RETRYABLE_403_RE.search(text):
+        return EngineError(
+            "该音视频流被上游拒绝访问（HTTP 403，常见于版权音轨会话限制或代理节点受限），请尝试更新 yt-dlp、更换代理节点，或改用 B站音乐 / BT 无损等其他来源",
+            error_code="STREAM_FORBIDDEN",
+            recovery_action="open_settings:engines",
+        )
+    if _YTDLP_UNAVAILABLE_RE.search(text):
+        return EngineError(
+            "该资源不可用、已被移除或存在地区限制，请尝试更换来源",
+            error_code="DOWNLOAD_FAILED",
+            recovery_action="retry",
+        )
+    if _YTDLP_NET_RE.search(text):
+        return EngineError(
+            "网络连接超时或被重置，请检查网络或代理设置后重试",
+            error_code="NETWORK_ERROR",
+            recovery_action="open_settings:proxy" if not proxy_arg else "retry",
+        )
+    detail = next((sanitize_cli_error(line) for line in reversed(lines) if "ERROR:" in line), "")
+    if detail and detail not in str(exc):
+        return EngineError(f"{exc}（{detail}）")
+    return exc
 
 
 class YtDlpEngine(ManagedEngine):
@@ -68,24 +168,34 @@ class YtDlpEngine(ManagedEngine):
             raise EngineError("yt-dlp 输出模板超出下载目录") from exc
         return str(Path(*parts))
 
+    def _js_runtime_args(self) -> list[str]:
+        """复用 EngineManager 探测可用的 Node/Deno/Bun/QuickJS 运行时。"""
+        return js_runtime_args(self.manager.find_binary)
+
+    @staticmethod
+    def _proxy_arg(payload: dict[str, Any], options: dict[str, Any], settings: AppSettings) -> str:
+        """按任务的代理策略解析传递给 yt-dlp 的 --proxy 参数。"""
+        policy = normalize_proxy_policy(options.get("proxy_policy", payload.get("proxy_policy", "auto")))
+        return "" if policy == "direct" else (
+            settings.active_proxy_url or (settings.proxy_url.strip() if policy == "proxy" else "")
+        )
+
     def build_command(
         self, binary: Path, url: str, output: Path,
         payload: dict[str, Any], options: dict[str, Any], settings: AppSettings,
+        *, extra_args: list[str] | None = None,
     ) -> list[str]:
-        """构造受控的下载参数、画质、音轨和输出模板。"""
+        """构造受控的下载参数、JS 运行时、画质、音轨和输出模板。"""
         args = [
             str(binary), "--ignore-config", "--no-colors", "--newline", "--progress", "--continue",
             "--encoding", "utf-8",
             "--windows-filenames", "--no-simulate", "--print", "after_move:ED_FILE:%(filepath)s",
             "-P", ".", "-o", self._template(output, options.get("output_template")),
         ]
-        policy = normalize_proxy_policy(options.get("proxy_policy", payload.get("proxy_policy", "auto")))
-        proxy_arg = "" if policy == "direct" else (
-            settings.active_proxy_url or (settings.proxy_url.strip() if policy == "proxy" else "")
-        )
-        args += ["--proxy", proxy_arg]
+        args += ["--proxy", self._proxy_arg(payload, options, settings)]
         if ffmpeg := self.manager.find_binary("ffmpeg"):
             args += ["--ffmpeg-location", str(ffmpeg)]
+        args += self._js_runtime_args()
 
         selection = options.get("playlist_items")
         if not selection:
@@ -145,6 +255,8 @@ class YtDlpEngine(ManagedEngine):
             args.append("--write-subs")
         if options.get("download_cover") or options.get("embed_thumbnail"):
             args += ["--write-thumbnail", "--embed-thumbnail"]
+        if extra_args:
+            args += extra_args
         return [*args, "--", url]
 
     async def download(
@@ -152,7 +264,7 @@ class YtDlpEngine(ManagedEngine):
         settings: AppSettings, on_progress: ProgressCallback,
         cancel_event: asyncio.Event, pause_event: asyncio.Event,
     ) -> Path:
-        """执行 yt-dlp 并回报进度，暂停和取消时终止进程树。"""
+        """执行 yt-dlp 并回报进度，必要时对 YouTube 自动切换备用客户端重试。"""
         url = payload.get("url")
         # 旧版队列保存的是 ytsearch1:，新版任务在选中视频时已固定原链接。
         if not isinstance(url, str) or not re.fullmatch(r"ytsearch1:ASMR(?: [^\x00-\x1f\x7f]+)?", url):
@@ -160,20 +272,45 @@ class YtDlpEngine(ManagedEngine):
         output = task_directory(task, settings)
 
         async def execute() -> Path:
-            """保存工具报告的最终媒体路径。"""
-            args = self.build_command(self.require_binary(), url, output, payload, options, settings)
+            """保存工具报告的最终媒体路径，并在失败时精准归因。"""
+            binary = self.require_binary()
+            proxy_arg = self._proxy_arg(payload, options, settings)
             files: set[Path] = set()
+            captured_lines: list[str] = []
 
             async def consume(line: str) -> None:
-                """发布下载进度并记录移动完成的文件。"""
+                """发布下载进度、记录移动完成的文件，并采集错误线索。"""
+                if line.strip():
+                    captured_lines.append(line)
+                    if len(captured_lines) > 40:
+                        del captured_lines[:-40]
                 if update := self.parse_progress(line):
                     await on_progress(update)
                 elif line.startswith("ED_FILE:"):
                     files.add(result_path(output, line.removeprefix("ED_FILE:")))
-                elif line.startswith("ERROR:") and re.search(r"captcha|confirm you.re not a bot", line, re.I):
-                    raise EngineError("下载源要求人机验证，请在站点完成验证并检查登录设置")
+                elif line.startswith("ERROR:") and _YTDLP_BOT_RE.search(line):
+                    raise EngineError(
+                        "下载源要求人机验证，请在站点完成验证并检查登录设置",
+                        error_code="CAPTCHA_REQUIRED",
+                        recovery_action="manual_verify",
+                    )
 
-            await run_cli(args, output, self.name, consume)
+            args = self.build_command(binary, url, output, payload, options, settings)
+            try:
+                await run_cli(args, output, self.name, consume)
+            except EngineError as exc:
+                if exc.error_code is None and _should_retry_youtube_fallback(url, captured_lines):
+                    files.clear()
+                    captured_lines.clear()
+                    fallback_args = self.build_command(
+                        binary, url, output, payload, options, settings, extra_args=_YOUTUBE_FALLBACK_ARGS,
+                    )
+                    try:
+                        await run_cli(fallback_args, output, self.name, consume)
+                    except EngineError as retry_exc:
+                        raise _classify_ytdlp_failure(retry_exc, captured_lines, proxy_arg=proxy_arg) from retry_exc
+                else:
+                    raise _classify_ytdlp_failure(exc, captured_lines, proxy_arg=proxy_arg) from exc
             await on_progress(ProgressUpdate(progress=100, speed_bps=0))
             return next(iter(files)) if len(files) == 1 else output
 

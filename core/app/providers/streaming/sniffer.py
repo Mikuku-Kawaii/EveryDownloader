@@ -16,7 +16,7 @@ from app.core.models import (
     AppSettings, EngineType, SniffResponse, StreamEpisode, StreamParseRequest,
     StreamParseResult, StreamQualityOption, format_bytes,
 )
-from app.engines.manager import process_scope
+from app.engines.manager import js_runtime_args, process_scope
 from app.providers.audio import SourceUnavailable, duration_text
 from app.providers.base import StreamSniffer as StreamSnifferProtocol, build_http_client
 from app.providers.cloud.link_parser import extract_links
@@ -173,15 +173,22 @@ async def bilibili_info(url: str, settings: AppSettings) -> dict:
     }
 
 
+def _resolve_tool(name: str, bin_dir: Path | None = None) -> Path | None:
+    """按引擎目录优先查找指定工具，再回退系统 PATH。"""
+    if bin_dir is not None:
+        names = (f"{name}.exe", name) if os.name == "nt" else (name,)
+        for filename in names:
+            candidate = bin_dir / filename
+            if candidate.is_file():
+                return candidate
+    found = shutil.which(name)
+    return Path(found) if found else None
+
+
 def _resolve_ytdlp(bin_dir: Path | None = None) -> str | None:
     """优先查找应用核心引擎目录中的 yt-dlp，再回退系统 PATH。"""
-    if bin_dir is not None:
-        names = ("yt-dlp.exe", "yt-dlp") if os.name == "nt" else ("yt-dlp",)
-        for name in names:
-            candidate = bin_dir / name
-            if candidate.is_file():
-                return str(candidate)
-    return shutil.which("yt-dlp")
+    resolved = _resolve_tool("yt-dlp", bin_dir)
+    return str(resolved) if resolved is not None else None
 
 
 def _extract_youtube_id(url: str) -> str | None:
@@ -275,6 +282,7 @@ async def ytdlp_info(
     args = [
         executable, "--ignore-config", "--dump-single-json", "--skip-download",
         "--no-warnings", "--encoding", "utf-8", "--proxy", proxy,
+        *js_runtime_args(lambda name: _resolve_tool(name, bin_dir)),
     ]
     if flat_playlist:
         args += ["--flat-playlist", "--socket-timeout", "8", "--extractor-retries", "0"]

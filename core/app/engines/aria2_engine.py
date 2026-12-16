@@ -15,9 +15,49 @@ import httpx
 from app.core.models import AppSettings, DownloadTask, EngineStatus, EngineType, TaskStatus
 from app.core.organizer import media_files
 from app.engines.base import EngineError, ProgressCallback, ProgressUpdate, fetch_torrent_bytes, is_torrent_url
-from app.engines.manager import ManagedEngine, download_url, finish, result_path, run_cli, task_directory
+from app.engines.manager import (
+    ManagedEngine,
+    download_url,
+    finish,
+    result_path,
+    run_cli,
+    sanitize_cli_error,
+    task_directory,
+)
 
 _POLL_SECONDS = 1.0
+_ARIA2_PROXY_RE = re.compile(r"proxy|10061|Connection refused", re.I)
+_ARIA2_DISK_RE = re.compile(r"No space left|not enough space|disk full|退出码 16", re.I)
+_ARIA2_NET_RE = re.compile(r"Timeout|timed out|errorCode=(?:1|2|6|7|19|21|22|24|28)\b", re.I)
+
+
+def _classify_aria2_failure(exc: EngineError, lines: list[str], *, proxy: str) -> EngineError:
+    """将本地 aria2c 退出日志分类为可读中文原因与恢复动作。"""
+    if exc.error_code is not None:
+        return exc
+    text = "\n".join(lines[-40:])
+    if proxy and _ARIA2_PROXY_RE.search(text):
+        return EngineError(
+            "aria2c 连接代理失败，请检查代理设置或切换为直连",
+            error_code="PROXY_ERROR",
+            recovery_action="open_settings:proxy",
+        )
+    if _ARIA2_DISK_RE.search(str(exc)) or _ARIA2_DISK_RE.search(text):
+        return EngineError(
+            "aria2c 无法写入目标目录（空间不足或路径过长），请检查磁盘空间与下载路径后重试",
+            error_code="DOWNLOAD_FAILED",
+            recovery_action="retry",
+        )
+    if _ARIA2_NET_RE.search(text):
+        return EngineError(
+            "aria2c 网络连接超时或上游资源不可达，请检查链接、网络或代理后重试",
+            error_code="NETWORK_ERROR",
+            recovery_action="open_settings:proxy" if not proxy else "retry",
+        )
+    detail = next((sanitize_cli_error(line) for line in reversed(lines) if "ERROR" in line or "errorCode=" in line), "")
+    if detail and detail not in str(exc):
+        return EngineError(f"{exc}（{detail}）")
+    return exc
 _STATUS_FIELDS = [
     "status", "totalLength", "completedLength", "downloadSpeed", "dir", "files", "followedBy",
     "errorCode", "errorMessage", "connections", "numSeeders", "infoHash",
@@ -307,10 +347,16 @@ class Aria2Engine(ManagedEngine):
 
         last_total = 0
         magnet = (url or "").startswith("magnet:")
+        captured_lines: list[str] = []
+        proxy = self._http_proxy_only(settings.active_proxy_url)
 
         async def consume(line: str) -> None:
             """读取未舍入的字节数，磁链还没有百分比时也发布节点状态。"""
             nonlocal last_total
+            if line.strip():
+                captured_lines.append(line)
+                if len(captured_lines) > 40:
+                    del captured_lines[:-40]
             match = _READOUT.match(line)
             if not match:
                 return
@@ -329,6 +375,8 @@ class Aria2Engine(ManagedEngine):
 
         try:
             await run_cli(args, output, self.name, consume)
+        except EngineError as exc:
+            raise _classify_aria2_failure(exc, captured_lines, proxy=proxy) from exc
         finally:
             if temp_torrent is not None:
                 with suppress(OSError):

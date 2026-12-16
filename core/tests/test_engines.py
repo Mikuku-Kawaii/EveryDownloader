@@ -1268,3 +1268,144 @@ async def test_fetch_torrent_bytes_cap_and_http_tree_sub_files(tmp_path, monkeyp
     real_pe[0x3C:0x40] = (64).to_bytes(4, "little")
     fake_ext_ffmpeg.write_bytes(bytes(real_pe))
     assert manager.find_binary("ffmpeg") == fake_ext_ffmpeg
+
+
+@pytest.mark.asyncio
+async def test_ytdlp_js_runtime_args_and_youtube_403_fallback_retry(tmp_path, monkeypatch):
+    """验证 yt-dlp 自动传入可用 JS 运行时、YouTube 403 自动切备用客户端重试以及失败精准归因。"""
+    node_exe = tmp_path / "node.exe"
+    deno_exe = tmp_path / "deno.exe"
+    engine = YtDlpEngine(EngineManager(tmp_path / "bin"))
+    monkeypatch.setattr(engine, "require_binary", lambda: tmp_path / "yt-dlp.exe")
+    monkeypatch.setattr(
+        engine.manager,
+        "find_binary",
+        lambda name: {"node": node_exe, "deno": deno_exe}.get(name),
+    )
+
+    cmd = engine.build_command(
+        tmp_path / "yt-dlp.exe", "https://music.youtube.com/watch?v=idL4Aq2QzxQ", tmp_path,
+        {}, {"audio_only": True}, AppSettings(),
+    )
+    assert f"deno:{deno_exe}" in cmd and f"node:{node_exe}" in cmd
+    assert "--remote-components" in cmd and "ejs:github" in cmd
+
+    # 1. 首次 YouTube 请求返回 403，自动使用备用播放器客户端重试并成功返回
+    calls: list[list[str]] = []
+
+    async def retry_success(args, output, name, consume):
+        calls.append(args)
+        if len(calls) == 1:
+            await consume("ERROR: unable to download video data: HTTP Error 403: Forbidden")
+            raise EngineError("yt-dlp 下载失败（退出码 1）")
+        out_file = output / "song.flac"
+        out_file.parent.mkdir(parents=True, exist_ok=True)
+        out_file.write_bytes(b"flac")
+        await consume(f"ED_FILE:{out_file}")
+
+    monkeypatch.setattr("app.engines.ytdlp_engine.run_cli", retry_success)
+    task = make_task(EngineType.YTDLP)
+    saved = await engine.download(
+        task, {"url": "https://music.youtube.com/watch?v=idL4Aq2QzxQ"}, {"audio_only": True},
+        AppSettings(download_dir=str(tmp_path)), Progress(), asyncio.Event(), asyncio.Event(),
+    )
+    assert len(calls) == 2 and saved.name == "song.flac"
+    assert "youtube:player_client=tv_simply,web_safari,ios" in calls[1]
+
+    # 2. 验证常见失败原因准确映射为对应 error_code 和 recovery_action
+    cases = [
+        (
+            "WARNING: [youtube] Unable to connect to proxy (WinError 10061)",
+            AppSettings(download_dir=str(tmp_path), proxy_enabled=True, proxy_url="http://127.0.0.1:14522"),
+            "PROXY_ERROR", "open_settings:proxy",
+        ),
+        (
+            "ERROR: ffprobe and ffmpeg not found. Please install one.",
+            AppSettings(download_dir=str(tmp_path)),
+            "ENGINE_MISSING", "open_settings:engines",
+        ),
+        (
+            "WARNING: [youtube] n challenge solving failed: No supported JavaScript runtime",
+            AppSettings(download_dir=str(tmp_path)),
+            "ENGINE_OUTDATED", "open_settings:engines",
+        ),
+        (
+            "ERROR: unable to download video data: HTTP Error 403: Forbidden",
+            AppSettings(download_dir=str(tmp_path)),
+            "STREAM_FORBIDDEN", "open_settings:engines",
+        ),
+    ]
+    for log_line, cfg, expected_code, expected_action in cases:
+        async def always_fail(args, output, name, consume, *, line=log_line):
+            await consume(line)
+            raise EngineError("yt-dlp 下载失败（退出码 1）")
+
+        monkeypatch.setattr("app.engines.ytdlp_engine.run_cli", always_fail)
+        with pytest.raises(EngineError) as exc_info:
+            await engine.download(
+                task, {"url": "https://music.youtube.com/watch?v=K2UxSWvmpds"}, {"audio_only": True},
+                cfg, Progress(), asyncio.Event(), asyncio.Event(),
+            )
+        assert exc_info.value.error_code == expected_code
+        assert exc_info.value.recovery_action == expected_action
+
+
+@pytest.mark.asyncio
+async def test_bbdown_failure_classification(tmp_path, monkeypatch):
+    """验证 BBDown 针对大会员限制、412 风控、地区版权和缺失 FFmpeg 返回结构化错误码。"""
+    engine = BBDownEngine(EngineManager(tmp_path / "bin"))
+    monkeypatch.setattr(engine, "require_binary", lambda: tmp_path / "BBDown.exe")
+    task = make_task(EngineType.BBDOWN)
+    settings = AppSettings(download_dir=str(tmp_path))
+
+    cases = [
+        ("错误：该视频需要大会员或登录", "AUTH_EXPIRED", "relogin:bilibili"),
+        ("请求触发风控 412，请稍后再试", "CAPTCHA_REQUIRED", "manual_verify"),
+        ("由于地区限制，当前区域不可播放", "DOWNLOAD_FAILED", "retry"),
+        ("未找到 ffmpeg，混流失败", "ENGINE_MISSING", "open_settings:engines"),
+    ]
+    for log_line, expected_code, expected_action in cases:
+        async def fail_bb(args, output, name, consume, env=None, *, line=log_line):
+            await consume(line)
+            raise EngineError("BBDown 下载失败（退出码 1）")
+
+        monkeypatch.setattr("app.engines.bbdown_engine.run_cli", fail_bb)
+        with pytest.raises(EngineError) as exc_info:
+            await engine.download(
+                task, {"url": "https://www.bilibili.com/video/BV11sCRzdEA2"}, {"audio_only": True},
+                settings, Progress(), asyncio.Event(), asyncio.Event(),
+            )
+        assert exc_info.value.error_code == expected_code
+        assert exc_info.value.recovery_action == expected_action
+
+
+@pytest.mark.asyncio
+async def test_aria2_local_failure_classification_and_cli_sanitization(tmp_path, monkeypatch):
+    """验证 aria2c 本地模式精准错误分类与 CLI 日志凭据脱敏。"""
+    from app.engines.manager import sanitize_cli_error
+
+    sanitized = sanitize_cli_error("ERROR Proxy http://alice:s3cr3tPass@127.0.0.1:7890 failed\n")
+    assert "s3cr3tPass" not in sanitized and "alice:***@127.0.0.1:7890" in sanitized
+
+    engine = Aria2Engine(EngineManager(tmp_path / "bin"))
+    monkeypatch.setattr(engine, "require_binary", lambda: tmp_path / "aria2c.exe")
+    settings = AppSettings(download_dir=str(tmp_path), proxy_enabled=True, proxy_url="http://127.0.0.1:7890")
+
+    async def proxy_fail(args, output, name, consume):
+        await consume("[ERROR] Failed to connect proxy 127.0.0.1:7890 (WinError 10061)")
+        raise EngineError("aria2c 下载失败（退出码 1）")
+
+    monkeypatch.setattr("app.engines.aria2_engine.run_cli", proxy_fail)
+    with pytest.raises(EngineError) as exc_info:
+        await engine._download_local("https://media.example/file.zip", tmp_path / "out", settings, Progress())
+    assert exc_info.value.error_code == "PROXY_ERROR"
+    assert exc_info.value.recovery_action == "open_settings:proxy"
+
+    async def disk_fail(args, output, name, consume):
+        await consume("[ERROR] No space left on device")
+        raise EngineError("aria2c 下载失败（退出码 9）")
+
+    monkeypatch.setattr("app.engines.aria2_engine.run_cli", disk_fail)
+    with pytest.raises(EngineError) as disk_exc:
+        await engine._download_local("https://media.example/file.zip", tmp_path / "out", AppSettings(), Progress())
+    assert disk_exc.value.error_code == "DOWNLOAD_FAILED"
