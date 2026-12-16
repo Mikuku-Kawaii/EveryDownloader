@@ -1409,3 +1409,60 @@ async def test_aria2_local_failure_classification_and_cli_sanitization(tmp_path,
     with pytest.raises(EngineError) as disk_exc:
         await engine._download_local("https://media.example/file.zip", tmp_path / "out", AppSettings(), Progress())
     assert disk_exc.value.error_code == "DOWNLOAD_FAILED"
+
+
+@pytest.mark.asyncio
+async def test_windows_path_sanitization_drops_untrusted_mount_points_and_classifies_448(tmp_path, monkeypatch):
+    """验证 Windows PATH 清洗可解开安全联接点并剔除 WinError 448 装入点，同时精准分类 448 错误。"""
+    good_dir = tmp_path / "good_bin"
+    real_target = tmp_path / "real_cua"
+    bad_mount = tmp_path / "untrusted_mount"
+    missing_dir = tmp_path / "missing_dir"
+    good_dir.mkdir()
+    real_target.mkdir()
+    bad_mount.mkdir()
+
+    monkeypatch.setattr(engine_manager_module.os, "name", "nt")
+    monkeypatch.setattr(engine_manager_module.os, "pathsep", ";")
+    monkeypatch.setattr(
+        engine_manager_module,
+        "_has_reparse_point",
+        lambda path: path.name in {"untrusted_mount", "junction_dir"},
+    )
+
+    def fake_realpath(value, strict=False):
+        name = Path(value).name
+        if name == "untrusted_mount":
+            raise OSError(448, "无法遍历该路径，因为它包含不受信任的装入点", value)
+        if name == "junction_dir":
+            return str(real_target)
+        return str(value)
+
+    monkeypatch.setattr(engine_manager_module.os.path, "realpath", fake_realpath)
+    junction_dir = tmp_path / "junction_dir"
+    raw = f"{good_dir};{bad_mount};{junction_dir};{missing_dir};{good_dir}"
+    env = engine_manager_module.sanitized_subprocess_env({"Path": raw, "OTHER": "1"})
+    entries = env["PATH"].split(";")
+    assert str(good_dir) in entries
+    assert str(real_target) in entries
+    assert str(bad_mount) not in entries
+    assert str(junction_dir) not in entries
+    assert str(missing_dir) not in entries
+    assert len(entries) == 2
+    assert "Path" not in env and env["OTHER"] == "1"
+
+    engine = YtDlpEngine(EngineManager(tmp_path / "bin"))
+    monkeypatch.setattr(engine, "require_binary", lambda: tmp_path / "yt-dlp.exe")
+
+    async def fail_448(args, output, name, consume):
+        await consume("ERROR: [WinError 448] 无法遍历该路径，因为它包含不受信任的装入点。")
+        raise EngineError("yt-dlp 下载失败（退出码 1）")
+
+    monkeypatch.setattr("app.engines.ytdlp_engine.run_cli", fail_448)
+    with pytest.raises(EngineError) as exc_info:
+        await engine.download(
+            make_task(EngineType.YTDLP), {"url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ"},
+            {}, AppSettings(download_dir=str(tmp_path)), Progress(), asyncio.Event(), asyncio.Event(),
+        )
+    assert exc_info.value.error_code == "DOWNLOAD_FAILED"
+    assert exc_info.value.recovery_action == "open_settings:general"
