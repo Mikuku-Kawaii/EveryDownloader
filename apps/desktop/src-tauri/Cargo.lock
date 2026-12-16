@@ -1002,7 +1002,7 @@ dependencies = [
 
 [[package]]
 name = "everydownloader-desktop"
-version = "0.1.6"
+version = "1.0.0"
 dependencies = [
  "reqwest",
  "serde",

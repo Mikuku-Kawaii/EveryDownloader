@@ -1,0 +1,86 @@
+name: Release Windows MSI
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '可选：指定要发布的 Tag（默认为当前引用）'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  build-msi:
+    runs-on: windows-latest
+    steps:
+      - name: 检出仓库
+        uses: actions/checkout@v4
+
+      - name: 设置 Node.js 与 pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - name: 安装 Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: apps/desktop/pnpm-lock.yaml
+
+      - name: 安装 Rust 工具链
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: 缓存 Cargo 构建产物
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/desktop/src-tauri
+
+      - name: 安装 uv 与 Python 3.13
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: '3.13'
+
+      - name: 安装依赖
+        shell: pwsh
+        run: |
+          uv sync --directory core --frozen
+          pnpm --dir apps/desktop install --frozen-lockfile
+
+      - name: 构建 Windows MSI 与 SHA256SUMS.txt
+        shell: pwsh
+        run: pwsh -NoProfile -File build-msi.ps1
+
+      - name: 上传或补全 GitHub Release 产物
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $Tag = if ('${{ inputs.tag }}') { '${{ inputs.tag }}' } else { '${{ github.ref_name }}' }
+          $BundleDir = 'apps/desktop/src-tauri/target/release/bundle/msi'
+          $Msi = Get-ChildItem "$BundleDir/*.msi" | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+          $Sum = Join-Path $BundleDir 'SHA256SUMS.txt'
+          if (-not $Msi) { throw '未找到生成的 MSI 安装包' }
+
+          $HasRelease = $false
+          try {
+              $assets = gh release view $Tag --json assets --jq '.assets[].name' 2>$null
+              if ($LASTEXITCODE -eq 0) {
+                  $HasRelease = $true
+                  if ($assets -match '\.msi$') {
+                      Write-Host "Release $Tag 已包含 MSI 安装包，跳过重复上传。"
+                      exit 0
+                  }
+              }
+          } catch {}
+
+          if ($HasRelease) {
+              gh release upload $Tag $Msi.FullName $Sum --clobber
+          } else {
+              gh release create $Tag $Msi.FullName $Sum --title "Every Downloader $Tag" --generate-notes
+          }

@@ -525,6 +525,7 @@ class AppSettings(BaseModel):
     cloud_search_endpoint: str = "https://pan.dr7786.top"
     cloud_github_mirror: str = ""
     cloud_auto_sniff: bool = True
+    auto_check_updates: bool = True
     has_aria2_rpc_secret: bool = False
     has_qbit_password: bool = False
     has_slskd_api_key: bool = False
@@ -598,6 +599,7 @@ class AppSettingsPatch(BaseModel):
     cloud_search_endpoint: str | None = None
     cloud_github_mirror: str | None = None
     cloud_auto_sniff: bool | None = None
+    auto_check_updates: bool | None = None
     clear_secrets: list[str] | None = None
     has_aria2_rpc_secret: bool | None = None
     has_qbit_password: bool | None = None
@@ -904,3 +906,48 @@ class BangumiDetailResponse(BaseModel):
     torrents: list[MediaItem] = Field(default_factory=list)
     is_fallback: bool = False
     message: str | None = None
+
+
+class AppUpdateCheckResponse(BaseModel):
+    """GitHub Releases 应用更新检查回执。"""
+
+    ok: bool = True
+    status: Literal["up_to_date", "available", "error"] = "up_to_date"
+    current_version: str
+    latest_version: str | None = None
+    update_available: bool = False
+    repo: str
+    release_name: str | None = None
+    release_notes: str = ""
+    published_at: str | None = None
+    release_url: str = ""
+    asset_name: str | None = None
+    asset_size: int | None = None
+    download_url: str | None = None
+    sha256: str | None = None
+    downloaded_path: str | None = None
+    checked_at: str = ""
+    message: str = ""
+
+
+class AppUpdateDownloadState(BaseModel):
+    """应用更新安装包下载与校验状态。"""
+
+    state: Literal["idle", "downloading", "verifying", "ready", "error"] = "idle"
+    version: str | None = None
+    asset_name: str | None = None
+    downloaded_bytes: int = 0
+    total_bytes: int = 0
+    progress: float = 0.0
+    speed_bps: int = 0
+    file_path: str | None = None
+    sha256_verified: bool = False
+    message: str = ""
+
+
+class AppUpdateInstallResponse(BaseModel):
+    """触发安装程序启动的回执。"""
+
+    ok: bool = True
+    msi_path: str | None = None
+    message: str = ""

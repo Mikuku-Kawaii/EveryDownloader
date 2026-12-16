@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState, type ReactNode } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react';
 import { api, connectTaskWebSocket, initApiConnection } from '@/api/client';
 import { RssAddDialog } from '@/components/RssAddDialog';
 import { TorrentDownloadDialog } from '@/components/TorrentDownloadDialog';
@@ -67,6 +67,10 @@ export function App() {
   const setWsConnected = useAppStore((s) => s.setWsConnected);
   const showToast = useAppStore((s) => s.showToast);
   const syncSystemTheme = useAppStore((s) => s.syncSystemTheme);
+  const autoCheckUpdates = useAppStore((s) => s.settings.auto_check_updates !== false);
+  const setUpdateInfo = useAppStore((s) => s.setUpdateInfo);
+  const openSettings = useAppStore((s) => s.openSettings);
+  const autoUpdateCheckedRef = useRef(false);
 
   useEffect(() => {
     if (!watchSystemProxy) return;
@@ -164,6 +168,33 @@ export function App() {
       }
     }, setWsConnected);
   }, [backendOnline, applyTasksSnapshot, upsertTask, removeTaskFromState, setWsConnected, showToast]);
+
+  useEffect(() => {
+    if (!backendOnline || !autoCheckUpdates || autoUpdateCheckedRef.current) return;
+    let disposed = false;
+    const timer = window.setTimeout(() => {
+      autoUpdateCheckedRef.current = true;
+      void api
+        .checkAppUpdate(false)
+        .then((res) => {
+          if (disposed || !res.ok) return;
+          setUpdateInfo(res);
+          if (res.update_available && res.latest_version) {
+            showToast(`发现新版本 v${res.latest_version}`, 'info', {
+              label: '查看更新',
+              onClick: () => openSettings('general'),
+            });
+          }
+        })
+        .catch(() => {
+          // 离线或限流时启动期保持静默，由用户到设置页主动重试。
+        });
+    }, 2500);
+    return () => {
+      disposed = true;
+      window.clearTimeout(timer);
+    };
+  }, [backendOnline, autoCheckUpdates, setUpdateInfo, showToast, openSettings]);
 
   return (
     <div className="app-shell" data-collapsed={collapsed}>

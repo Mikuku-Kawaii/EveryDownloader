@@ -347,6 +347,7 @@ export interface AppSettings {
   cloud_search_endpoint: string;
   cloud_github_mirror: string;
   cloud_auto_sniff: boolean;
+  auto_check_updates?: boolean;
   has_aria2_rpc_secret: boolean;
   has_qbit_password: boolean;
   has_slskd_api_key: boolean;
@@ -418,6 +419,45 @@ export type SystemOpenTargetType =
   | 'app'
   | 'url'
   | 'path';
+
+export interface AppUpdateCheckResponse {
+  ok: boolean;
+  status: 'up_to_date' | 'available' | 'error';
+  current_version: string;
+  latest_version: string | null;
+  update_available: boolean;
+  repo: string;
+  release_name: string | null;
+  release_notes: string;
+  published_at: string | null;
+  release_url: string;
+  asset_name: string | null;
+  asset_size: number | null;
+  download_url: string | null;
+  sha256: string | null;
+  downloaded_path: string | null;
+  checked_at: string;
+  message: string;
+}
+
+export interface AppUpdateDownloadState {
+  state: 'idle' | 'downloading' | 'verifying' | 'ready' | 'error';
+  version: string | null;
+  asset_name: string | null;
+  downloaded_bytes: number;
+  total_bytes: number;
+  progress: number;
+  speed_bps: number;
+  file_path: string | null;
+  sha256_verified: boolean;
+  message: string;
+}
+
+export interface AppUpdateInstallResponse {
+  ok: boolean;
+  msi_path: string | null;
+  message: string;
+}
 
 export interface SystemOpenResponse {
   ok: boolean;

@@ -6,6 +6,7 @@ import { DiskSummary } from '@/components/DiskSummary';
 import { AccountCenter } from '@/components/settings/AccountCenter';
 import { EnginePool } from '@/components/settings/EnginePool';
 import { SecretField, TextField, type FormState } from '@/components/settings/Fields';
+import { UpdateCard } from '@/components/settings/UpdateCard';
 import { InlineAlert } from '@/components/ui/InlineAlert';
 import { useAppStore, type SettingsSectionKey } from '@/store/useAppStore';
 import type { AccentName, AppSettings, AutoConfigAction, ThemePreference } from '@/types/api';
@@ -160,6 +161,7 @@ function General({ form }: { form: FormState }) {
           </InlineAlert>
         )}
       </section>
+      <UpdateCard />
     </>
   );
 }

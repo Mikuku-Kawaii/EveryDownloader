@@ -3,6 +3,11 @@
 from fastapi import APIRouter, Depends
 
 from app.api.router import ApiError, Services, require_token
+from app.core.models import (
+    AppUpdateCheckResponse,
+    AppUpdateDownloadState,
+    AppUpdateInstallResponse,
+)
 from app.core.system_setup import (
     AutoConfigureRequest,
     AutoConfigureResponse,
@@ -55,3 +60,41 @@ async def import_local_engine(engine_name: str, body: EngineImportRequest, servi
         raise ApiError(422, "VALIDATION_ERROR", str(exc)) from exc
     except (OSError, RuntimeError) as exc:
         raise ApiError(409, "ENGINE_IMPORT_FAILED", "无法导入程序，请检查文件权限或关闭正在运行的引擎后重试") from exc
+
+
+@system_router.get("/system/update/check")
+async def check_app_update(services: Services, refresh: bool = False) -> AppUpdateCheckResponse:
+    """检查 GitHub Releases 最新应用版本。"""
+    settings = await services.db.get_settings()
+    return await services.updater.check_update(settings, refresh=refresh)
+
+
+@system_router.get("/system/update/status")
+async def app_update_status(services: Services) -> AppUpdateDownloadState:
+    """查询当前应用更新安装包的下载和校验进度。"""
+    return services.updater.get_status()
+
+
+@system_router.post("/system/update/download")
+async def download_app_update(services: Services) -> AppUpdateDownloadState:
+    """启动最新 Windows MSI 安装包的后台安全下载。"""
+    settings = await services.db.get_settings()
+    try:
+        return await services.updater.start_download(settings)
+    except (ValueError, RuntimeError) as exc:
+        raise ApiError(409, "UPDATE_NOT_READY", str(exc)) from exc
+
+
+@system_router.post("/system/update/install")
+async def install_app_update(services: Services) -> AppUpdateInstallResponse:
+    """校验已下载就绪的 MSI 安装包并作为兜底入口启动安装程序。"""
+    try:
+        return services.updater.launch_installer()
+    except FileNotFoundError as exc:
+        raise ApiError(404, "UPDATE_NOT_FOUND", str(exc)) from exc
+    except ValueError as exc:
+        raise ApiError(409, "UPDATE_INVALID", str(exc)) from exc
+    except RuntimeError as exc:
+        raise ApiError(400, "UPDATE_UNSUPPORTED", str(exc)) from exc
+    except OSError as exc:
+        raise ApiError(500, "UPDATE_LAUNCH_FAILED", "启动安装程序失败，请手动打开下载目录运行安装包") from exc

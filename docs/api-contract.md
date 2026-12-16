@@ -216,6 +216,7 @@
   "cloud_search_endpoint": "https://pan.dr7786.top",
   "cloud_github_mirror": "",
   "cloud_auto_sniff": true,
+  "auto_check_updates": true,
   "has_aria2_rpc_secret": false,
   "has_qbit_password": false,
   "has_slskd_api_key": false,
@@ -248,9 +249,13 @@
 
 ### 系统与健康
 
-- `GET /api/health` → `{ "status": "ok", "version": "0.1.6", "uptime_sec": 12.3, "free_disk_bytes": 448824082432, "free_disk_text": "418 GB" }`
+- `GET /api/health` → `{ "status": "ok", "version": "1.0.0", "uptime_sec": 12.3, "free_disk_bytes": 448824082432, "free_disk_text": "418 GB" }`
 - `POST /api/system/shutdown` → `{ "ok": true }`
 - `GET /api/system/clipboard` 返回 `{ "text": "…" }`。读取 Windows 剪贴板的 Unicode 纯文本，最多 8192 个字符。剪贴板为空、暂时无法读取或运行在其他平台时返回 `{ "text": "" }`。
+- `GET /api/system/update/check`：检查 GitHub Releases（`Mikuku-Kawaii/EveryDownloader`）最新正式版本。可选查询参数 `refresh`（布尔值，默认 `false`，`true` 忽略 10 分钟内存缓存）。响应字段：`ok`、`status`（`up_to_date|available|error`）、`current_version`、`latest_version`、`update_available`、`repo`、`release_name`、`release_notes`、`published_at`、`release_url`、`asset_name`、`asset_size`、`download_url`、`sha256`、`downloaded_path`、`checked_at`、`message`。网络错误或限流时返回 `ok=false`、`status="error"` 与中文提示，不抛出 HTTP 500。
+- `GET /api/system/update/status`：查询当前安装包下载与校验状态，返回 `state`（`idle|downloading|verifying|ready|error`）、`version`、`asset_name`、`downloaded_bytes`、`total_bytes`、`progress`、`speed_bps`、`file_path`、`sha256_verified`、`message`。
+- `POST /api/system/update/download`：后台流式下载最新 Windows `.msi` 安装包至应用数据目录 `updates/`，自动应用系统/手动代理及 `cloud_github_mirror`（镜像失败时自动回退官方直连），校验 OLE MSI 文件头与 SHA-256（若发布页附带 `SHA256SUMS.txt` 或 `.sha256`）。返回当前 `AppUpdateDownloadState`。无可用更新或缺少安装包时返回 HTTP 409。
+- `POST /api/system/update/install`：后端兜底安装入口（桌面端优先通过原生 Tauri 命令 `install_update_msi` 拉起 `msiexec /i` 并退出应用解除文件占用）。校验就绪安装包严格位于 `updates/` 目录且为合法 MSI 后启动安装程序，返回 `{ "ok": true, "msi_path": "...", "message": "..." }`。
 - `GET /api/proxy/image` 接收必填查询参数 `url`，其值为 URL 编码后的公网 HTTP(S) 图片地址。配置会话 Token 时可以使用 `X-ED-Token` 请求头，或供 `<img>` 使用的 `token` 查询参数。成功响应为原始图片字节，`Content-Type` 为对应的 `image/*`，正常缓存时长为 86400 秒。上游临时不可达时可复用已保存的封面，浏览器对该回执缓存 60 秒。Mikan 官方静态封面在有效 IPv4 旁收到缺少服务器的 Teredo IPv6 记录时，固定连接校验过的 IPv4 地址并保留原域名 TLS 校验。地址无效返回 400，禁止访问的主机返回 403，图片超过 8 MiB 返回 413，媒体类型错误返回 415，上游获取失败返回 502。
 
 ### 万能嗅探
