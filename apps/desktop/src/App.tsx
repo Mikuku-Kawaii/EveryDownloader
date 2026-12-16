@@ -167,8 +167,8 @@ export function App() {
 
   return (
     <div className="app-shell" data-collapsed={collapsed}>
-      <AppSidebar />
       <AppTopbar />
+      <AppSidebar />
       <main className="app-workspace">
         {stageOrder.map((key) => {
           const View = views[key];

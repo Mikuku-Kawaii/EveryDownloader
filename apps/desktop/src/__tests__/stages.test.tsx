@@ -530,3 +530,93 @@ it('从资源库进入网盘目录自动携带提取码，批量解析只提交�
   await waitFor(() => expect(screen.queryByText('分享资料')).not.toBeInTheDocument());
   expect(accounts).toHaveBeenCalledOnce();
 });
+
+it('番剧封面墙点击进入全宽二级详情页，支持字幕组筛选、返回与 Escape 退回', async () => {
+  const card = {
+    bangumi_id: 'bg-101',
+    title: '转生就是剑 第二季',
+    cover_url: null,
+    day_of_week: 'wed',
+    day_label: '周三',
+    update_text: '更新至第 4 话',
+    updated_today: true,
+    rss_url: 'https://mikan.test/rss/101',
+    cover_theme: 'plum',
+  };
+  vi.spyOn(api, 'listBangumi').mockResolvedValue({
+    source: 'mikan',
+    season: '2026-Q4',
+    seasons: ['2026-Q4'],
+    items: [card],
+    total: 1,
+    is_fallback: false,
+    message: null,
+  });
+  vi.spyOn(api, 'bangumiDetail').mockResolvedValue({
+    bangumi_id: 'bg-101',
+    source: 'mikan',
+    title: '转生就是剑 第二季',
+    cover_url: null,
+    day_of_week: 'wed',
+    day_label: '周三',
+    rss_url: 'https://mikan.test/rss/101',
+    subgroups: [{ id: 'sg-1', name: '喵萌奶茶屋', rss_url: 'https://mikan.test/rss/101/sg-1', count: 1 }],
+    torrents: [
+      {
+        ...movie,
+        id: 't-101',
+        provider: 'mikan',
+        category: 'anime',
+        title: '[喵萌奶茶屋] 转生就是剑 第二季 - 04 [1080P][简日双语]',
+        quality_tags: ['1080P', '简日双语'],
+        metadata: { subgroup: '喵萌奶茶屋', subgroup_id: 'sg-1' },
+      },
+    ],
+    is_fallback: false,
+    message: null,
+  });
+
+  render(<AnimeStage active />);
+  fireEvent.click(await screen.findByText('转生就是剑 第二季'));
+  expect(await screen.findByRole('button', { name: '返回番剧放送墙' })).toBeVisible();
+  expect(await screen.findByText('[喵萌奶茶屋] 转生就是剑 第二季 - 04 [1080P][简日双语]')).toBeVisible();
+  expect(screen.getByRole('button', { name: '喵萌奶茶屋 (1)' })).toBeVisible();
+
+  fireEvent.keyDown(window, { key: 'Escape' });
+  expect(screen.queryByRole('button', { name: '返回番剧放送墙' })).toBeNull();
+  expect(await screen.findByText('番剧放送')).toBeVisible();
+
+  fireEvent.click(screen.getByText('转生就是剑 第二季'));
+  fireEvent.click(await screen.findByRole('button', { name: '返回番剧放送墙' }));
+  expect(screen.queryByRole('button', { name: '返回番剧放送墙' })).toBeNull();
+});
+
+it('首页今日放送点击番剧卡片时携带卡片信息跳转到动画二级详情页', async () => {
+  const card = {
+    bangumi_id: 'bg-202',
+    title: '魔法骑士雷阿斯',
+    cover_url: null,
+    day_of_week: 'thu',
+    day_label: '周四',
+    update_text: '更新至第 2 话',
+    updated_today: true,
+    rss_url: 'https://mikan.test/rss/202',
+    cover_theme: 'slate',
+  };
+  vi.spyOn(api, 'listBangumi').mockResolvedValue({
+    source: 'bangumi',
+    season: '2026-Q4',
+    seasons: ['2026-Q4'],
+    items: [card],
+    total: 1,
+    is_fallback: false,
+    message: null,
+  });
+
+  render(<HomeStage active />);
+  fireEvent.click(await screen.findByTitle('魔法骑士雷阿斯'));
+  const state = useAppStore.getState();
+  expect(state.activeStage).toBe('anime');
+  expect(state.animeMode).toBe('wall');
+  expect(state.pendingBangumi).toEqual({ card, source: 'bangumi' });
+});

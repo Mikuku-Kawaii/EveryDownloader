@@ -5,6 +5,7 @@ import type {
   AccentName,
   AppSettings,
   AutoConfigureResponse,
+  BangumiCard,
   CreateTaskRequest,
   DownloadTask,
   EngineStatus,
@@ -112,6 +113,7 @@ interface AppState {
   sniffResult: SniffResponse | null;
   pendingStreamUrl: string | null;
   pendingCloudShare: { url: string; passcode?: string } | null;
+  pendingBangumi: { card: BangumiCard; source?: string } | null;
 
   themePref: ThemePreference;
   resolvedTheme: 'light' | 'dark';
@@ -152,6 +154,8 @@ interface AppState {
   setSniffResult: (res: SniffResponse | null) => void;
   setPendingStreamUrl: (url: string | null) => void;
   setPendingCloudShare: (share: { url: string; passcode?: string } | null) => void;
+  openBangumiDetail: (card: BangumiCard, source?: string) => void;
+  clearPendingBangumi: () => void;
 
   setThemePref: (pref: ThemePreference, persist?: boolean) => void;
   quickToggleTheme: () => void;
@@ -284,6 +288,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   sniffResult: null,
   pendingStreamUrl: null,
   pendingCloudShare: null,
+  pendingBangumi: null,
 
   themePref: DEFAULT_SETTINGS.theme,
   resolvedTheme: resolveTheme(DEFAULT_SETTINGS.theme),
@@ -369,6 +374,9 @@ export const useAppStore = create<AppState>((set, get) => ({
   setSniffResult: (res) => set({ sniffResult: res }),
   setPendingStreamUrl: (url) => set({ pendingStreamUrl: url, ...(url && { pendingCloudShare: null }) }),
   setPendingCloudShare: (share) => set({ pendingCloudShare: share, ...(share && { pendingStreamUrl: null }) }),
+  openBangumiDetail: (card, source) =>
+    set({ pendingBangumi: { card, source }, animeMode: 'wall', activeStage: 'anime', sniffResult: null, contextMenu: null }),
+  clearPendingBangumi: () => set({ pendingBangumi: null }),
 
   setThemePref: (pref, persist = true) => {
     const resolved = applyThemePreference(pref);

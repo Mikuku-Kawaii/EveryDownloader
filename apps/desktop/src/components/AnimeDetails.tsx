@@ -1,14 +1,14 @@
-import { useCallback, useState } from 'react';
-import { Copy, Plus, Rss, Trash2 } from 'lucide-react';
+import { useCallback, useEffect, useState } from 'react';
+import { ArrowLeft, Copy, Plus, Rss, Search, Trash2 } from 'lucide-react';
 import { api } from '@/api/client';
 import { useAppStore } from '@/store/useAppStore';
+import type { BangumiCard } from '@/types/api';
 import { useViewQuery } from '@/utils/useViewQuery';
 import { copyText } from '@/utils/media';
 import { formatDateTime } from '@/utils/format';
 import { CoverImage } from './CoverImage';
-import { DenseTorrentRow } from './MediaTools';
+import { Refresh, TorrentList } from './MediaTools';
 import { BangumiDetailSkeleton } from './Skeleton';
-import { InspectorPanel } from './ui/InspectorPanel';
 import { Select } from './ui/Select';
 import { InlineAlert } from './ui/InlineAlert';
 import { ConfirmDialog } from './ui/ConfirmDialog';
@@ -16,14 +16,18 @@ import { EmptyState } from './ui/EmptyState';
 
 export function AnimeDetails({
   id,
+  card,
   source,
   active,
   close,
+  onSearchSeeds,
 }: {
   id: string;
+  card?: BangumiCard;
   source?: string;
   active: boolean;
   close: () => void;
+  onSearchSeeds?: (title: string) => void;
 }) {
   const query = useViewQuery(
     'anime:detail:' + (source || 'auto') + ':' + id,
@@ -38,13 +42,29 @@ export function AnimeDetails({
   const [quality, setQuality] = useState('');
   const [lang, setLang] = useState('');
   const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (!active) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      if (document.querySelector('dialog[open], [role="menu"]:not([hidden]), [role="listbox"]:not([hidden])')) return;
+      const target = document.activeElement;
+      if (target && ['INPUT', 'TEXTAREA'].includes(target.tagName)) return;
+      event.preventDefault();
+      close();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [active, close]);
+
   const chosen = detail?.subgroups.find((g) => g.id === group);
-  const feed = chosen?.rss_url || (!chosen && detail?.rss_url);
-  const subscribed = rss.some((s) => s.feed_url === feed);
+  const feed = chosen?.rss_url || (!chosen && (detail?.rss_url || card?.rss_url)) || '';
+  const subscribed = Boolean(feed && rss.some((s) => s.feed_url === feed));
   const include = [quality, lang]
     .filter(Boolean)
     .map((v) => '(?=.*' + v + ')')
     .join('');
+  const hasFilters = Boolean(group || term.trim() || quality || lang);
   const rows =
     detail?.torrents.filter((item) => {
       const text = [item.title, ...item.quality_tags, item.metadata.subgroup].join(' ');
@@ -54,6 +74,19 @@ export function AnimeDetails({
         new RegExp(include, 'i').test(text)
       );
     }) || [];
+
+  const displayTitle = detail?.title || card?.title || '番剧详情';
+  const displayCover = card?.cover_url || detail?.cover_url || null;
+  const displayDay = detail?.day_label || card?.day_label || '';
+  const displaySource = (detail?.source || source) === 'bangumi' ? 'Bangumi' : 'Mikan';
+
+  const resetFilters = () => {
+    setLang('');
+    setQuality('');
+    setTerm('');
+    setGroup('');
+  };
+
   async function subscribe() {
     if (!detail || !feed) return;
     const { refreshRss, showToast } = useAppStore.getState();
@@ -75,102 +108,174 @@ export function AnimeDetails({
       setBusy(false);
     }
   }
+
   return (
-    <InspectorPanel
-      title="番剧详情"
-      onClose={close}
-      footer={
-        detail && (
-          <div className="stack-sm">
-            <div className="line">
-              <Rss size={15} className="warning-text" />
-              <strong className="grow">RSS 自动追番</strong>
-              <small>每 {interval} 分钟同步</small>
-            </div>
-            <small>
-              包含规则　<code>{include || '不限'}</code>
-            </small>
-            <button disabled={!feed || subscribed || busy} className="ml-button primary" onClick={subscribe}>
-              {subscribed ? '已订阅' : chosen ? '一键订阅该字幕组 RSS' : '订阅全部字幕组 RSS'}
-            </button>
-          </div>
-        )
-      }
-    >
-      {query.loading && !detail && <BangumiDetailSkeleton />}
-      {(query.error || detail?.is_fallback) && (
-        <InlineAlert level="warn" actions={[{ label: '重试', onClick: query.refresh }]}>
-          {query.error?.message || detail?.message || '当前为离线快照'}
-        </InlineAlert>
-      )}
-      {detail && (
-        <div className="stack">
-          <div className="meta-block">
-            <span className="detail-art">
-              <CoverImage alt={detail.title} src={detail.cover_url} withScrim={false} />
+    <div className="anime-detail-view view-detail-enter">
+      <div className="stage-toolbar anime-detail-bar">
+        <button className="ml-button sm ghost anime-back-btn" onClick={close}>
+          <ArrowLeft size={15} />
+          返回番剧放送墙
+        </button>
+        <span className="anime-crumb-sep" aria-hidden="true">/</span>
+        <span className="anime-crumb ellipsis" title={displayTitle}>
+          {displayTitle}
+        </span>
+        {onSearchSeeds && (detail?.title || card?.title) && (
+          <button
+            className="ml-button sm"
+            onClick={() => onSearchSeeds(displayTitle)}
+          >
+            <Search size={14} />
+            聚合种子搜索
+          </button>
+        )}
+        <Refresh busy={query.loading} onClick={query.refresh} />
+      </div>
+
+      <div className="work-body anime-detail-body">
+        <div className="anime-detail-shell stack">
+          {(query.error || detail?.is_fallback) && (
+            <InlineAlert level="warn" actions={[{ label: '重试', onClick: query.refresh }]}>
+              {query.error?.message || detail?.message || '当前为离线快照'}
+            </InlineAlert>
+          )}
+
+          <section className="ed-card anime-hero">
+            <span className="anime-hero-poster">
+              <CoverImage alt={displayTitle} src={displayCover} withScrim={false} priority="high" />
             </span>
-            <div className="stack-sm">
-              <h2>{detail.title}</h2>
-              <small>{detail.day_label}</small>
-              <span className="badge">Mikan</span>
+            <div className="anime-hero-info">
+              <div className="chips anime-hero-badges">
+                <span className="badge">{displaySource}</span>
+                {displayDay && <span className="mini-tag">{displayDay}</span>}
+                {card?.updated_today && <span className="mini-tag success-text">今日更新</span>}
+                {detail && (
+                  <small className="muted">
+                    {detail.subgroups.length} 个字幕组 · {detail.torrents.length} 条可用资源
+                  </small>
+                )}
+              </div>
+              <h2 className="anime-hero-title selectable">{displayTitle}</h2>
+              {card?.update_text && <small className="muted selectable">{card.update_text}</small>}
+
+              <div className="anime-rss-strip">
+                <div className="stack-xs grow">
+                  <div className="line">
+                    <Rss size={15} className="warning-text" />
+                    <strong>RSS 自动追番</strong>
+                    <span className="mini-tag">{chosen ? chosen.name : '全部字幕组'}</span>
+                    <small className="muted">每 {interval} 分钟同步</small>
+                  </div>
+                  <small className="muted">
+                    包含规则　<code>{include || '不限'}</code>
+                  </small>
+                </div>
+                <div className="actions anime-rss-actions">
+                  {feed && (
+                    <button className="ml-button sm" onClick={() => void copyText(feed)}>
+                      <Copy size={14} />
+                      复制 RSS
+                    </button>
+                  )}
+                  <button disabled={!detail || !feed || subscribed || busy} className="ml-button primary" onClick={subscribe}>
+                    <Rss size={14} />
+                    {subscribed ? '已订阅' : chosen ? '一键订阅该字幕组 RSS' : '订阅全部字幕组 RSS'}
+                  </button>
+                </div>
+              </div>
             </div>
-          </div>
-          <div className="panel-heading">
-            <strong>字幕组</strong>
-            <small>共 {detail.subgroups.length} 组</small>
-          </div>
-          <div className="chips">
-            <button aria-pressed={!chosen} onClick={() => setGroup('')}>
-              全部
-            </button>
-            {detail.subgroups.map((g) => (
-              <button key={g.id} aria-pressed={g.id === group} onClick={() => setGroup(g.id)}>
-                {g.name} ({g.count})
-              </button>
-            ))}
-          </div>
-          <div className="line">
-            <Select size="sm" ariaLabel="分集画质" value={quality} onChange={setQuality} options={[
-              { value: '', label: '全部画质' },
-              { value: '(2160[Pp]|4[Kk])', label: '4K' },
-              { value: '1080[Pp]', label: '1080P' },
-              { value: '720[Pp]', label: '720P' },
-            ]} />
-            <Select size="sm" ariaLabel="分集语言" value={lang} onChange={setLang} options={[
-              { value: '', label: '全部语言' },
-              { value: '(简|CHS|GB)', label: '简体中文' },
-              { value: '(繁|CHT|BIG5)', label: '繁体中文' },
-              { value: '(双语|雙語|简日|繁日)', label: '双语' },
-              { value: '(英|ENG)', label: '英文' },
-            ]} />
-            <button
-              className="ml-button sm ghost"
-              onClick={() => {
-                setLang('');
-                setQuality('');
-                setTerm('');
-                setGroup('');
-              }}
-            >
-              重置
-            </button>
-          </div>
-          <input
-            type="search"
-            aria-label="搜索分集"
-            placeholder="搜索分集或发布标题"
-            value={term}
-            onChange={(e) => setTerm(e.target.value)}
-          />
-          <strong>匹配资源 {rows.length}</strong>
-          <div role="table">
-            {rows.map((item) => (
-              <DenseTorrentRow key={item.id} item={item} compact />
-            ))}
-          </div>
+          </section>
+
+          {query.loading && !detail && <BangumiDetailSkeleton />}
+
+          {detail && (
+            <>
+              <section className="ed-card anime-subgroups-card">
+                <div className="line">
+                  <strong>字幕组筛选</strong>
+                  <small className="muted">共 {detail.subgroups.length} 组</small>
+                </div>
+                <div className="chips">
+                  <button aria-pressed={!chosen} onClick={() => setGroup('')}>
+                    全部 ({detail.torrents.length})
+                  </button>
+                  {detail.subgroups.map((g) => (
+                    <button key={g.id} aria-pressed={g.id === group} onClick={() => setGroup(g.id)}>
+                      {g.name} ({g.count})
+                    </button>
+                  ))}
+                </div>
+              </section>
+
+              <section className="stack-sm anime-releases-section">
+                <div className="anime-releases-toolbar">
+                  <div className="line">
+                    <h3>分集与发布列表</h3>
+                    <span className="mini-tag">匹配 {rows.length} 条</span>
+                  </div>
+                  <div className="anime-releases-controls">
+                    <input
+                      type="search"
+                      className="anime-search-input"
+                      aria-label="搜索分集"
+                      placeholder="搜索分集、字幕组或发布标题"
+                      value={term}
+                      onChange={(e) => setTerm(e.target.value)}
+                    />
+                    <Select
+                      size="sm"
+                      ariaLabel="分集画质"
+                      value={quality}
+                      onChange={setQuality}
+                      options={[
+                        { value: '', label: '全部画质' },
+                        { value: '(2160[Pp]|4[Kk])', label: '4K' },
+                        { value: '1080[Pp]', label: '1080P' },
+                        { value: '720[Pp]', label: '720P' },
+                      ]}
+                    />
+                    <Select
+                      size="sm"
+                      ariaLabel="分集语言"
+                      value={lang}
+                      onChange={setLang}
+                      options={[
+                        { value: '', label: '全部语言' },
+                        { value: '(简|CHS|GB)', label: '简体中文' },
+                        { value: '(繁|CHT|BIG5)', label: '繁体中文' },
+                        { value: '(双语|雙語|简日|繁日)', label: '双语' },
+                        { value: '(英|ENG)', label: '英文' },
+                      ]}
+                    />
+                    <button className="ml-button sm ghost" disabled={!hasFilters} onClick={resetFilters}>
+                      重置
+                    </button>
+                  </div>
+                </div>
+
+                {rows.length > 0 ? (
+                  <TorrentList items={rows} hideCover />
+                ) : (
+                  <div className="ed-card">
+                    <EmptyState
+                      title="暂无匹配的分集资源"
+                      description={hasFilters ? '当前字幕组或画质/语言过滤条件过窄，可重置后查看全部发布。' : '当前站点暂未索引到该番剧的分集种子，可前往聚合种子表跨站检索。'}
+                      action={
+                        hasFilters
+                          ? { label: '重置筛选', onClick: resetFilters }
+                          : onSearchSeeds
+                            ? { label: '聚合种子搜索', onClick: () => onSearchSeeds(displayTitle) }
+                            : undefined
+                      }
+                    />
+                  </div>
+                )}
+              </section>
+            </>
+          )}
         </div>
-      )}
-    </InspectorPanel>
+      </div>
+    </div>
   );
 }
 
