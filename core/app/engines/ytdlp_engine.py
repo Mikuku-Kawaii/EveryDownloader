@@ -58,6 +58,7 @@ _YTDLP_NET_RE = re.compile(
     r"timed? out|ConnectionResetError|EOF occurred|getaddrinfo failed|NameResolutionError|Unable to download",
     re.I,
 )
+_YTDLP_REPARSE_RE = re.compile(r"WinError 448|untrusted mount point|不受信任的装入点", re.I)
 
 
 def _is_youtube_url(url: str) -> bool:
@@ -125,6 +126,12 @@ def _classify_ytdlp_failure(exc: EngineError, lines: list[str], *, proxy_arg: st
             "网络连接超时或被重置，请检查网络或代理设置后重试",
             error_code="NETWORK_ERROR",
             recovery_action="open_settings:proxy" if not proxy_arg else "retry",
+        )
+    if _YTDLP_REPARSE_RE.search(text):
+        return EngineError(
+            "yt-dlp 扫描到 Windows 不受信任的目录装入点（WinError 448），请在设置中更换常规物理下载目录或清理系统 PATH 后重试",
+            error_code="DOWNLOAD_FAILED",
+            recovery_action="open_settings:general",
         )
     detail = next((sanitize_cli_error(line) for line in reversed(lines) if "ERROR:" in line), "")
     if detail and detail not in str(exc):

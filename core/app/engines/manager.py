@@ -55,7 +55,95 @@ _SPEED = re.compile(r"(\d+(?:\.\d+)?)\s*([kmgt]i?b|b)(?:/s|ps)", re.I)
 _CREATE_FLAGS = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {"start_new_session": True}
 _SECRET_URL_RE = re.compile(r"([a-zA-Z][a-zA-Z0-9+.-]*://)([^\s/@]+):([^\s/@]+)@")
 _JS_RUNTIMES = (("deno", "deno"), ("node", "node"), ("bun", "bun"), ("qjs", "quickjs"))
+_FILE_ATTR_REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x0400)
 _T = TypeVar("_T")
+
+
+def _has_reparse_point(path: Path) -> bool:
+    """检查路径自身或任意父目录是否为 Windows 重解析点/联接点/符号链接。"""
+    if os.name != "nt":
+        return False
+    current = path
+    while True:
+        try:
+            if os.path.islink(current) or (hasattr(os.path, "isjunction") and os.path.isjunction(current)):
+                return True
+            st = os.lstat(current)
+            if getattr(st, "st_file_attributes", 0) & _FILE_ATTR_REPARSE_POINT:
+                return True
+        except OSError:
+            return True
+        parent = current.parent
+        if parent == current:
+            break
+        current = parent
+    return False
+
+
+def _sanitize_windows_dir(entry: str) -> str | None:
+    """校验 Windows PATH 目录条目，将安全的联接点解析为物理路径，剔除不受信任或不可遍历的目录。"""
+    cleaned = entry.strip().strip('"')
+    if not cleaned or "\x00" in cleaned:
+        return None
+    try:
+        candidate = Path(cleaned)
+        if _has_reparse_point(candidate):
+            resolved = Path(os.path.realpath(cleaned, strict=True))
+            if str(resolved).startswith("\\\\") or _has_reparse_point(resolved):
+                return None
+            target = str(resolved)
+        else:
+            target = cleaned
+        st = os.stat(target)
+        if not stat.S_ISDIR(st.st_mode):
+            return None
+        with os.scandir(target) as it:
+            next(it, None)
+        return target
+    except OSError:
+        return None
+
+
+def sanitize_path_env(raw_path: str | None = None) -> str:
+    """清洗 PATH 环境变量，剔除或解析 Windows 装入点/失效目录，避免 yt-dlp 触发 WinError 448。"""
+    if raw_path is None:
+        raw_path = os.environ.get("PATH") or os.environ.get("Path") or ""
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for part in raw_path.split(os.pathsep):
+        item = _sanitize_windows_dir(part) if os.name == "nt" else part.strip()
+        if not item:
+            continue
+        key = item.casefold() if os.name == "nt" else item
+        if key in seen:
+            continue
+        seen.add(key)
+        cleaned.append(item)
+    return os.pathsep.join(cleaned)
+
+
+def sanitized_subprocess_env(env: dict[str, str] | None = None) -> dict[str, str]:
+    """为下载子进程构建剥离不受信任 PATH 装入点的安全环境变量。"""
+    merged = dict(os.environ if env is None else env)
+    if os.name != "nt":
+        return merged
+    path_keys = [key for key in merged if key.upper() == "PATH"]
+    raw_values = [merged.pop(key) for key in path_keys if merged.get(key)]
+    merged["PATH"] = sanitize_path_env(os.pathsep.join(raw_values))
+    return merged
+
+
+def _which_with_clean_path(which_fn: Callable[..., str | None], name: str) -> str | None:
+    """使用清洗后的安全 PATH 执行 lookup，同时兼容单参测试替身。"""
+    try:
+        if os.name == "nt":
+            try:
+                return which_fn(name, path=sanitize_path_env())
+            except TypeError:
+                return which_fn(name)
+        return which_fn(name)
+    except OSError:
+        return None
 
 
 def sanitize_cli_error(line: str) -> str:
@@ -258,10 +346,11 @@ async def process_scope(
     """执行参数列表，并在启动竞争、超时或取消时回收进程；可选分离 stderr 以免污染 stdout。"""
     async def start() -> tuple[asyncio.subprocess.Process, Callable[[], None] | None]:
         """启动后立即登记 Windows 作业。"""
+        child_env = sanitized_subprocess_env(env) if os.name == "nt" else env
         child = await asyncio.create_subprocess_exec(
             *args,
             cwd=cwd,
-            env=env,
+            env=child_env,
             stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE if separate_stderr else asyncio.subprocess.STDOUT,
@@ -404,11 +493,20 @@ class EngineManager:
                         continue
                 if os.name == "nt" or os.access(candidate, os.X_OK):
                     return candidate
-        found = shutil.which(name)
+        found = _which_with_clean_path(shutil.which, name)
         if found:
             path = Path(found).absolute()
-            if str(path.resolve()).startswith("\\\\"):
-                return None
+            if path.exists():
+                try:
+                    resolved = path.resolve()
+                except OSError:
+                    return None
+                if str(resolved).startswith("\\\\"):
+                    return None
+                if os.name == "nt" and _has_reparse_point(path):
+                    if _has_reparse_point(resolved):
+                        return None
+                    path = resolved
             if name == "qBittorrent":
                 try:
                     return validate_qbit_path(str(path), require_exists=True)

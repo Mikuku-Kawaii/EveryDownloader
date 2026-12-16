@@ -16,7 +16,7 @@ from app.core.models import (
     AppSettings, EngineType, SniffResponse, StreamEpisode, StreamParseRequest,
     StreamParseResult, StreamQualityOption, format_bytes,
 )
-from app.engines.manager import js_runtime_args, process_scope
+from app.engines.manager import _has_reparse_point, _which_with_clean_path, js_runtime_args, process_scope
 from app.providers.audio import SourceUnavailable, duration_text
 from app.providers.base import StreamSniffer as StreamSnifferProtocol, build_http_client
 from app.providers.cloud.link_parser import extract_links
@@ -181,8 +181,18 @@ def _resolve_tool(name: str, bin_dir: Path | None = None) -> Path | None:
             candidate = bin_dir / filename
             if candidate.is_file():
                 return candidate
-    found = shutil.which(name)
-    return Path(found) if found else None
+    found = _which_with_clean_path(shutil.which, name)
+    if not found:
+        return None
+    candidate = Path(found)
+    if candidate.exists():
+        try:
+            resolved = candidate.resolve()
+        except OSError:
+            return None
+        if os.name == "nt" and _has_reparse_point(candidate):
+            return None if _has_reparse_point(resolved) else resolved
+    return candidate
 
 
 def _resolve_ytdlp(bin_dir: Path | None = None) -> str | None:
