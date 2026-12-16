@@ -414,8 +414,14 @@ nav.inline-switch {
   border-top: 1px solid var(--line);
   padding-top: 16px;
 }
+.ed-card:has(> .list-entry) {
+  overflow: hidden;
+}
 .list-entry {
   padding: 14px 16px;
+}
+.directory .list-entry:is(div) {
+  transition: background-color var(--dur-fast) var(--ease);
 }
 .list-entry + .list-entry,
 .library-item + .library-item,

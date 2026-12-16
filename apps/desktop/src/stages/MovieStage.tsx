@@ -80,7 +80,7 @@ function Pairing({ item, active, close }: { item: MediaItem; active: boolean; cl
       <div className="stack">
         <div className="meta-block">
           <span className="detail-art">
-            <CoverImage src={film?.poster_url || item.cover_url} alt={title} withScrim={false} />
+            <CoverImage src={film?.poster_url || item.cover_url} alt={title} kind="movie" withScrim={false} />
           </span>
           <div className="stack">
             <h2>{film?.title || title}</h2>

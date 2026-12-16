@@ -68,11 +68,20 @@
   overflow: auto;
   scrollbar-width: none;
 }
+.ed-card:has(> .transfer-row) {
+  overflow: hidden;
+  padding: 5px;
+}
 .transfer-row {
+  border-radius: var(--radius-sm);
   transition: background-color var(--dur-fast) var(--ease);
 }
 .transfer-row:hover {
   background: var(--hover);
+}
+.transfer-row:hover,
+.transfer-row:hover + .transfer-row {
+  border-top-color: transparent;
 }
 @media (prefers-reduced-motion: no-preference) {
   .transfer-row:is([data-status='downloading'], [data-status='postprocessing']) .progress-track > span::after {

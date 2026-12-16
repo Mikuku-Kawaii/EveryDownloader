@@ -80,7 +80,7 @@ function Tree({ detail }: { detail: AsmrWorkDetail }) {
       <div className="stack">
         <div className="meta-block">
           <span className="detail-art square">
-            <CoverImage src={detail.cover_url} alt={detail.title} withScrim={false} />
+            <CoverImage src={detail.cover_url} alt={detail.title} kind="asmr" withScrim={false} />
           </span>
           <div className="stack-xs">
             <strong>{detail.title}</strong>

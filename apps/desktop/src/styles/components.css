@@ -893,7 +893,138 @@ button.badge:hover {
   z-index: 1;
   pointer-events: none;
   overflow: hidden;
-  background: color-mix(in srgb, var(--ed-bg-tray) 45%, transparent);
+  border-radius: inherit;
+}
+.cover-preset {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  border-radius: inherit;
+  overflow: hidden;
+  user-select: none;
+  pointer-events: none;
+  box-shadow: inset 0 0 0 1px var(--edge), inset 0 1px color-mix(in srgb, white 7%, transparent);
+  background:
+    radial-gradient(circle at 82% 18%, color-mix(in srgb, var(--accent) 18%, transparent) 0%, transparent 56%),
+    radial-gradient(circle at 18% 88%, color-mix(in srgb, var(--accent-petal) 14%, transparent) 0%, transparent 52%),
+    linear-gradient(155deg, color-mix(in srgb, var(--active) 68%, var(--l3)), var(--l2));
+}
+.cover-preset[data-variant='1'] {
+  background:
+    radial-gradient(circle at 22% 18%, color-mix(in srgb, var(--indigo) 18%, transparent) 0%, transparent 56%),
+    radial-gradient(circle at 84% 84%, color-mix(in srgb, var(--accent) 16%, transparent) 0%, transparent 54%),
+    linear-gradient(150deg, color-mix(in srgb, var(--indigo-bg) 52%, var(--l3)), var(--l2));
+}
+.cover-preset[data-variant='2'] {
+  background:
+    radial-gradient(circle at 78% 82%, color-mix(in srgb, var(--accent-petal) 20%, transparent) 0%, transparent 56%),
+    radial-gradient(circle at 18% 22%, color-mix(in srgb, var(--accent) 12%, transparent) 0%, transparent 48%),
+    linear-gradient(160deg, color-mix(in srgb, var(--active) 54%, var(--l3)), var(--l1));
+}
+.cover-preset[data-variant='3'] {
+  background:
+    radial-gradient(circle at 50% 14%, color-mix(in srgb, var(--accent) 16%, transparent) 0%, transparent 58%),
+    radial-gradient(circle at 20% 84%, color-mix(in srgb, var(--indigo) 12%, transparent) 0%, transparent 50%),
+    linear-gradient(148deg, var(--l3), var(--l2));
+}
+.cover-preset-ornament {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  color: var(--accent-petal);
+  opacity: 0.72;
+  pointer-events: none;
+}
+.cover-emblem {
+  position: relative;
+  z-index: 1;
+  width: clamp(22px, 34cqi, 54px);
+  height: clamp(22px, 34cqi, 54px);
+  border-radius: clamp(7px, 10cqi, 16px);
+  display: grid;
+  place-items: center;
+  color: var(--accent-text);
+  background: color-mix(in srgb, var(--l3) 76%, var(--active));
+  border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--edge));
+  box-shadow:
+    inset 0 1px 0 var(--surface-sheen),
+    0 6px 16px -8px color-mix(in srgb, var(--accent) 42%, transparent);
+}
+.cover-emblem svg {
+  width: 66%;
+  height: 66%;
+  display: block;
+}
+.cover-emblem-loading {
+  animation: ed-cover-breathe 1.7s var(--ease) infinite alternate;
+}
+.cover-loading-bar {
+  position: absolute;
+  bottom: 11%;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(44%, 64px);
+  height: 3px;
+  border-radius: var(--pill);
+  overflow: hidden;
+  background: color-mix(in srgb, var(--ink) 10%, transparent);
+}
+.cover-loading-bar::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  width: 48%;
+  border-radius: var(--pill);
+  background: linear-gradient(90deg, transparent, var(--accent), transparent);
+  animation: ed-progress-sheen 1.25s linear infinite;
+}
+.cover-fallback-meta {
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: 9px;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  font-size: 10.5px;
+  line-height: 1.2;
+  color: var(--sub);
+  white-space: nowrap;
+}
+.cover-fallback-meta > span {
+  padding: 2px 6px;
+  border-radius: var(--pill);
+  background: color-mix(in srgb, var(--l4) 84%, transparent);
+  border: 1px solid var(--line);
+  color: var(--accent-text);
+  font-weight: 500;
+}
+.cover-fallback-meta > small {
+  font-size: 10.5px;
+  color: var(--mute);
+}
+@container (width < 96px) {
+  .cover-loading-bar,
+  .cover-fallback-meta {
+    display: none;
+  }
+  .cover-preset-ornament {
+    opacity: 0.35;
+  }
+}
+@keyframes ed-cover-breathe {
+  from {
+    opacity: 0.65;
+    transform: scale(0.96);
+  }
+  to {
+    opacity: 0.98;
+    transform: scale(1.02);
+  }
 }
 @keyframes ed-shimmer {
   100% { transform: translateX(100%); }
@@ -958,22 +1089,6 @@ button.badge:hover {
 .empty-state > svg { color: var(--accent-text); }
 .empty-state > strong { color: var(--ink); font-size: var(--size-section); }
 .empty-state p { color: var(--sub); font-size: var(--size-label); }
-.cover-fallback {
-  position: absolute;
-  inset: 0;
-  display: grid;
-  place-items: center;
-  background: linear-gradient(145deg, color-mix(in srgb, var(--active) 88%, var(--l3)), var(--l2));
-  box-shadow: inset 0 0 0 1px var(--edge), inset 0 1px color-mix(in srgb, white 8%, transparent);
-  border-radius: inherit;
-  color: var(--accent-text);
-  font-size: clamp(18px, 24cqi, 52px);
-  line-height: 1;
-  font-weight: 600;
-  text-align: center;
-  user-select: none;
-  pointer-events: none;
-}
 
 .health-pill {
   display: inline-flex;

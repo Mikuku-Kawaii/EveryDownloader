@@ -39,7 +39,9 @@ describe('桌面外壳', () => {
   it('活动卡随快照、折叠及导航完全收起，顶栏统一保留品牌与侧栏开关', () => {
     const { container } = render(<App />);
     const topbar = container.querySelector('.app-topbar') as HTMLElement;
-    expect(within(topbar).getByText('Every Downloader')).toBeVisible();
+    expect(within(topbar).getByText('Every')).toBeVisible();
+    expect(within(topbar).getByText('Downloader')).toBeVisible();
+    expect(topbar.querySelector('.brand-mark img')).toBeInTheDocument();
     expect(within(topbar).getByRole('button', { name: '收起侧栏' })).toBeVisible();
     const card = () => screen.queryByRole('button', { name: '查看活动传输' });
     expect(card()).toBeNull();

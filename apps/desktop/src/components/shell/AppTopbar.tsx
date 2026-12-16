@@ -104,8 +104,13 @@ export function AppTopbar() {
   return <header className="app-topbar" data-tauri-drag-region>
     <div className="topbar-left" data-tauri-drag-region>
       <div className="brand" data-tauri-drag-region>
-        <img src={appIcon} alt="" width="24" height="24" />
-        <strong>Every Downloader</strong>
+        <span className="brand-mark" aria-hidden="true">
+          <img src={appIcon} alt="" width="28" height="28" />
+        </span>
+        <strong className="brand-wordmark">
+          <span className="brand-every">Every</span>{' '}
+          <span className="brand-downloader">Downloader</span>
+        </strong>
       </div>
       <button
         className="icon-btn-30 sidebar-toggle"

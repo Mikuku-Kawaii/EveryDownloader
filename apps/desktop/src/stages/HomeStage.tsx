@@ -18,7 +18,7 @@ import {
 import { openContextMenu } from '@/components/ui/ContextMenu';
 import { accessLabel, copyText, downloadMedia, findDownloadableAudio, isDownloadableMedia, mediaLink, openShare } from '@/utils/media';
 import { api, ApiError, loadBangumiWeek } from '@/api/client';
-import { CoverImage } from '@/components/CoverImage';
+import { CoverImage, type CoverKind } from '@/components/CoverImage';
 import { ProviderList } from '@/components/ProviderList';
 import { InlineAlert } from '@/components/ui/InlineAlert';
 import { EmptyState } from '@/components/ui/EmptyState';
@@ -101,6 +101,14 @@ function extractCloudTarget(item: MediaItem | CloudResourceHit) {
   return null;
 }
 
+function resolveCoverKind(cloud: ReturnType<typeof extractCloudTarget>, media: MediaItem | null): CoverKind {
+  if (cloud) return 'cloud';
+  if (!media) return 'default';
+  if (media.subtype === 'asmr') return 'asmr';
+  if (media.category === 'streaming') return 'stream';
+  return media.category;
+}
+
 function ResultRow({ item }: { item: MediaItem | CloudResourceHit }) {
   const cloud = extractCloudTarget(item);
   const media = 'platform' in item ? null : item;
@@ -138,7 +146,12 @@ function ResultRow({ item }: { item: MediaItem | CloudResourceHit }) {
       }
     >
       <span className="result-cover">
-        <CoverImage alt={item.title} src={item.cover_url} withScrim={false} />
+        <CoverImage
+          alt={item.title}
+          src={item.cover_url}
+          kind={resolveCoverKind(cloud, media)}
+          withScrim={false}
+        />
       </span>
       <button className="stack-xs grow" onClick={open}>
         <strong className="ellipsis">{item.title}</strong>
@@ -297,7 +310,7 @@ function Overview({ active }: { active: boolean }) {
               }
             >
               <span>
-                <CoverImage alt={card.title} src={card.cover_url} withScrim={false} />
+                <CoverImage alt={card.title} src={card.cover_url} kind="anime" withScrim={false} />
               </span>
               <strong className="ellipsis">{card.title}</strong>
             </button>

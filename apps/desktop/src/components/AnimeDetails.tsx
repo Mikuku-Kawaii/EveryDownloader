@@ -142,7 +142,7 @@ export function AnimeDetails({
 
           <section className="ed-card anime-hero">
             <span className="anime-hero-poster">
-              <CoverImage alt={displayTitle} src={displayCover} withScrim={false} priority="high" />
+              <CoverImage alt={displayTitle} src={displayCover} kind="anime" withScrim={false} priority="high" />
             </span>
             <div className="anime-hero-info">
               <div className="chips anime-hero-badges">

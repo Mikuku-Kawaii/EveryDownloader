@@ -95,7 +95,7 @@ function Discover({ active, parse }: { active: boolean; parse: (url: string) => 
               }
             >
               <span className="video-art">
-                <CoverImage src={item.cover_url} alt={item.title} withScrim={false} />
+                <CoverImage src={item.cover_url} alt={item.title} kind="stream" withScrim={false} />
               </span>
               <span className="tile-caption">
                 <strong className="ellipsis">{item.title}</strong>
@@ -185,7 +185,7 @@ function TrackPicker({ data, scan }: { data: StreamParseResult; scan: StageFilte
     <div className="stream-grid view-swap-enter">
       <div className="ed-card stream-preview">
         <div className="video-art">
-          <CoverImage src={data.cover_url} alt={data.title} withScrim={false} />
+          <CoverImage src={data.cover_url} alt={data.title} kind="stream" withScrim={false} />
           <span className="overlay-label">{[data.codec_badge, data.audio_badge].filter(Boolean).join(' · ')}</span>
           <span className="overlay-label bottom">{data.duration_text}</span>
         </div>
