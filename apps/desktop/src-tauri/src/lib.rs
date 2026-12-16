@@ -30,6 +30,8 @@ const SIDECAR_READY_TIMEOUT: Duration = Duration::from_secs(18);
 const SIDECAR_WAIT_TIMEOUT: Duration = Duration::from_secs(19);
 const MAX_STDERR_LOG_BYTES: u64 = 5 * 1024 * 1024;
 const MAX_TRAY_TOOLTIP_CHARS: usize = 120;
+const MAX_UPDATE_MSI_BYTES: u64 = 512 * 1024 * 1024;
+const MSI_OLE_MAGIC: [u8; 8] = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
 
 /// 暴露给前端 WebView 的 Sidecar 运行时连接信息
 #[derive(Clone, Debug, Serialize)]
@@ -236,6 +238,97 @@ fn sidecar_stderr_log_path() -> Option<PathBuf> {
 
 fn tray_hint_flag_path() -> Option<PathBuf> {
     app_data_root().map(|dir| dir.join("tray-hint-shown"))
+}
+
+fn updates_dir() -> Option<PathBuf> {
+    app_data_root().map(|dir| dir.join("updates"))
+}
+
+fn strip_windows_verbatim_prefix(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    raw.strip_prefix(r"\\?\").unwrap_or(&raw).to_string()
+}
+
+/// 严格校验待安装 MSI 位于允许的 updates 目录内、拒绝 UNC/穿越并检查 OLE 文件头。
+fn validate_update_msi_path(raw: &str, allowed_dir: &Path) -> Result<PathBuf, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.chars().any(|ch| ch.is_control())
+        || trimmed.starts_with(r"\\")
+        || trimmed.starts_with("//")
+    {
+        return Err("更新安装包路径无效".to_string());
+    }
+    let input_path = Path::new(trimmed);
+    if input_path
+        .components()
+        .any(|comp| matches!(comp, std::path::Component::ParentDir))
+    {
+        return Err("更新安装包路径包含非法目录跳转".to_string());
+    }
+    let canonical_dir = fs::canonicalize(allowed_dir).map_err(|_| "更新目录尚未初始化".to_string())?;
+    let canonical_target = fs::canonicalize(input_path).map_err(|_| "未找到待安装的更新文件".to_string())?;
+    if !canonical_target.starts_with(&canonical_dir) {
+        return Err("更新安装包路径超出安全目录范围".to_string());
+    }
+    let is_msi = canonical_target
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("msi"));
+    if !is_msi {
+        return Err("更新文件必须为 .msi 安装包".to_string());
+    }
+    let meta = fs::metadata(&canonical_target).map_err(|_| "无法读取安装包元数据".to_string())?;
+    if !meta.is_file() || meta.len() <= MSI_OLE_MAGIC.len() as u64 || meta.len() > MAX_UPDATE_MSI_BYTES {
+        return Err("更新安装包文件无效或体积异常".to_string());
+    }
+    let mut file = fs::File::open(&canonical_target).map_err(|_| "无法打开更新安装包".to_string())?;
+    let mut header = [0u8; 8];
+    file.read_exact(&mut header)
+        .map_err(|_| "更新安装包文件头损坏".to_string())?;
+    if header != MSI_OLE_MAGIC {
+        return Err("更新文件不是有效的 Windows MSI 安装包".to_string());
+    }
+    Ok(canonical_target)
+}
+
+#[tauri::command]
+fn install_update_msi(app: AppHandle, msi_path: String) -> Result<bool, String> {
+    let allowed_dir = updates_dir().ok_or_else(|| "无法定位应用数据目录".to_string())?;
+    let validated = validate_update_msi_path(&msi_path, &allowed_dir)?;
+    let exec_target = strip_windows_verbatim_prefix(&validated);
+
+    #[cfg(windows)]
+    {
+        Command::new("msiexec.exe")
+            .args(["/i", &exec_target])
+            .spawn()
+            .map_err(|e| format!("无法启动 Windows 安装程序：{e}"))?;
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = exec_target;
+        return Err("当前平台不支持运行 MSI 安装包".to_string());
+    }
+
+    if let (Some(win), Some(bounds)) = (
+        app.get_webview_window("main"),
+        app.try_state::<WindowBoundsState>(),
+    ) {
+        flush_window_bounds(&win, &bounds);
+        bounds.shutdown();
+    }
+    stop_sidecar(&app);
+
+    let exit_handle = app.clone();
+    let _ = std::thread::Builder::new()
+        .name("ed-update-exit".into())
+        .spawn(move || {
+            std::thread::sleep(Duration::from_millis(250));
+            exit_handle.exit(0);
+        });
+
+    Ok(true)
 }
 
 fn load_window_bounds() -> Option<WindowBounds> {
@@ -899,7 +992,8 @@ pub fn run() {
             window_toggle_maximize,
             window_is_maximized,
             window_start_dragging,
-            window_hide_to_tray
+            window_hide_to_tray,
+            install_update_msi
         ])
         .setup(move |app| {
             let show_item = MenuItem::with_id(app, "show", "显示主窗口", true, None::<&str>)?;
@@ -1171,5 +1265,39 @@ mod tests {
         );
         let long = "x".repeat(200);
         assert_eq!(sanitize_tray_tooltip(&long).chars().count(), MAX_TRAY_TOOLTIP_CHARS);
+    }
+
+    #[test]
+    fn validate_update_msi_path_enforces_dir_bounds_and_magic() {
+        let base = std::env::temp_dir().join(format!("ed-update-test-{}", uuid::Uuid::new_v4()));
+        let updates = base.join("updates");
+        let outside = base.join("outside");
+        fs::create_dir_all(&updates).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+
+        let valid_msi = updates.join("EveryDownloader_1.1.0_x64.msi");
+        let mut payload = MSI_OLE_MAGIC.to_vec();
+        payload.extend_from_slice(&[0u8; 64]);
+        fs::write(&valid_msi, &payload).unwrap();
+
+        assert!(validate_update_msi_path(&valid_msi.to_string_lossy(), &updates).is_ok());
+
+        let bad_magic = updates.join("bad.msi");
+        fs::write(&bad_magic, b"NOT_AN_MSI_PAYLOAD").unwrap();
+        assert!(validate_update_msi_path(&bad_magic.to_string_lossy(), &updates).is_err());
+
+        let wrong_ext = updates.join("script.exe");
+        fs::write(&wrong_ext, &payload).unwrap();
+        assert!(validate_update_msi_path(&wrong_ext.to_string_lossy(), &updates).is_err());
+
+        let outside_msi = outside.join("evil.msi");
+        fs::write(&outside_msi, &payload).unwrap();
+        assert!(validate_update_msi_path(&outside_msi.to_string_lossy(), &updates).is_err());
+
+        let traversal = format!("{}\\..\\outside\\evil.msi", updates.to_string_lossy());
+        assert!(validate_update_msi_path(&traversal, &updates).is_err());
+        assert!(validate_update_msi_path(r"\\evil-server\share\update.msi", &updates).is_err());
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

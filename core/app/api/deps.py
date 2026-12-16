@@ -14,6 +14,7 @@ from app.core.cache import ApiResponseCache, DiskImageCache
 from app.core.models import AppSettings, ProviderHealth, RssSyncResponse
 from app.core.orchestrator import TaskOrchestrator
 from app.core.rss_scheduler import RssScheduler
+from app.core.updater import AppUpdater
 from app.db import Database
 from app.engines.base import EngineRegistry
 from app.engines.manager import EngineManager
@@ -53,10 +54,12 @@ class ApiServices:
     api_cache: ApiResponseCache[BaseModel] = field(default_factory=ApiResponseCache)
     provider_health: dict[str, ProviderHealth] = field(default_factory=dict)
     startup_bangumi_key: tuple[Hashable, ...] | None = field(default=None, init=False)
+    updater: AppUpdater = field(init=False)
 
     def __post_init__(self) -> None:
-        """将图片缓存放在当前数据库旁，共用应用生命周期。"""
+        """将图片缓存与更新安装包目录放在当前数据库旁，共用应用生命周期。"""
         self.image_disk_cache = DiskImageCache(self.db.path.parent / "cache" / "images", memory=self.image_cache)
+        self.updater = AppUpdater(updates_dir=self.db.path.parent / "updates")
 
     def token_matches(self, token: str | None) -> bool:
         """空 Token 对应开发模式，其余模式校验会话 Token。"""
@@ -70,6 +73,10 @@ class ApiServices:
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+
+    async def stop_updater(self) -> None:
+        """退出时停止后台更新包下载，避免临时分片文件滞留占用。"""
+        await self.updater.stop()
 
     async def shutdown(self) -> None:
         """停止下载并通知 Sidecar 退出。"""

@@ -4,6 +4,8 @@ import { clearAllViewCache, viewGeneration } from '@/utils/viewCache';
 import type {
   AccentName,
   AppSettings,
+  AppUpdateCheckResponse,
+  AppUpdateDownloadState,
   AutoConfigureResponse,
   BangumiCard,
   CreateTaskRequest,
@@ -61,6 +63,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   cloud_search_endpoint: '',
   cloud_github_mirror: '',
   cloud_auto_sniff: true,
+  auto_check_updates: true,
   has_aria2_rpc_secret: false,
   has_qbit_password: false,
   has_slskd_api_key: false,
@@ -127,8 +130,13 @@ interface AppState {
   rssList: RssSubscription[];
 
   settings: AppSettings;
+  appVersion: string;
+  updateInfo: AppUpdateCheckResponse | null;
+  updateDownload: AppUpdateDownloadState | null;
   systemProxyAddress: string | null;
   setSystemProxyAddress: (address: string) => void;
+  setUpdateInfo: (info: AppUpdateCheckResponse | null) => void;
+  setUpdateDownload: (state: AppUpdateDownloadState | null) => void;
   engines: EngineStatus[];
 
   asmrWorkId: string | null;
@@ -219,6 +227,7 @@ interface AppState {
   closeTorrentDialog: () => void;
   triggerClipboardGrab: () => void;
   toggleClipboardSniff: () => Promise<void>;
+  toggleAutoCheckUpdates: () => Promise<void>;
 
   showToast: (message: string, level?: ToastState['level'], action?: UiAction) => void;
   hideToast: (id: number) => void;
@@ -308,6 +317,9 @@ export const useAppStore = create<AppState>((set, get) => ({
   rssList: [],
 
   settings: DEFAULT_SETTINGS,
+  appVersion: '1.0.0',
+  updateInfo: null,
+  updateDownload: null,
   systemProxyAddress: null,
   setSystemProxyAddress: (address) => {
     const { systemProxyAddress, settings } = get();
@@ -316,6 +328,8 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (systemProxyAddress !== null && settings.proxy_enabled && settings.proxy_follow_system)
       refreshProxyViews(viewGeneration());
   },
+  setUpdateInfo: (updateInfo) => set({ updateInfo }),
+  setUpdateDownload: (updateDownload) => set({ updateDownload }),
   engines: [],
 
   asmrWorkId: null,
@@ -577,6 +591,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       applyAccentPreference(settings.accent);
       set({
         backendOnline: true,
+        appVersion: health.version || '1.0.0',
         settings,
         themePref: settings.theme,
         resolvedTheme: resolved,
@@ -847,6 +862,18 @@ export const useAppStore = create<AppState>((set, get) => ({
       get().showToast(clipboard_sniff_enabled ? '已开启剪贴板监听' : '已关闭剪贴板监听');
     } catch {
       get().showToast('无法保存剪贴板监听偏好', 'error');
+    }
+  },
+
+  toggleAutoCheckUpdates: async () => {
+    const nextValue = get().settings.auto_check_updates === false;
+    try {
+      const { auto_check_updates } = await patchPreferences({ auto_check_updates: nextValue });
+      const resolved = auto_check_updates ?? nextValue;
+      set((s) => ({ settings: { ...s.settings, auto_check_updates: resolved } }));
+      get().showToast(resolved ? '已开启启动时自动检查更新' : '已关闭启动时自动检查更新');
+    } catch {
+      get().showToast('无法保存自动检查更新偏好', 'error');
     }
   },
 

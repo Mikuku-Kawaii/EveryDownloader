@@ -697,3 +697,64 @@ it('按下番剧卡片提前预取详情，点击进入后直接复用在途/缓
   expect(await screen.findByRole('button', { name: '返回番剧放送墙' })).toBeVisible();
   await waitFor(() => expect(detailSpy).toHaveBeenCalledOnce());
 });
+
+it('系统设置常规页支持检查更新、下载并触发立即安装', async () => {
+  vi.spyOn(api, 'cacheStats').mockResolvedValue({
+    total_bytes: 0,
+    total_text: '0 B',
+    image_count: 0,
+    image_bytes: 0,
+    api_entries: 0,
+    cache_dir: 'C:\\Users\\demo\\AppData\\Roaming\\EveryDownloader\\cache',
+  });
+  const checkSpy = vi.spyOn(api, 'checkAppUpdate').mockResolvedValue({
+    ok: true,
+    status: 'available',
+    current_version: '1.0.0',
+    latest_version: '1.1.0',
+    update_available: true,
+    repo: 'Mikuku-Kawaii/EveryDownloader',
+    release_name: 'Every Downloader v1.1.0',
+    release_notes: '- 新增自动更新支持',
+    published_at: '2026-12-20T08:00:00Z',
+    release_url: 'https://github.com/Mikuku-Kawaii/EveryDownloader/releases/tag/v1.1.0',
+    asset_name: 'Every Downloader_1.1.0_x64_zh-CN.msi',
+    asset_size: 28 * 1024 * 1024,
+    download_url: 'https://github.com/Mikuku-Kawaii/EveryDownloader/releases/download/v1.1.0/EveryDownloader.msi',
+    sha256: 'a'.repeat(64),
+    downloaded_path: null,
+    checked_at: '2026-12-20T08:01:00Z',
+    message: '发现新版本 v1.1.0',
+  });
+  vi.spyOn(api, 'downloadAppUpdate').mockResolvedValue({
+    state: 'ready',
+    version: '1.1.0',
+    asset_name: 'Every Downloader_1.1.0_x64_zh-CN.msi',
+    downloaded_bytes: 28 * 1024 * 1024,
+    total_bytes: 28 * 1024 * 1024,
+    progress: 100,
+    speed_bps: 0,
+    file_path: 'C:\\Users\\demo\\AppData\\Roaming\\EveryDownloader\\updates\\Every Downloader_1.1.0_x64_zh-CN.msi',
+    sha256_verified: true,
+    message: '安装包已就绪，点击「立即安装并重启」即可完成更新',
+  });
+  const installSpy = vi.spyOn(api, 'installAppUpdate').mockResolvedValue({
+    ok: true,
+    msi_path: 'C:\\Users\\demo\\AppData\\Roaming\\EveryDownloader\\updates\\Every Downloader_1.1.0_x64_zh-CN.msi',
+    message: '已启动更新安装向导，请按向导提示完成升级',
+  });
+
+  render(<SettingsStage active />);
+  expect(screen.getByText('v1.0.0')).toBeVisible();
+
+  click('检查更新');
+  await waitFor(() => expect(checkSpy).toHaveBeenCalledWith(true));
+  expect(await screen.findByText('Every Downloader v1.1.0')).toBeVisible();
+  expect(screen.getByText('- 新增自动更新支持')).toBeVisible();
+
+  click('下载更新');
+  expect(await screen.findByRole('button', { name: '立即安装并重启' })).toBeVisible();
+
+  click('立即安装并重启');
+  await waitFor(() => expect(installSpy).toHaveBeenCalledOnce());
+});

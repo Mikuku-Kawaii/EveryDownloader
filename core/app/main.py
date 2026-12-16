@@ -226,6 +226,7 @@ def create_app(
                 await scheduler.start()
             cleanup.push_async_callback(app.state.services.api_cache.stop_refreshes)
             cleanup.push_async_callback(app.state.services.stop_image_loads)
+            cleanup.push_async_callback(app.state.services.stop_updater)
             if warm_bangumi:
                 await preload_bangumi(app.state.services)
             yield

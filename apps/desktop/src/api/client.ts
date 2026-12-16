@@ -1,6 +1,9 @@
 import { clearAllViewCache, deleteViewCache, loadView } from '@/utils/viewCache';
 import type {
   AppSettings,
+  AppUpdateCheckResponse,
+  AppUpdateDownloadState,
+  AppUpdateInstallResponse,
   AsmrWorkDetail,
   AutoConfigureResponse,
   BangumiDetailResponse,
@@ -428,6 +431,15 @@ export const api = {
 
   readSystemClipboard: () => request<{ text: string }>('/api/system/clipboard'),
 
+  checkAppUpdate: (refresh = false) =>
+    request<AppUpdateCheckResponse>(`/api/system/update/check${refresh ? '?refresh=true' : ''}`),
+
+  appUpdateStatus: () => request<AppUpdateDownloadState>('/api/system/update/status'),
+
+  downloadAppUpdate: () => request<AppUpdateDownloadState>('/api/system/update/download', { method: 'POST' }),
+
+  installAppUpdate: () => request<AppUpdateInstallResponse>('/api/system/update/install', { method: 'POST' }),
+
   importEngineBinary: (
     name: string,
     body: { executable_path: string; launch_after_import?: boolean },
@@ -682,6 +694,13 @@ export async function isWindowMaximized(): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+/** 优先由 Tauri 原生壳拉起 MSI 安装向导并退出进程以释放文件锁。 */
+export async function installUpdateMsi(msiPath: string): Promise<boolean> {
+  const invoke = window.__TAURI_INTERNALS__?.invoke;
+  if (!invoke) return false;
+  return Boolean(await invoke('install_update_msi', { msiPath }));
 }
 
 /** 先交付已存周表，再在同一请求中等待后台刷新。 */
