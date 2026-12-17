@@ -7,6 +7,7 @@ import { FilterPopoverButton } from '@/components/FilterPopover';
 import { SearchPages } from '@/components/SearchPages';
 import { RowsSkeleton } from '@/components/Skeleton';
 import { Select } from '@/components/ui/Select';
+import { Segments } from '@/components/ui/Segments';
 import { InlineAlert } from '@/components/ui/InlineAlert';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { openContextMenu } from '@/components/ui/ContextMenu';
@@ -44,7 +45,7 @@ function Discover({ active, parse }: { active: boolean; parse: (url: string) => 
           setPage(1);
         }}
       >
-        <div className="segments">
+        <Segments variant="pills" ariaLabel="发现来源">
           {(Object.keys(platforms) as Array<keyof typeof platforms>).map((key) => (
             <button
               type="button"
@@ -58,7 +59,7 @@ function Discover({ active, parse }: { active: boolean; parse: (url: string) => 
               {platforms[key]}
             </button>
           ))}
-        </div>
+        </Segments>
         <input
           className="grow"
           type="search"
@@ -394,13 +395,13 @@ export function LinkSnifferStage({ active = true }: { active?: boolean }) {
   return (
     <section className="workbench">
       <div className="stage-toolbar">
-        <div className="segments">
+        <Segments variant="tabs" ariaLabel="解析模式">
           {(Object.keys(modes) as Array<keyof typeof modes>).map((name) => (
             <button key={name} aria-pressed={name === mode} onClick={() => setMode(name)}>
               {modes[name]}
             </button>
           ))}
-        </div>
+        </Segments>
         <small className="push">支持分享文案、多行链接与裸 BV 号</small>
       </div>
       <div className="work-body stack">
@@ -486,15 +487,23 @@ export function LinkSnifferStage({ active = true }: { active?: boolean }) {
                     <TrackPicker data={parsed} scan={scanOptions} />
                   </>
                 ) : (
-                  !error &&
-                  !hasCloud && (
-                    <EmptyState
-                      icon={Cloud}
-                      title="粘贴链接，查看可下载的轨道"
-                      description="支持 B站、YouTube、NicoNico、SoundCloud 等平台。也可以从站内发现选择视频。"
-                      action={{ label: '站内流媒体发现', onClick: () => setMode('discover') }}
-                    />
-                  )
+                  <EmptyState
+                    icon={Cloud}
+                    title={hasCloud ? '已识别网盘分享链接' : '粘贴链接，查看可下载的轨道'}
+                    description={
+                      error ||
+                      (hasCloud
+                        ? `已识别 ${links.length || 1} 条分享链接，可切换到网盘目录解析并提取文件。`
+                        : '支持 B站、YouTube、NicoNico、SoundCloud 等平台。也可以从站内发现选择视频。')
+                    }
+                    action={
+                      hasCloud
+                        ? { label: '切换到网盘解析', onClick: () => setMode('cloud') }
+                        : error
+                          ? { label: '重试', onClick: () => void parse(text, true) }
+                          : { label: '站内流媒体发现', onClick: () => setMode('discover') }
+                    }
+                  />
                 )}
               </>
             )}

@@ -8,6 +8,7 @@ import { RowsSkeleton } from '@/components/Skeleton';
 import { SearchPages } from '@/components/SearchPages';
 import { InspectorPanel } from '@/components/ui/InspectorPanel';
 import { Select } from '@/components/ui/Select';
+import { Segments } from '@/components/ui/Segments';
 import { InlineAlert } from '@/components/ui/InlineAlert';
 import { QueryNotice, Refresh, SourcePicker, TorrentList } from '@/components/MediaTools';
 import { minimumSeeders, MOVIE_SOURCES, SOURCE_NAMES, useMediaSearch } from '@/utils/useMediaSearch';
@@ -186,7 +187,7 @@ export function MovieStage({ active = true }: { active?: boolean }) {
   return (
     <section className="workbench">
       <div className="stage-toolbar">
-        <div className="segments">
+        <Segments variant="tabs" ariaLabel="影视画质筛选">
           {QUALITY_PILLS.map((name) => (
             <button
               key={name}
@@ -196,7 +197,7 @@ export function MovieStage({ active = true }: { active?: boolean }) {
               {name}
             </button>
           ))}
-        </div>
+        </Segments>
         <SourcePicker
           sources={MOVIE_SOURCES}
           value={source}

@@ -8,6 +8,7 @@ import { SearchPages } from '@/components/SearchPages';
 import { GridSkeleton } from '@/components/Skeleton';
 import { openContextMenu } from '@/components/ui/ContextMenu';
 import { InlineAlert } from '@/components/ui/InlineAlert';
+import { Segments } from '@/components/ui/Segments';
 import { useAppStore, type AudioBranch } from '@/store/useAppStore';
 import { accessLabel, copyText, downloadMedia, findDownloadableAudio, isDownloadableMedia, mediaLink } from '@/utils/media';
 import { BROWSE_ONLY_MUSIC_SOURCES, MUSIC_SOURCES, SOURCE_NAMES, useMediaSearch } from '@/utils/useMediaSearch';
@@ -108,7 +109,7 @@ export function AudioStage({ active = true }: { active?: boolean }) {
   return (
     <section className="workbench">
       <div className="stage-toolbar audio-tools">
-        <div className="segments">
+        <Segments variant="tabs" ariaLabel="音频分类">
           {(Object.keys(titles) as AudioBranch[]).map((name) => (
             <button
               aria-pressed={branch === name}
@@ -121,7 +122,7 @@ export function AudioStage({ active = true }: { active?: boolean }) {
               {titles[name]}
             </button>
           ))}
-        </div>
+        </Segments>
         <SourcePicker
           value={lrc ? 'asmr_one' : provider}
           change={(name) => {

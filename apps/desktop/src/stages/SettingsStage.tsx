@@ -8,6 +8,7 @@ import { EnginePool } from '@/components/settings/EnginePool';
 import { SecretField, TextField, type FormState } from '@/components/settings/Fields';
 import { UpdateCard } from '@/components/settings/UpdateCard';
 import { InlineAlert } from '@/components/ui/InlineAlert';
+import { Segments } from '@/components/ui/Segments';
 import { useAppStore, type SettingsSectionKey } from '@/store/useAppStore';
 import type { AccentName, AppSettings, AutoConfigAction, ThemePreference } from '@/types/api';
 import { ACCENTS, getSystemTheme } from '@/utils/theme';
@@ -82,13 +83,13 @@ function General({ form }: { form: FormState }) {
       <section className="ed-card pref-group stack">
         <div className="line wrap">
           <h3>主题模式</h3>
-          <div className="segments">
+          <Segments variant="pills" ariaLabel="主题模式">
             {(Object.keys(themes) as ThemePreference[]).map((key) => (
               <button key={key} aria-pressed={key === pref} onClick={() => setThemePref(key)}>
                 {themes[key]}
               </button>
             ))}
-          </div>
+          </Segments>
           <small className="push">当前系统为{themes[system]}</small>
         </div>
         <div className="line wrap">
@@ -174,7 +175,7 @@ function Network({ form }: { form: FormState }) {
     <>
       <section className="ed-card pref-group stack">
         <h3>代理模式</h3>
-        <div className="segments">
+        <Segments variant="pills" ariaLabel="代理模式">
           {['直连', '跟随系统代理', '手动代理'].map((value) => (
             <button
               key={value}
@@ -189,7 +190,7 @@ function Network({ form }: { form: FormState }) {
               {value}
             </button>
           ))}
-        </div>
+        </Segments>
         <small>当前系统代理　{address === null ? '正在检测' : address || '直连'}</small>
         {mode === '手动代理' && <TextField form={form} label="手动代理地址" name="proxy_url" />}
       </section>

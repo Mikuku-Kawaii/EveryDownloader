@@ -9,7 +9,10 @@ function ToastItem({ toast }: { toast: ToastState }) {
   const hide = useAppStore((s) => s.hideToast);
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
-  const remaining = useRef(toast.action || toast.level === 'error' ? 8000 : 4500);
+  const actionList = toast.actions?.length ? toast.actions : toast.action ? [toast.action] : [];
+  const defaultMs =
+    toast.durationMs ?? (actionList.length > 0 || toast.level === 'error' || toast.level === 'warn' ? 6000 : 4000);
+  const remaining = useRef(defaultMs);
   const Icon = icons[toast.level];
 
   useEffect(() => {
@@ -22,17 +25,46 @@ function ToastItem({ toast }: { toast: ToastState }) {
     };
   }, [hovered, focused, hide, toast.id]);
 
-  return <div className="status-toast" role={toast.level === 'error' ? 'alert' : 'status'} data-level={toast.level}
-    onMouseEnter={() => setHovered(true)} onMouseLeave={() => setHovered(false)}
-    onFocus={() => setFocused(true)} onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) setFocused(false); }}>
-    <Icon size={16} aria-hidden />
-    <span>{toast.message}</span>
-    {toast.action && <button className="ml-button sm" onClick={() => {
-      hide(toast.id);
-      toast.action?.onClick();
-    }}>{toast.action.label}</button>}
-    <button className="icon-btn-30" aria-label="关闭通知" onClick={() => hide(toast.id)}><X /></button>
-  </div>;
+  return (
+    <div
+      className="status-toast"
+      role={toast.level === 'error' ? 'alert' : 'status'}
+      data-level={toast.level}
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
+      onFocus={() => setFocused(true)}
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget)) setFocused(false);
+      }}
+    >
+      <span className="toast-icon-badge" aria-hidden="true">
+        <Icon size={15} />
+      </span>
+      <div className="toast-content">
+        <span>{toast.message}</span>
+        {actionList.length > 0 && (
+          <div className="toast-actions">
+            {actionList.map((act) => (
+              <button
+                type="button"
+                key={act.label}
+                className="ml-button sm"
+                onClick={() => {
+                  hide(toast.id);
+                  act.onClick();
+                }}
+              >
+                {act.label}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+      <button type="button" className="icon-btn-30" aria-label="关闭通知" onClick={() => hide(toast.id)}>
+        <X />
+      </button>
+    </div>
+  );
 }
 
 function toastHost() {
@@ -44,6 +76,9 @@ function toastHost() {
 function ToastStack({ items }: { items: ToastState[] }) {
   const [host, setHost] = useState(toastHost);
   const ref = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    setHost(toastHost());
+  }, [items]);
   useLayoutEffect(() => {
     const sync = () => setHost(toastHost());
     const observer = new MutationObserver(sync);
@@ -61,9 +96,14 @@ function ToastStack({ items }: { items: ToastState[] }) {
       stack.removeAttribute('popover');
     }
   }, [host]);
-  return createPortal(<div className="toast-stack" ref={ref} popover="manual" aria-label="操作通知">
-    {items.map((item) => <ToastItem key={item.id} toast={item} />)}
-  </div>, host);
+  return createPortal(
+    <div className="toast-stack" ref={ref} popover="manual" aria-label="操作通知">
+      {items.map((item) => (
+        <ToastItem key={item.id} toast={item} />
+      ))}
+    </div>,
+    host,
+  );
 }
 
 export function StatusToast() {

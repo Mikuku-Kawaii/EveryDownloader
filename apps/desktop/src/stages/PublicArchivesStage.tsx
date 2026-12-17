@@ -9,6 +9,7 @@ import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { InspectorPanel } from '@/components/ui/InspectorPanel';
 import { openContextMenu } from '@/components/ui/ContextMenu';
+import { Segments } from '@/components/ui/Segments';
 import { useAppStore } from '@/store/useAppStore';
 import type { CloudResourceHit } from '@/types/api';
 import { copyText, openShare } from '@/utils/media';
@@ -76,14 +77,14 @@ function Library({ active, close, drawer }: { active: boolean; close: () => void
         }
       >
       <div className="stack">
-        <div className="segments">
+        <Segments variant="tabs" ariaLabel="我的资料切换">
           <button aria-pressed={!history} onClick={() => setHistory(false)}>
             我的收藏 ({favorites.data?.items.length || 0})
           </button>
           <button aria-pressed={history} onClick={() => setHistory(true)}>
             解析历史 ({recent.data?.items.length || 0})
           </button>
-        </div>
+        </Segments>
         <input
           type="search"
           aria-label="搜索收藏或历史"
@@ -261,7 +262,7 @@ export function PublicArchivesStage({ active = true }: { active?: boolean }) {
   return (
     <section className="workbench">
       <div className="stage-toolbar archive-tools">
-        <div className="segments">
+        <Segments variant="tabs" ariaLabel="公开库分类">
           {['', ...groups.map((g) => g.label)].map((value) => (
             <button
               key={value}
@@ -274,7 +275,7 @@ export function PublicArchivesStage({ active = true }: { active?: boolean }) {
               {value || '全部'}
             </button>
           ))}
-        </div>
+        </Segments>
         <SourcePicker
           sources={sources}
           names={platformNames}

@@ -10,6 +10,7 @@ import { EmptyState } from '@/components/ui/EmptyState';
 import { InlineAlert } from '@/components/ui/InlineAlert';
 import { openContextMenu } from '@/components/ui/ContextMenu';
 import { Select } from '@/components/ui/Select';
+import { Segments } from '@/components/ui/Segments';
 import { useAppStore } from '@/store/useAppStore';
 import type { BangumiCard, BangumiListResponse } from '@/types/api';
 import { copyText } from '@/utils/media';
@@ -135,7 +136,7 @@ export function AnimeStage({ active = true }: { active?: boolean }) {
   return (
     <section className="workbench">
       <div className="stage-toolbar anime-tools">
-        <div className="segments">
+        <Segments variant="tabs" ariaLabel="动画视图模式">
           <button aria-pressed={mode === 'wall'} onClick={() => setMode('wall')}>
             番剧放送墙
           </button>
@@ -145,10 +146,10 @@ export function AnimeStage({ active = true }: { active?: boolean }) {
           <button aria-pressed={mode === 'rss'} onClick={() => setMode('rss')}>
             RSS 自动追番 ({rssCount})
           </button>
-        </div>
+        </Segments>
         {mode === 'wall' ? (
           <>
-            <div className="segments days">
+            <Segments variant="pills" className="days" ariaLabel="放送星期">
               {Object.entries(days).map(([key, label]) => (
                 <button key={key} aria-pressed={day === key} onClick={() => setDay(key)}>
                   {label}
@@ -160,7 +161,7 @@ export function AnimeStage({ active = true }: { active?: boolean }) {
                   )}
                 </button>
               ))}
-            </div>
+            </Segments>
             <Select
               size="sm" className="day-select" ariaLabel="放送日" value={day} onChange={setDay}
               options={Object.entries(days).map(([value, label]) => ({

@@ -52,8 +52,8 @@ code,
 pre,
 .synopsis,
 .archive-path,
-.inline-alert > span,
-.status-toast > span,
+.toast-content > span,
+.transfer-error-note > span,
 .clipboard-card p,
 .meta-block h2,
 .meta-block small,
@@ -295,7 +295,7 @@ h1, h2, h3 { text-wrap: balance; }
 }
 .ml-dialog[open]::backdrop {
   background-color: var(--ed-overlay-backdrop);
-  backdrop-filter: blur(4px);
+  backdrop-filter: blur(7px);
 }
 @starting-style {
   .ml-dialog[open]::backdrop {

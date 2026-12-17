@@ -20,7 +20,6 @@ export function ProviderList({ compact = false }: { compact?: boolean }) {
   const reports = useAppStore((s) => s.sourceReports);
   const { refreshProviders: refresh, openSettings, showToast } = useAppStore.getState();
   const [pending, setPending] = useState('');
-  const [detail, setDetail] = useState('');
   const all: ProviderDiagnosticItem[] = health?.providers.length
     ? health.providers
     : Object.entries(reports).map(([id, status]) => ({
@@ -76,7 +75,11 @@ export function ProviderList({ compact = false }: { compact?: boolean }) {
         !['slskd', 'khinsider', 'zimuku', 'opensubtitles'].includes(p.id) &&
         !['auth_required', 'proxy_required'].includes(p.status),
     );
-  const alternatives = items.find((p) => p.id === detail);
+  const showAlternatives = (p: ProviderDiagnosticItem) => {
+    const alts =
+      p.fallback_alternatives?.map((id) => SOURCE_NAMES[id] || id).join('、') || '暂无已配置的替代源';
+    showToast(`${name(p)} 可用替代源：${alts}`, 'info');
+  };
   return (
     <section className={compact ? 'ed-card dashboard-panel' : 'stack'}>
       <header className="line wrap">
@@ -138,7 +141,7 @@ export function ProviderList({ compact = false }: { compact?: boolean }) {
                       </button>
                     )}
                     {['blocked', 'circuit_open', 'offline'].includes(p.status) && (
-                      <button className="ml-button sm" onClick={() => setDetail(detail === p.id ? '' : p.id)}>
+                      <button className="ml-button sm" onClick={() => showAlternatives(p)}>
                         看替代源
                       </button>
                     )}
@@ -149,18 +152,16 @@ export function ProviderList({ compact = false }: { compact?: boolean }) {
           ))}
         </div>
       ) : (
-        <InlineAlert actions={[{ label: '刷新', onClick: refresh }]}>尚未取得来源回执</InlineAlert>
+        <div className="line">
+          <small className="grow">尚未取得来源回执</small>
+          <button type="button" className="ml-button sm ghost" onClick={refresh}>
+            刷新
+          </button>
+        </div>
       )}
       {compact && issue && (
         <InlineAlert level="warn" actions={[{ label: '重试', onClick: () => void probe(issue.id) }]}>
           {name(issue)} · {issue.message || '暂不可用'}
-        </InlineAlert>
-      )}
-      {alternatives && (
-        <InlineAlert>
-          {name(alternatives)} ·{' '}
-          {alternatives.fallback_alternatives?.map((id) => SOURCE_NAMES[id] || id).join('、') ||
-            '暂无已配置的替代源'}
         </InlineAlert>
       )}
       {!compact && (

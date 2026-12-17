@@ -7,6 +7,7 @@ import { formatBytes } from '@/utils/format';
 import { useViewQuery } from '@/utils/useViewQuery';
 import { CoverImage } from './CoverImage';
 import { RowsSkeleton } from './Skeleton';
+import { EmptyState } from './ui/EmptyState';
 import { InlineAlert } from './ui/InlineAlert';
 import { InspectorPanel } from './ui/InspectorPanel';
 
@@ -170,14 +171,22 @@ export function AsmrTreeDrawer({ id, active }: { id: string; active: boolean }) 
   );
   if (query.data && !query.data.is_fallback && query.data.groups.some((g) => g.files.length))
     return <Tree key={id} detail={query.data} />;
+  const errMsg = query.error?.message || query.data?.message || '上游暂不可用，未取得有效音轨。';
   return (
     <InspectorPanel title="音声文件树" width={380} onClose={useAppStore.getState().closeAsmrDrawer}>
       {query.loading ? (
         <RowsSkeleton />
       ) : (
-        <InlineAlert level="warn" actions={[{ label: '重试', onClick: query.refresh }]}>
-          {query.error?.message || query.data?.message || '上游暂不可用，未取得有效音轨。'}
-        </InlineAlert>
+        <>
+          <InlineAlert level="warn" actions={[{ label: '重试', onClick: query.refresh }]}>
+            {errMsg}
+          </InlineAlert>
+          <EmptyState
+            title="未取得有效音轨"
+            description={errMsg}
+            action={{ label: '重试', onClick: query.refresh }}
+          />
+        </>
       )}
     </InspectorPanel>
   );

@@ -20,6 +20,7 @@ import { EmptyState } from '@/components/ui/EmptyState';
 import { InlineAlert } from '@/components/ui/InlineAlert';
 import { ProgressBar } from '@/components/ui/ProgressBar';
 import { Select } from '@/components/ui/Select';
+import { Segments } from '@/components/ui/Segments';
 import type { DownloadTask, TaskStatus } from '@/types/api';
 import { formatBytes, formatEta, formatSpeed } from '@/utils/format';
 
@@ -198,11 +199,22 @@ function TransferRow({
           {save_path && <p className="archive-path">{save_path}</p>}
         </details>
       )}
-      {status === 'failed' && (
-        <InlineAlert level="danger" actions={[recovery]}>
-          {[task.error_code, task.error_message].filter(Boolean).join(' · ') || '下载失败'}
-        </InlineAlert>
-      )}
+      {status === 'failed' && (() => {
+        const errText = [task.error_code, task.error_message].filter(Boolean).join(' · ') || '下载失败';
+        return (
+          <>
+            <InlineAlert level="danger" actions={[recovery]}>
+              {errText}
+            </InlineAlert>
+            <div className="transfer-error-note" role="alert">
+              <span className="grow">{errText}</span>
+              <button type="button" className="ml-button sm ghost" onClick={recovery.onClick}>
+                {recovery.label}
+              </button>
+            </div>
+          </>
+        );
+      })()}
     </article>
   );
 }
@@ -368,13 +380,13 @@ export function TransferCenterStage({ active = true }: { active?: boolean }) {
         </label>
       </ConfirmDialog>
       <div className="line transfer-controls">
-        <div className="segments">
+        <Segments variant="pills" ariaLabel="传输任务状态">
           {Object.entries(tabs).map(([name, values]) => (
             <button key={name} aria-pressed={name === status} onClick={() => setStatus(name)}>
               {name} {values.length ? tasks.filter((t) => values.includes(t.status)).length : tasks.length}
             </button>
           ))}
-        </div>
+        </Segments>
         <Select
           size="sm" className="push" ariaLabel="任务分类" value={category} onChange={setCategory}
           options={[

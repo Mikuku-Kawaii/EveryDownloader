@@ -2,6 +2,7 @@ import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'rea
 import { api, connectTaskWebSocket, initApiConnection } from '@/api/client';
 import { RssAddDialog } from '@/components/RssAddDialog';
 import { TorrentDownloadDialog } from '@/components/TorrentDownloadDialog';
+import { UpdateDialog } from '@/components/UpdateDialog';
 import { AppSidebar } from '@/components/shell/AppSidebar';
 import { AppTopbar } from '@/components/shell/AppTopbar';
 import { ClipboardSniffCard } from '@/components/shell/ClipboardSniffCard';
@@ -69,9 +70,14 @@ export function App() {
   const showToast = useAppStore((s) => s.showToast);
   const syncSystemTheme = useAppStore((s) => s.syncSystemTheme);
   const autoCheckUpdates = useAppStore((s) => s.settings.auto_check_updates !== false);
-  const setUpdateInfo = useAppStore((s) => s.setUpdateInfo);
-  const openSettings = useAppStore((s) => s.openSettings);
+  const checkAppUpdate = useAppStore((s) => s.checkAppUpdate);
+  const setUpdateDownload = useAppStore((s) => s.setUpdateDownload);
+  const openUpdateDialog = useAppStore((s) => s.openUpdateDialog);
+  const updateDownloadState = useAppStore((s) => s.updateDownload?.state);
+  const updateDialogOpen = useAppStore((s) => s.updateDialogOpen);
   const autoUpdateCheckedRef = useRef(false);
+  const updateDialogOpenRef = useRef(updateDialogOpen);
+  updateDialogOpenRef.current = updateDialogOpen;
 
   useEffect(() => {
     if (!watchSystemProxy) return;
@@ -172,30 +178,42 @@ export function App() {
 
   useEffect(() => {
     if (!backendOnline || !autoCheckUpdates || autoUpdateCheckedRef.current) return;
-    let disposed = false;
     const timer = window.setTimeout(() => {
       autoUpdateCheckedRef.current = true;
+      void checkAppUpdate({ refresh: false, silent: true, openModalOnAvailable: true });
+    }, 2500);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [backendOnline, autoCheckUpdates, checkAppUpdate]);
+
+  useEffect(() => {
+    const active = updateDownloadState === 'downloading' || updateDownloadState === 'verifying';
+    if (!backendOnline || !active) return;
+    let disposed = false;
+    const timer = window.setInterval(() => {
       void api
-        .checkAppUpdate(false)
-        .then((res) => {
-          if (disposed || !res.ok) return;
-          setUpdateInfo(res);
-          if (res.update_available && res.latest_version) {
-            showToast(`发现新版本 v${res.latest_version}`, 'info', {
-              label: '查看更新',
-              onClick: () => openSettings('general'),
+        .appUpdateStatus()
+        .then((status) => {
+          if (disposed) return;
+          setUpdateDownload(status);
+          if (status.state === 'ready' && !updateDialogOpenRef.current) {
+            const ver = status.version ? `v${status.version} ` : '';
+            showToast(`${ver}安装包已就绪`, 'success', {
+              label: '查看并安装',
+              onClick: openUpdateDialog,
             });
           }
         })
         .catch(() => {
-          // 离线或限流时启动期保持静默，由用户到设置页主动重试。
+          // 下次轮询自动恢复或由用户打开弹窗手动重试。
         });
-    }, 2500);
+    }, 400);
     return () => {
       disposed = true;
-      window.clearTimeout(timer);
+      window.clearInterval(timer);
     };
-  }, [backendOnline, autoCheckUpdates, setUpdateInfo, showToast, openSettings]);
+  }, [backendOnline, updateDownloadState, setUpdateDownload, showToast, openUpdateDialog]);
 
   return (
     <div className="app-shell" data-collapsed={collapsed}>
@@ -214,6 +232,7 @@ export function App() {
       <ClipboardSniffCard />
       <RssAddDialog />
       <TorrentDownloadDialog />
+      <UpdateDialog />
       <ContextMenu />
       <StatusToast />
     </div>

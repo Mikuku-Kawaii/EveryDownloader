@@ -1,6 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
-import { ArrowDownToLine, ExternalLink, RefreshCw, RotateCcw, ShieldCheck } from 'lucide-react';
-import { api, installUpdateMsi } from '@/api/client';
+import { ArrowDownToLine, ExternalLink, RefreshCw, RotateCcw, ShieldCheck, Sparkles } from 'lucide-react';
 import { InlineAlert } from '@/components/ui/InlineAlert';
 import { useAppStore } from '@/store/useAppStore';
 import { formatBytes, formatDateTime, formatSpeed } from '@/utils/format';
@@ -13,104 +11,16 @@ export function UpdateCard() {
   const autoCheck = useAppStore((s) => s.settings.auto_check_updates !== false);
   const updateInfo = useAppStore((s) => s.updateInfo);
   const updateDownload = useAppStore((s) => s.updateDownload);
-  const { setUpdateInfo, setUpdateDownload, toggleAutoCheckUpdates, systemOpen, showToast } =
-    useAppStore.getState();
-
-  const [checking, setChecking] = useState(false);
-  const [installing, setInstalling] = useState(false);
-  const pollRef = useRef<number | undefined>(undefined);
-
-  const stopPolling = () => {
-    if (pollRef.current !== undefined) {
-      window.clearInterval(pollRef.current);
-      pollRef.current = undefined;
-    }
-  };
-
-  useEffect(() => {
-    const syncOnce = async () => {
-      try {
-        const status = await api.appUpdateStatus();
-        setUpdateDownload(status);
-        if (!['downloading', 'verifying'].includes(status.state)) {
-          stopPolling();
-        }
-      } catch {
-        stopPolling();
-      }
-    };
-
-    const active = updateDownload?.state === 'downloading' || updateDownload?.state === 'verifying';
-    if (active && pollRef.current === undefined) {
-      pollRef.current = window.setInterval(() => {
-        void syncOnce();
-      }, 400);
-    } else if (!active) {
-      stopPolling();
-    }
-    return stopPolling;
-  }, [updateDownload?.state, setUpdateDownload]);
-
-  async function handleCheck() {
-    setChecking(true);
-    try {
-      const res = await api.checkAppUpdate(true);
-      setUpdateInfo(res);
-      if (res.downloaded_path && (!updateDownload || updateDownload.state === 'idle')) {
-        setUpdateDownload({
-          state: 'ready',
-          version: res.latest_version,
-          asset_name: res.asset_name,
-          downloaded_bytes: res.asset_size ?? 0,
-          total_bytes: res.asset_size ?? 0,
-          progress: 100,
-          speed_bps: 0,
-          file_path: res.downloaded_path,
-          sha256_verified: Boolean(res.sha256),
-          message: '安装包已就绪，点击「立即安装并重启」即可完成更新',
-        });
-      }
-      if (!res.ok) {
-        showToast(res.message, 'warn');
-      } else if (res.update_available && res.latest_version) {
-        showToast(`发现新版本 v${res.latest_version}`, 'info');
-      } else {
-        showToast(res.message, 'success');
-      }
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : '检查更新失败', 'error');
-    } finally {
-      setChecking(false);
-    }
-  }
-
-  async function handleDownload() {
-    try {
-      const state = await api.downloadAppUpdate();
-      setUpdateDownload(state);
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : '启动更新下载失败', 'error');
-    }
-  }
-
-  async function handleInstall() {
-    const msiPath = updateDownload?.file_path || updateInfo?.downloaded_path;
-    if (!msiPath) return;
-    setInstalling(true);
-    try {
-      const handledByTauri = await installUpdateMsi(msiPath);
-      if (handledByTauri) {
-        showToast('正在启动安装向导，应用将自动退出以完成更新…', 'success');
-        return;
-      }
-      const res = await api.installAppUpdate();
-      showToast(res.message, res.ok ? 'success' : 'warn');
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : '启动安装程序失败', 'error');
-    } finally {
-      setInstalling(false);
-    }
-  }
+  const checking = useAppStore((s) => s.updateChecking);
+  const installing = useAppStore((s) => s.updateInstalling);
+  const {
+    checkAppUpdate,
+    startAppUpdateDownload,
+    installAppUpdateNow,
+    openUpdateDialog,
+    toggleAutoCheckUpdates,
+    systemOpen,
+  } = useAppStore.getState();
 
   const downloadState = updateDownload?.state ?? (updateInfo?.downloaded_path ? 'ready' : 'idle');
   const isDownloading = downloadState === 'downloading' || downloadState === 'verifying';
@@ -137,6 +47,12 @@ export function UpdateCard() {
           {statusBadge && <span className={`badge ${statusBadge.cls}`}>{statusBadge.text}</span>}
         </div>
         <div className="line">
+          {updateInfo?.update_available && (
+            <button type="button" className="ml-button sm" onClick={openUpdateDialog}>
+              <Sparkles />
+              更新详情
+            </button>
+          )}
           <button
             type="button"
             className="ml-button sm"
@@ -145,7 +61,12 @@ export function UpdateCard() {
             <ExternalLink />
             GitHub 仓库
           </button>
-          <button type="button" className="ml-button sm" disabled={checking || isDownloading} onClick={() => void handleCheck()}>
+          <button
+            type="button"
+            className="ml-button sm"
+            disabled={checking || isDownloading}
+            onClick={() => void checkAppUpdate({ refresh: true, silent: false, openModalOnAvailable: true })}
+          >
             <RefreshCw className={checking ? 'spin' : undefined} />
             {checking ? '正在检查…' : '检查更新'}
           </button>
@@ -153,13 +74,21 @@ export function UpdateCard() {
       </div>
 
       {updateInfo && !updateInfo.ok && (
-        <InlineAlert level="warn" actions={[{ label: '重试', onClick: () => void handleCheck() }]}>
+        <InlineAlert
+          level="warn"
+          actions={[
+            {
+              label: '重试',
+              onClick: () => void checkAppUpdate({ refresh: true, silent: false, openModalOnAvailable: true }),
+            },
+          ]}
+        >
           {updateInfo.message}
         </InlineAlert>
       )}
 
       {updateDownload?.state === 'error' && (
-        <InlineAlert level="warn" actions={[{ label: '重试下载', onClick: () => void handleDownload() }]}>
+        <InlineAlert level="warn" actions={[{ label: '重试下载', onClick: () => void startAppUpdateDownload() }]}>
           {updateDownload.message}
         </InlineAlert>
       )}
@@ -178,9 +107,7 @@ export function UpdateCard() {
             )}
           </div>
 
-          {updateInfo.release_notes && (
-            <pre className="update-release-notes">{updateInfo.release_notes}</pre>
-          )}
+          {updateInfo.release_notes && <pre className="update-release-notes">{updateInfo.release_notes}</pre>}
 
           {isDownloading && updateDownload && (
             <div className="stack-sm">
@@ -205,7 +132,7 @@ export function UpdateCard() {
                   type="button"
                   className="ml-button primary sm"
                   disabled={installing}
-                  onClick={() => void handleInstall()}
+                  onClick={() => void installAppUpdateNow()}
                 >
                   <RotateCcw />
                   {installing ? '正在启动安装程序…' : '立即安装并重启'}
@@ -221,7 +148,7 @@ export function UpdateCard() {
                 type="button"
                 className="ml-button primary sm"
                 disabled={isDownloading}
-                onClick={() => void handleDownload()}
+                onClick={() => void startAppUpdateDownload()}
               >
                 <ArrowDownToLine />
                 {isDownloading ? '正在下载安装包…' : downloadState === 'error' ? '重新下载更新' : '下载更新'}

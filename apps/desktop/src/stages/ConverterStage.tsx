@@ -7,6 +7,7 @@ import { EmptyState } from '@/components/ui/EmptyState';
 import { InlineAlert } from '@/components/ui/InlineAlert';
 import { ProgressBar } from '@/components/ui/ProgressBar';
 import { Select } from '@/components/ui/Select';
+import { Segments } from '@/components/ui/Segments';
 import { useAppStore } from '@/store/useAppStore';
 import type { ConvertPreset, ConvertPresetsResponse, MediaProbeResult } from '@/types/api';
 import { formatBytes } from '@/utils/format';
@@ -561,7 +562,7 @@ export function ConverterStage({ active = true }: { active?: boolean }) {
                     <span className="grow" style={{ fontSize: 12, color: 'var(--sub)' }}>
                       画质档位
                     </span>
-                    <div className="segments">
+                    <Segments variant="pills" ariaLabel="画质档位">
                       {(
                         [
                           ['high', '高画质'],
@@ -573,7 +574,7 @@ export function ConverterStage({ active = true }: { active?: boolean }) {
                           {text}
                         </button>
                       ))}
-                    </div>
+                    </Segments>
                   </div>
                 </div>
               </details>

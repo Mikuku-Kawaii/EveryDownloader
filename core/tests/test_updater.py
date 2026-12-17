@@ -45,24 +45,24 @@ async def open_api(app):
 
 def test_semver_parsing_and_comparison() -> None:
     """验证版本号规范化、预发布比较与新版本判定。"""
-    assert __version__ == "1.1.0"
+    assert __version__ == "1.1.1"
     assert normalize_version_tag(" v1.2.3 ") == "1.2.3"
-    assert parse_version("v1.1.0") > parse_version("1.1.0-rc.1")
-    assert is_newer_version("v1.1.1", "1.1.0") is True
-    assert is_newer_version("1.2.0", "1.1.0") is True
-    assert is_newer_version("v1.1.0", "1.1.0") is False
-    assert is_newer_version("1.0.1", "1.1.0") is False
-    assert is_newer_version("1.1.0-beta.2", "1.1.0") is False
-    assert is_newer_version("invalid-tag", "1.1.0") is False
+    assert parse_version("v1.1.1") > parse_version("1.1.1-rc.1")
+    assert is_newer_version("v1.1.2", "1.1.1") is True
+    assert is_newer_version("1.2.0", "1.1.1") is True
+    assert is_newer_version("v1.1.1", "1.1.1") is False
+    assert is_newer_version("1.1.0", "1.1.1") is False
+    assert is_newer_version("1.1.1-beta.2", "1.1.1") is False
+    assert is_newer_version("invalid-tag", "1.1.1") is False
 
 
 @pytest.mark.asyncio
 async def test_health_version_and_auto_check_setting_roundtrip(config: Settings) -> None:
-    """健康检查返回 1.1.0，auto_check_updates 设置可正确读写。"""
+    """健康检查返回 1.1.1，auto_check_updates 设置可正确读写。"""
     async with open_api(create_app(config)) as api:
         health = await api.get("/api/health")
         assert health.status_code == 200
-        assert health.json()["version"] == "1.1.0"
+        assert health.json()["version"] == "1.1.1"
 
         current = (await api.get("/api/settings")).json()
         assert current["auto_check_updates"] is True
@@ -117,7 +117,7 @@ async def test_update_check_available_up_to_date_and_offline(config: Settings) -
             body = res.json()
             assert body["ok"] is True
             assert body["status"] == "available"
-            assert body["current_version"] == "1.1.0"
+            assert body["current_version"] == "1.1.1"
             assert body["latest_version"] == "1.2.0"
             assert body["update_available"] is True
             assert body["asset_name"] == msi_name

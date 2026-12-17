@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { api, ApiError } from '@/api/client';
+import { api, ApiError, installUpdateMsi } from '@/api/client';
 import { clearAllViewCache, viewGeneration } from '@/utils/viewCache';
 import type {
   AccentName,
@@ -83,11 +83,21 @@ export interface ContextMenuState {
   items: (UiAction & { disabled?: boolean; danger?: boolean })[];
 }
 
+export interface ToastOptions {
+  key?: string;
+  action?: UiAction;
+  actions?: UiAction[];
+  durationMs?: number;
+}
+
 export interface ToastState {
   id: number;
+  key?: string;
   message: string;
   level: 'info' | 'success' | 'warn' | 'error';
   action?: UiAction;
+  actions?: UiAction[];
+  durationMs?: number;
 }
 
 export type SettingsSectionKey = 'general' | 'network' | 'engines' | 'integrations' | 'cloud';
@@ -134,10 +144,24 @@ interface AppState {
   appVersion: string;
   updateInfo: AppUpdateCheckResponse | null;
   updateDownload: AppUpdateDownloadState | null;
+  updateDialogOpen: boolean;
+  updateChecking: boolean;
+  updateInstalling: boolean;
+  dismissedUpdateVersion: string | null;
   systemProxyAddress: string | null;
   setSystemProxyAddress: (address: string) => void;
   setUpdateInfo: (info: AppUpdateCheckResponse | null) => void;
   setUpdateDownload: (state: AppUpdateDownloadState | null) => void;
+  openUpdateDialog: () => void;
+  closeUpdateDialog: () => void;
+  dismissUpdateVersion: (version: string) => void;
+  checkAppUpdate: (opts?: {
+    refresh?: boolean;
+    silent?: boolean;
+    openModalOnAvailable?: boolean;
+  }) => Promise<AppUpdateCheckResponse | null>;
+  startAppUpdateDownload: () => Promise<void>;
+  installAppUpdateNow: () => Promise<void>;
   engines: EngineStatus[];
 
   asmrWorkId: string | null;
@@ -237,7 +261,11 @@ interface AppState {
   toggleClipboardSniff: () => Promise<void>;
   toggleAutoCheckUpdates: () => Promise<void>;
 
-  showToast: (message: string, level?: ToastState['level'], action?: UiAction) => void;
+  showToast: (
+    message: string,
+    level?: ToastState['level'],
+    actionOrOpts?: UiAction | ToastOptions,
+  ) => void;
   hideToast: (id: number) => void;
 }
 
@@ -245,6 +273,27 @@ let toastSeq = 0;
 let providerRequest = 0;
 const DELETED_TOMBSTONE_MS = 15_000;
 const deletedTaskTombstones = new Map<string, number>();
+const DISMISSED_UPDATE_KEY = 'ed-dismissed-update-version';
+
+function readDismissedUpdateVersion(): string | null {
+  try {
+    return window.localStorage.getItem(DISMISSED_UPDATE_KEY) || null;
+  } catch {
+    return null;
+  }
+}
+
+function writeDismissedUpdateVersion(version: string | null): void {
+  try {
+    if (version) {
+      window.localStorage.setItem(DISMISSED_UPDATE_KEY, version);
+    } else {
+      window.localStorage.removeItem(DISMISSED_UPDATE_KEY);
+    }
+  } catch {
+    // 隐私模式或受限环境忽略本地持久化异常。
+  }
+}
 
 function markTasksDeleted(ids: string[]) {
   const expiresAt = Date.now() + DELETED_TOMBSTONE_MS;
@@ -341,9 +390,13 @@ export const useAppStore = create<AppState>((set, get) => ({
   rssList: [],
 
   settings: DEFAULT_SETTINGS,
-  appVersion: '1.1.0',
+  appVersion: '1.1.1',
   updateInfo: null,
   updateDownload: null,
+  updateDialogOpen: false,
+  updateChecking: false,
+  updateInstalling: false,
+  dismissedUpdateVersion: readDismissedUpdateVersion(),
   systemProxyAddress: null,
   setSystemProxyAddress: (address) => {
     const { systemProxyAddress, settings } = get();
@@ -354,6 +407,92 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
   setUpdateInfo: (updateInfo) => set({ updateInfo }),
   setUpdateDownload: (updateDownload) => set({ updateDownload }),
+  openUpdateDialog: () => set({ updateDialogOpen: true }),
+  closeUpdateDialog: () => set({ updateDialogOpen: false }),
+  dismissUpdateVersion: (version) => {
+    writeDismissedUpdateVersion(version);
+    set({ dismissedUpdateVersion: version, updateDialogOpen: false });
+    get().showToast(`已跳过 v${version} 的自动弹窗提醒，仍可在设置页随时检查更新`);
+  },
+  checkAppUpdate: async (opts) => {
+    const refresh = opts?.refresh ?? false;
+    const silent = opts?.silent ?? false;
+    const openModalOnAvailable = opts?.openModalOnAvailable ?? false;
+    set({ updateChecking: true });
+    try {
+      const res = await api.checkAppUpdate(refresh);
+      set({ updateInfo: res });
+      const prevDownload = get().updateDownload;
+      if (res.downloaded_path && (!prevDownload || prevDownload.state === 'idle')) {
+        set({
+          updateDownload: {
+            state: 'ready',
+            version: res.latest_version,
+            asset_name: res.asset_name,
+            downloaded_bytes: res.asset_size ?? 0,
+            total_bytes: res.asset_size ?? 0,
+            progress: 100,
+            speed_bps: 0,
+            file_path: res.downloaded_path,
+            sha256_verified: Boolean(res.sha256),
+            message: '安装包已就绪，点击「立即安装并重启」即可完成更新',
+          },
+        });
+      }
+      if (res.ok && res.update_available && res.latest_version) {
+        const dismissed = get().dismissedUpdateVersion ?? readDismissedUpdateVersion();
+        const shouldOpenModal = openModalOnAvailable && (!silent || dismissed !== res.latest_version);
+        if (shouldOpenModal) {
+          set({ updateDialogOpen: true });
+        } else if (!silent) {
+          get().showToast(`发现新版本 v${res.latest_version}`, 'info', {
+            label: '查看更新',
+            onClick: () => get().openUpdateDialog(),
+          });
+        }
+      } else if (!silent) {
+        if (!res.ok) {
+          get().showToast(res.message, 'warn');
+        } else {
+          get().showToast(res.message, 'success');
+        }
+      }
+      return res;
+    } catch (err) {
+      if (!silent) {
+        get().showToast(err instanceof Error ? err.message : '检查更新失败', 'error');
+      }
+      return null;
+    } finally {
+      set({ updateChecking: false });
+    }
+  },
+  startAppUpdateDownload: async () => {
+    try {
+      const state = await api.downloadAppUpdate();
+      set({ updateDownload: state });
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : '启动更新下载失败', 'error');
+    }
+  },
+  installAppUpdateNow: async () => {
+    const msiPath = get().updateDownload?.file_path || get().updateInfo?.downloaded_path;
+    if (!msiPath) return;
+    set({ updateInstalling: true });
+    try {
+      const handledByTauri = await installUpdateMsi(msiPath);
+      if (handledByTauri) {
+        get().showToast('正在启动安装向导，应用将自动退出以完成更新…', 'success');
+        return;
+      }
+      const res = await api.installAppUpdate();
+      get().showToast(res.message, res.ok ? 'success' : 'warn');
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : '启动安装程序失败', 'error');
+    } finally {
+      set({ updateInstalling: false });
+    }
+  },
   engines: [],
 
   asmrWorkId: null,
@@ -667,7 +806,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       applyAccentPreference(settings.accent);
       set({
         backendOnline: true,
-        appVersion: health.version || '1.1.0',
+        appVersion: health.version || '1.1.1',
         settings,
         themePref: settings.theme,
         resolvedTheme: resolved,
@@ -969,9 +1108,27 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
-  showToast: (message, level = 'info', action) => {
-    const toast = { id: ++toastSeq, message, level, action };
-    set((s) => ({ toasts: [...s.toasts, toast] }));
+  showToast: (message, level = 'info', actionOrOpts) => {
+    const clean = message.trim();
+    if (!clean) return;
+    const opts: ToastOptions =
+      actionOrOpts && 'label' in actionOrOpts && 'onClick' in actionOrOpts
+        ? { action: actionOrOpts, actions: [actionOrOpts] }
+        : (actionOrOpts ?? {});
+    const actions = opts.actions?.length ? opts.actions : opts.action ? [opts.action] : undefined;
+    const dedupeKey = opts.key || `${level}:${clean}`;
+    const toast: ToastState = {
+      id: ++toastSeq,
+      key: dedupeKey,
+      message: clean,
+      level,
+      action: actions?.[0],
+      actions,
+      durationMs: opts.durationMs,
+    };
+    set((s) => ({
+      toasts: [...s.toasts.filter((item) => (item.key || `${item.level}:${item.message}`) !== dedupeKey), toast].slice(-4),
+    }));
   },
   hideToast: (id) => set((s) => ({ toasts: s.toasts.filter((item) => item.id !== id) })),
 }));

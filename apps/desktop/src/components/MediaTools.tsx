@@ -74,15 +74,22 @@ export function SourcePicker({
 export function QueryNotice({ query, empty }: { query: ReturnType<typeof useMediaSearch>; empty: boolean }) {
   const issue =
     query.error?.message || sourceFailure(query.data) || (query.data?.is_fallback ? '正在展示离线快照' : '');
-  if (issue)
-    return (
-      <InlineAlert level={empty ? 'danger' : 'warn'} actions={[{ label: '重试', onClick: query.refresh }]}>
-        {issue}
-      </InlineAlert>
-    );
-  return empty && !query.loading ? (
-    <EmptyState title="没有匹配的资源" description="请调整关键词或放宽筛选条件。" />
-  ) : null;
+  return (
+    <>
+      {issue && (
+        <InlineAlert level={empty ? 'danger' : 'warn'} actions={[{ label: '重试', onClick: query.refresh }]}>
+          {issue}
+        </InlineAlert>
+      )}
+      {empty && !query.loading && (
+        <EmptyState
+          title="没有匹配的资源"
+          description={issue || '请调整关键词或放宽筛选条件。'}
+          action={issue ? { label: '重试', onClick: query.refresh } : undefined}
+        />
+      )}
+    </>
+  );
 }
 
 export function Tags({ tags }: { tags: string[] }) {
