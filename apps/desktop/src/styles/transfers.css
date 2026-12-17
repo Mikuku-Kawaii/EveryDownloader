@@ -112,6 +112,18 @@
   padding-top: 8px;
   overflow-wrap: anywhere;
 }
+.transfer-error-note {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--coral);
+}
+.transfer-error-note > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
 @media (width < 1150px) {
   .transfer-overview > * {
     padding-inline: 10px;
@@ -123,7 +135,7 @@
     display: none;
   }
   .transfer-controls .segments button {
-    padding-inline: 4px;
+    padding-inline: 10px;
   }
   .transfer-controls {
     gap: 5px;

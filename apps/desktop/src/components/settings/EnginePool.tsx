@@ -2,7 +2,6 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { Download, RefreshCw, Settings2 } from 'lucide-react';
 import { useAppStore } from '@/store/useAppStore';
 import { ProviderList } from '@/components/ProviderList';
-import { InlineAlert } from '@/components/ui/InlineAlert';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { SecretField, TextField, type FormState } from './Fields';
 
@@ -21,7 +20,6 @@ export function EnginePool({ form, detect }: { form: FormState; detect: ReactNod
   } = useAppStore.getState();
   const [name, edit] = useState('');
   const [busy, setBusy] = useState('');
-  const [feedback, setFeedback] = useState<{ connected: boolean; message: string }>();
   const current = engines.find((e) => e.name === name);
   useEffect(() => {
     void refreshEngines();
@@ -69,7 +67,6 @@ export function EnginePool({ form, detect }: { form: FormState; detect: ReactNod
           Object.keys(patch).map((k) => [k, useAppStore.getState().settings[k as keyof typeof d]]),
         ),
       );
-    setFeedback(res);
   }
   return (
     <>
@@ -121,7 +118,6 @@ export function EnginePool({ form, detect }: { form: FormState; detect: ReactNod
                   aria-expanded={name === e.name}
                   className="ml-button sm"
                   onClick={() => {
-                    setFeedback(undefined);
                     edit(name === e.name ? '' : e.name);
                   }}
                 >
@@ -196,9 +192,6 @@ export function EnginePool({ form, detect }: { form: FormState; detect: ReactNod
               保存并测试连通
             </button>
           </div>
-          {feedback && (
-            <InlineAlert level={feedback.connected ? 'success' : 'warn'}>{feedback.message}</InlineAlert>
-          )}
         </section>
       )}
       <ProviderList />

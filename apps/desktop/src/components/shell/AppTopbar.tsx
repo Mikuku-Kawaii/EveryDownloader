@@ -4,7 +4,6 @@ import appIcon from '@/assets/app-icon.svg';
 import { isWindowMaximized, windowAction } from '@/api/client';
 import { useAppStore } from '@/store/useAppStore';
 import { OmniSearch } from './OmniSearch';
-import { stages } from './navigation';
 
 function QuickCreate() {
   const [open, setOpen] = useState(false);
@@ -94,7 +93,6 @@ function ProxySwitch() {
 }
 
 export function AppTopbar() {
-  const stage = useAppStore((s) => s.activeStage);
   const collapsed = useAppStore((s) => s.sidebarCollapsed);
   const collapse = useAppStore((s) => s.setSidebarCollapsed);
   const dark = useAppStore((s) => s.resolvedTheme === 'dark');
@@ -121,8 +119,6 @@ export function AppTopbar() {
       >
         <PanelLeft />
       </button>
-      <span className="topbar-sep" aria-hidden="true" />
-      <h1 data-tauri-drag-region>{stages[stage].title}</h1>
     </div>
     <OmniSearch />
     <div className="topbar-tools">

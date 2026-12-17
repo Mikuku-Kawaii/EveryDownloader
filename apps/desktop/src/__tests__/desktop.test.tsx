@@ -34,31 +34,81 @@ it('默认深色樱粉，品牌使用应用图标，活动卡只在其他页面�
   expect(screen.queryByLabelText('查看活动传输')).toBeNull();
 });
 
-it('模态框内的通知进入顶层，悬停可以暂停并手动关闭，内联提示可以恢复', () => {
+it('模态框内的通知进入顶层，悬停可暂停并自动关闭，原内联提示转为自动通知且无通栏占位', async () => {
   vi.useFakeTimers();
-  const recover = vi.fn();
-  render(
-    <>
-      <dialog>
-        <InlineAlert level="danger" actions={[{ label: '复测', onClick: recover }]}>
-          来源异常
-        </InlineAlert>
-      </dialog>
-      <StatusToast />
-    </>,
-  );
-  const dialog = document.querySelector('dialog')!;
-  dialog.showModal();
-  act(() => initial.showToast('操作已完成'));
-  const item = within(dialog).getByRole('status');
-  expect(item.parentElement).toHaveAttribute('popover', 'manual');
-  expect(item.parentElement).toHaveAttribute('data-open');
-  fireEvent.mouseEnter(item);
-  act(() => vi.advanceTimersByTime(9000));
-  fireEvent.click(within(item).getByLabelText('关闭通知'));
-  expect(item).not.toBeInTheDocument();
-  fireEvent.click(screen.getByText('复测'));
-  expect(recover).toHaveBeenCalledOnce();
+  try {
+    const recover = vi.fn();
+    const { container } = render(
+      <>
+        <dialog>
+          <InlineAlert level="danger" actions={[{ label: '复测', onClick: recover }]}>
+            来源异常
+          </InlineAlert>
+        </dialog>
+        <StatusToast />
+      </>,
+    );
+    expect(container.querySelector('.inline-alert')).toBeNull();
+    const dialog = document.querySelector('dialog')!;
+    await act(async () => {
+      dialog.showModal();
+      initial.showToast('操作已完成');
+      await Promise.resolve();
+    });
+    const alertToast = within(dialog).getByRole('alert');
+    const statusToast = within(dialog).getByRole('status');
+    expect(statusToast.parentElement).toHaveAttribute('popover', 'manual');
+    expect(statusToast.parentElement).toHaveAttribute('data-open');
+    fireEvent.mouseEnter(alertToast);
+    act(() => vi.advanceTimersByTime(4500));
+    expect(within(dialog).queryByText('操作已完成')).toBeNull();
+    expect(alertToast).toBeInTheDocument();
+    fireEvent.click(within(alertToast).getByText('复测'));
+    expect(recover).toHaveBeenCalledOnce();
+    expect(within(dialog).queryByRole('alert')).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('隐藏标签页不提前触发通知，同文案通知自动去重并在到期后消失', async () => {
+  vi.useFakeTimers();
+  try {
+    const { rerender } = render(
+      <>
+        <div hidden>
+          <InlineAlert level="warn">后台服务暂未就绪</InlineAlert>
+        </div>
+        <StatusToast />
+      </>,
+    );
+    expect(useAppStore.getState().toasts).toHaveLength(0);
+
+    await act(async () => {
+      rerender(
+        <>
+          <div>
+            <InlineAlert level="warn">后台服务暂未就绪</InlineAlert>
+          </div>
+          <StatusToast />
+        </>,
+      );
+      await Promise.resolve();
+    });
+    expect(screen.getByText('后台服务暂未就绪')).toBeVisible();
+
+    act(() => {
+      initial.showToast('重复提示', 'info');
+      initial.showToast('重复提示', 'info');
+    });
+    expect(screen.getAllByText('重复提示')).toHaveLength(1);
+
+    act(() => vi.advanceTimersByTime(6500));
+    expect(screen.queryByText('后台服务暂未就绪')).toBeNull();
+    expect(screen.queryByText('重复提示')).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it('同步原生托盘的五个事件，快速变速时仅提交最终提示', async () => {

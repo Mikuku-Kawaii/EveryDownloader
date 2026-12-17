@@ -192,37 +192,199 @@ button.grow {
   margin-left: auto;
 }
 .segments {
+  position: relative;
+  isolation: isolate;
   display: inline-flex;
   width: fit-content;
   max-width: 100%;
   align-self: flex-start;
-  gap: 2px;
-  padding: 3px;
-  border-radius: 10px;
-  background: var(--seg-track-bg);
+  background: transparent;
   border: 0;
-  box-shadow: inset 0 1px 2px var(--line);
+  padding: 0;
+  box-shadow: none;
 }
-.stage-toolbar .segments,
+.segments-pill {
+  --seg-x: 0px;
+  --seg-y: 0px;
+  --seg-w: 0px;
+  --seg-h: 0px;
+  position: absolute;
+  z-index: 0;
+  pointer-events: none;
+  opacity: 0;
+}
+.segments[data-indicator='ready'] > .segments-pill {
+  opacity: 1;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .segments[data-animate='true']:not([data-instant='true']) > .segments-pill {
+    transition:
+      transform 240ms var(--ease),
+      width 240ms var(--ease),
+      height 240ms var(--ease);
+  }
+}
+@media (forced-colors: active) {
+  .segments-pill {
+    display: none;
+  }
+}
 .line > .segments {
   align-self: center;
 }
 .segments button {
-  border: 0;
-  font-size: 12px;
-  min-height: 26px;
+  position: relative;
+  z-index: 1;
+  border: 1px solid transparent;
+  background: transparent;
   flex: none;
-  padding: 4px 11px;
-  border-radius: 7px;
   white-space: nowrap;
-  color: var(--sub);
   font-weight: 500;
   transition:
     transform var(--dur-instant) var(--ease),
     background-color var(--dur-fast) var(--ease),
-    color var(--dur-fast) var(--ease),
-    box-shadow var(--dur-fast) var(--ease);
+    border-color var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease);
 }
+
+/* 顶栏与抽屉顶部：无外框底部滑动下划线标签页 */
+.segments[data-variant='tabs'] {
+  gap: 2px;
+  align-items: stretch;
+  height: 38px;
+  border-bottom: 1px solid var(--line);
+}
+.inspector-body .segments[data-variant='tabs'] {
+  width: 100%;
+}
+.stage-toolbar .segments[data-variant='tabs'] {
+  height: 100%;
+  align-self: stretch;
+  border-bottom: 0;
+}
+.segments[data-variant='tabs'] button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 100%;
+  min-height: 36px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 0;
+  font-size: 13px;
+  color: var(--mute);
+}
+.segments[data-variant='tabs'] button::before {
+  content: '';
+  position: absolute;
+  inset: 7px 3px;
+  border-radius: 7px;
+  background: var(--chip-bg);
+  opacity: 0;
+  z-index: -1;
+  transition: opacity var(--dur-fast) var(--ease);
+}
+.segments[data-variant='tabs'] button:hover {
+  color: var(--ink);
+}
+.segments[data-variant='tabs'] button:hover:not([aria-pressed='true'])::before {
+  opacity: 1;
+}
+.segments[data-variant='tabs'] button[aria-pressed='true'] {
+  color: var(--ink);
+  font-weight: 600;
+}
+.segments[data-variant='tabs'] > .segments-pill {
+  top: auto;
+  bottom: 0;
+  left: 0;
+  height: 2px;
+  width: max(16px, calc(var(--seg-w) - 18px));
+  transform: translate3d(calc(var(--seg-x) + 9px), 0, 0);
+  border: 0;
+  border-radius: 2px 2px 0 0;
+  background: var(--accent);
+  box-shadow: 0 -1px 8px color-mix(in srgb, var(--accent) 44%, transparent);
+}
+.segments[data-variant='tabs']:not([data-indicator='ready']) button[aria-pressed='true'] {
+  box-shadow: inset 0 -2px 0 var(--accent);
+}
+.segments[data-variant='tabs'] button:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 2px var(--focus-glow);
+  border-radius: 7px;
+}
+
+/* 行内及副筛选：无外框樱粉柔光胶囊组 */
+.segments[data-variant='pills'] {
+  gap: 6px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+:is(.stage-toolbar, .transfer-controls) .segments[data-variant='pills'] {
+  flex-wrap: nowrap;
+  align-self: center;
+}
+.segments[data-variant='pills'] button {
+  min-height: 30px;
+  padding: 4px 13px;
+  border-radius: var(--pill);
+  font-size: 12.5px;
+  color: var(--sub);
+  background: color-mix(in srgb, var(--l3) 45%, transparent);
+  border-color: var(--line);
+}
+.segments[data-variant='pills'] button:hover:not([aria-pressed='true']) {
+  color: var(--ink);
+  background: var(--chip-bg);
+  border-color: var(--control-edge);
+}
+.segments[data-variant='pills'] button:active {
+  transform: scale(0.97);
+}
+.segments[data-variant='pills'].days {
+  gap: 2px;
+}
+.segments[data-variant='pills'].days button {
+  min-height: 26px;
+  padding: 2px 9px;
+  font-size: 12px;
+  background: transparent;
+  border-color: transparent;
+  color: var(--mute);
+}
+.segments[data-variant='pills'].days button:hover:not([aria-pressed='true']) {
+  background: var(--chip-bg);
+  border-color: transparent;
+  color: var(--ink);
+}
+.segments[data-variant='pills'] button[aria-pressed='true'] {
+  color: var(--accent-text);
+  font-weight: 600;
+  background: transparent;
+  border-color: transparent;
+}
+.segments[data-variant='pills'] > .segments-pill {
+  top: 0;
+  left: 0;
+  width: var(--seg-w);
+  height: var(--seg-h);
+  transform: translate3d(var(--seg-x), var(--seg-y), 0);
+  border-radius: var(--pill);
+  background: var(--seg-pill-bg);
+  border: 1px solid var(--seg-pill-border);
+  box-shadow: var(--seg-pill-shadow);
+}
+.segments[data-variant='pills']:not([data-indicator='ready']) button[aria-pressed='true'] {
+  background: var(--seg-pill-bg);
+  border-color: var(--seg-pill-border);
+  box-shadow: var(--seg-pill-shadow);
+}
+.segments[data-variant='pills'] button:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--focus-glow);
+}
+
 .chips {
   gap: 6px;
 }
@@ -245,10 +407,6 @@ button.grow {
     color var(--dur-fast) var(--ease),
     box-shadow var(--dur-fast) var(--ease);
 }
-.segments button:hover {
-  background: var(--chip-bg);
-  color: var(--ink);
-}
 .chips button:hover,
 .source-chip:hover {
   background: var(--chip-hover);
@@ -258,19 +416,9 @@ button.grow {
   background: var(--hover);
   color: var(--ink);
 }
-:is(.segments, .chips) button:active,
+.chips button:active,
 .source-chip:active {
   transform: scale(0.97);
-}
-.segments button[aria-pressed='true'] {
-  color: var(--ink);
-  background: var(--seg-active-bg);
-  font-weight: 600;
-  box-shadow: var(--seg-active-shadow);
-}
-.segments button:focus-visible {
-  outline: none;
-  box-shadow: 0 0 0 2px var(--focus-glow);
 }
 .chips button[aria-pressed='true'] {
   color: var(--on-accent);
@@ -438,13 +586,14 @@ nav.inline-switch {
   border-top: 1px solid var(--line);
 }
 .choice {
-  border: 1px solid var(--line);
-  padding: 12px;
-  border-radius: 10px;
+  border: 1px solid var(--edge);
+  padding: 12px 13px;
+  border-radius: 11px;
   display: flex;
   align-items: center;
   gap: 10px;
   background: var(--l2);
+  box-shadow: inset 0 1px 0 var(--surface-sheen);
   cursor: pointer;
   transition:
     transform var(--dur-instant) var(--ease),
@@ -453,7 +602,7 @@ nav.inline-switch {
     box-shadow var(--dur-fast) var(--ease);
 }
 .choice:hover {
-  border-color: var(--control-edge);
+  border-color: var(--control-edge-hover);
   background: var(--l3);
 }
 .choice:active {
@@ -461,8 +610,8 @@ nav.inline-switch {
 }
 .choice:has(:checked) {
   background: color-mix(in srgb, var(--accent) 10%, var(--l3));
-  border-color: color-mix(in srgb, var(--accent) 34%, transparent);
-  box-shadow: 0 2px 10px -4px color-mix(in srgb, var(--accent) 26%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 42%, transparent);
+  box-shadow: inset 0 1px 0 var(--surface-sheen), 0 2px 10px -4px color-mix(in srgb, var(--accent) 26%, transparent);
 }
 .switch-line {
   justify-content: space-between;
@@ -975,8 +1124,13 @@ nav.inline-switch {
     padding-inline: 10px;
     gap: 5px;
   }
-  .stage-toolbar .segments button {
-    padding-inline: 5px;
+  .stage-toolbar .segments[data-variant='tabs'] button {
+    padding-inline: 8px;
+    font-size: 12.5px;
+  }
+  .stage-toolbar .segments[data-variant='tabs'] > .segments-pill {
+    width: max(14px, calc(var(--seg-w) - 12px));
+    transform: translate3d(calc(var(--seg-x) + 6px), 0, 0);
   }
   .audio-tools .soul {
     display: none;
@@ -1001,6 +1155,13 @@ nav.inline-switch {
     padding-block: 6px;
     flex-wrap: wrap;
     row-gap: 6px;
+  }
+  .stage-toolbar .segments[data-variant='tabs'] {
+    height: 34px;
+    border-bottom: 1px solid var(--line);
+  }
+  .stage-toolbar .segments[data-variant='tabs'] button {
+    min-height: 34px;
   }
   .stage-toolbar .segments:first-child { max-width: 100%; overflow: auto; scrollbar-width: none; }
 }

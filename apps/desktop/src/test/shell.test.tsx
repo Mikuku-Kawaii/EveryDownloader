@@ -19,12 +19,17 @@ beforeEach(() => {
 });
 
 describe('桌面外壳', () => {
-  it('在八页间切换并保持同一搜索框，快捷键可达', () => {
-    render(<App />);
+  it('在九页间切换并保持同一搜索框，顶栏不显示页面标题文案且快捷键可达', () => {
+    const { container } = render(<App />);
+    const topbar = container.querySelector('.app-topbar') as HTMLElement;
+    const sidebar = container.querySelector('.app-sidebar') as HTMLElement;
     const input = screen.getByRole('textbox', { name: '全局搜索或粘贴链接' });
+    expect(topbar.querySelector('h1')).toBeNull();
+    expect(topbar.querySelector('.topbar-sep')).toBeNull();
     stageOrder.forEach((stage, index) => {
       fireEvent.keyDown(document, { ctrlKey: true, key: String(index + 1) });
-      expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent(stages[stage].title);
+      expect(useAppStore.getState().activeStage).toBe(stage);
+      expect(within(sidebar).getByRole('button', { name: stages[stage].title })).toHaveAttribute('aria-current', 'page');
       fireEvent.keyDown(document, { ctrlKey: true, key: 'k' });
       expect(input).toHaveFocus();
     });

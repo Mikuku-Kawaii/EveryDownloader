@@ -710,7 +710,7 @@ it('系统设置常规页支持检查更新、下载并触发立即安装', asyn
   const checkSpy = vi.spyOn(api, 'checkAppUpdate').mockResolvedValue({
     ok: true,
     status: 'available',
-    current_version: '1.1.0',
+    current_version: '1.1.1',
     latest_version: '1.2.0',
     update_available: true,
     repo: 'Mikuku-Kawaii/EveryDownloader',
@@ -745,7 +745,7 @@ it('系统设置常规页支持检查更新、下载并触发立即安装', asyn
   });
 
   render(<SettingsStage active />);
-  expect(screen.getByText('v1.1.0')).toBeVisible();
+  expect(screen.getByText('v1.1.1')).toBeVisible();
 
   click('检查更新');
   await waitFor(() => expect(checkSpy).toHaveBeenCalledWith(true));

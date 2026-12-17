@@ -2,8 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import { ExternalLink, Eye, EyeOff, KeyRound, LogIn, QrCode, Upload } from 'lucide-react';
 import { api, type MusicLoginCode } from '@/api/client';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
-import { InlineAlert } from '@/components/ui/InlineAlert';
 import { Select } from '@/components/ui/Select';
+import { Segments } from '@/components/ui/Segments';
 import type { MusicAccountsSnapshot, MusicPlatformStatus } from '@/types/api';
 import { invalidateMusicSource } from '@/utils/viewCache';
 
@@ -657,14 +657,14 @@ export function MusicAccounts() {
         <div className="engine-config-box cloud-account-form">
           <div className="line wrap">
             <strong className="grow">YouTube Music 会话接入方式</strong>
-            <div className="segments">
+            <Segments variant="pills" ariaLabel="YouTube Music 接入方式">
               <button type="button" aria-pressed={ytMode === 'browser'} onClick={() => setYtMode('browser')}>
                 读取本机浏览器
               </button>
               <button type="button" aria-pressed={ytMode === 'cookies_txt'} onClick={() => setYtMode('cookies_txt')}>
                 导入 cookies.txt
               </button>
-            </div>
+            </Segments>
           </div>
 
           {ytMode === 'browser' ? (
@@ -680,9 +680,9 @@ export function MusicAccounts() {
                   options={browserOptions}
                 />
               </div>
-              <InlineAlert level="info">
+              <p className="settings-hint">
                 若验证提示 Cookie 数据库被占用，请先完全关闭该浏览器窗口再验证，或改用 Netscape 格式的 cookies.txt。
-              </InlineAlert>
+              </p>
             </>
           ) : (
             <div className="stack-sm">
