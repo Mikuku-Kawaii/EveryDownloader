@@ -750,6 +750,23 @@ class EngineManager:
                         raise EngineError("安装包内的程序路径无效") from exc
                     with package.open(member) as source, executable.open("wb") as destination:
                         shutil.copyfileobj(source, destination, length=256 * 1024)
+                    if name == "ffmpeg":
+                        probe_members = [
+                            item for item in package.infolist()
+                            if not item.is_dir() and PureWindowsPath(item.filename).name.casefold() == "ffprobe.exe"
+                        ]
+                        if len(probe_members) == 1 and 0 < probe_members[0].file_size <= _ASSET_MAX_BYTES:
+                            pm = probe_members[0]
+                            staged_probe = Path(temporary) / "ffprobe.exe"
+                            try:
+                                safe_join(Path(temporary), pm.filename)
+                                with package.open(pm) as src_p, staged_probe.open("wb") as dst_p:
+                                    shutil.copyfileobj(src_p, dst_p, length=256 * 1024)
+                                with staged_probe.open("rb") as chk_p:
+                                    if chk_p.read(2) == b"MZ":
+                                        staged_probe.replace(self.bin_dir.resolve() / "ffprobe.exe")
+                            except (ValueError, OSError):
+                                pass
             with executable.open("rb") as source:
                 if source.read(2) != b"MZ":
                     raise EngineError("安装包内的程序缺少 Windows PE 文件头")
@@ -997,11 +1014,12 @@ def register_default_engines(
     """注册六种任务引擎，并用增强版本替换原有的内置 HTTP 引擎。"""
     from app.engines.aria2_engine import Aria2Engine
     from app.engines.bbdown_engine import BBDownEngine
+    from app.engines.ffmpeg_engine import FfmpegEngine
     from app.engines.http_tree_engine import HttpTreeEngine
     from app.engines.qbit_engine import QbitEngine
     from app.engines.slskd_engine import SlskdEngine
     from app.engines.ytdlp_engine import YtDlpEngine
 
     registry.register(HttpTreeEngine(db=db))
-    for engine in (Aria2Engine, QbitEngine, YtDlpEngine, BBDownEngine, SlskdEngine):
+    for engine in (Aria2Engine, QbitEngine, YtDlpEngine, BBDownEngine, SlskdEngine, FfmpegEngine):
         registry.register(engine(manager))

@@ -34,7 +34,7 @@
 
 ## 下载安装
 
-前往 [**GitHub Releases**](https://github.com/Mikuku-Kawaii/EveryDownloader/releases/latest) 下载最新的 Windows 安装包（`Every.Downloader_1.0.1_x64_zh-CN.msi`）以及配套指纹文件 `SHA256SUMS.txt`：
+前往 [**GitHub Releases**](https://github.com/Mikuku-Kawaii/EveryDownloader/releases/latest) 下载最新的 Windows 安装包（`Every.Downloader_1.1.0_x64_zh-CN.msi`）以及配套指纹文件 `SHA256SUMS.txt`：
 
 1. 双击 `.msi` 安装包按中文向导安装，内嵌独立 Python Sidecar，**开箱即用，无需本机预装 Python 环境**。
 2. 支持 **应用内自动更新**：进入 `系统设置 → 外观与常规 → 应用版本与自动更新`，支持一键检查 GitHub Releases、代理/镜像自动回退、SHA-256 完整性校验与无锁 MSI 升级。

@@ -3,6 +3,7 @@ import { DiskSummary } from '@/components/DiskSummary';
 import { useState, useEffect } from 'react';
 import {
   ArrowDownToLine,
+  Clapperboard,
   FolderOpen,
   ListFilter,
   MoreHorizontal,
@@ -11,6 +12,7 @@ import {
   RefreshCw,
   Trash2,
 } from 'lucide-react';
+import { api } from '@/api/client';
 import { useAppStore, type ContextMenuState } from '@/store/useAppStore';
 import { openContextMenu } from '@/components/ui/ContextMenu';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
@@ -31,7 +33,7 @@ const statuses: Record<TaskStatus, string> = {
   failed: '失败',
   cancelled: '已取消',
 };
-const categories = { anime: '动画', movie: '影视', audio: '音频', streaming: '流媒体', cloud: '网盘' };
+const categories = { anime: '动画', movie: '影视', audio: '音频', streaming: '流媒体', cloud: '网盘', convert: '格式转换' };
 
 function SpeedGraph() {
   const history = useAppStore((s) => s.speedHistory);
@@ -80,18 +82,41 @@ function TransferRow({
   const retry = useAppStore((s) => s.retryTask);
   const open = useAppStore((s) => s.systemOpen);
   const settings = useAppStore((s) => s.openSettings);
+  const openConverter = useAppStore((s) => s.openConverterWithPaths);
+  const showToast = useAppStore((s) => s.showToast);
   const { id, title, status, save_path, recovery_action } = task;
   const active = ['downloading', 'resolving', 'queued'].includes(status);
   const items: ContextMenuState['items'] = [];
   if (active) items.push({ label: '暂停', onClick: () => void pause(id) });
   if (status === 'paused') items.push({ label: '恢复', onClick: () => void resume(id) });
   if (status === 'failed') items.push({ label: '重试', onClick: () => void retry(id) });
+  if (status === 'completed' && save_path) {
+    items.push({ label: '格式转换…', onClick: () => openConverter([save_path]) });
+  }
   if (save_path) items.push({ label: '打开所在目录', onClick: () => void open('path', save_path) });
   items.push({
     label: '移除任务',
     danger: true,
     onClick: () => onRequestDelete(task),
   });
+  const menuItems: ContextMenuState['items'] = [
+    ...items,
+    ...(status === 'completed' && save_path
+      ? [
+          {
+            label: '一键转为 AE 兼容 MP4',
+            onClick: () => {
+              void api
+                .createConvertTasks({ items: [{ source_path: save_path }], preset: 'ae_mp4', same_dir: true })
+                .then(() => showToast('已加入 AE 兼容 MP4 转换队列', 'success'))
+                .catch((err: unknown) =>
+                  showToast(err instanceof Error ? err.message : '发起快速转换失败', 'error'),
+                );
+            },
+          },
+        ]
+      : []),
+  ];
   const recovery = {
     'open_settings:engines': { label: '去配置引擎', onClick: () => settings('engines') },
     'open_settings:proxy': { label: '检查代理', onClick: () => settings('network') },
@@ -102,7 +127,7 @@ function TransferRow({
     retry: { label: '重试', onClick: () => void retry(id) },
   }[recovery_action || 'retry'];
   return (
-    <article className="transfer-row" data-status={status} onContextMenu={(event) => openContextMenu(event, items)}>
+    <article className="transfer-row" data-status={status} onContextMenu={(event) => openContextMenu(event, menuItems)}>
       <header>
         <span className="badge">{task.engine_badge}</span>
         <strong className="ellipsis" title={title}>
@@ -126,6 +151,8 @@ function TransferRow({
               <Play />
             ) : item.label === '重试' ? (
               <RefreshCw />
+            ) : item.label === '格式转换…' ? (
+              <Clapperboard />
             ) : item.danger ? (
               <Trash2 />
             ) : (
@@ -133,7 +160,7 @@ function TransferRow({
             )}
           </button>
         ))}
-        <button className="icon-btn-30" aria-label="更多操作" onClick={(event) => openContextMenu(event, items)}>
+        <button className="icon-btn-30" aria-label="更多操作" onClick={(event) => openContextMenu(event, menuItems)}>
           <MoreHorizontal />
         </button>
       </header>

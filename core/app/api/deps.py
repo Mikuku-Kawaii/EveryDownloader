@@ -50,7 +50,7 @@ class ApiServices:
     image_disk_cache: DiskImageCache = field(init=False)
     image_loads: dict[tuple, asyncio.Task] = field(default_factory=dict)
     music_login_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
-    music_challenge: tuple[str, str, float] | None = field(default=None, repr=False)
+    music_challenge: tuple[str, str, float, int] | None = field(default=None, repr=False)
     api_cache: ApiResponseCache[BaseModel] = field(default_factory=ApiResponseCache)
     provider_health: dict[str, ProviderHealth] = field(default_factory=dict)
     startup_bangumi_key: tuple[Hashable, ...] | None = field(default=None, init=False)

@@ -1,7 +1,9 @@
 """持久化任务队列及下载生命周期管理。"""
 
 import asyncio
+import inspect
 import logging
+import os
 import re
 import shutil
 from collections.abc import Awaitable, Callable
@@ -47,7 +49,7 @@ _RETRYABLE_STATUSES = frozenset({TaskStatus.FAILED, TaskStatus.CANCELLED})
 _STOP_HINTS = _RETRYABLE_STATUSES | {TaskStatus.PAUSED}
 _PROGRESS_INTERVAL = 0.25
 _DISK_CACHE_TTL = 5.0
-_SHARED_MEDIA_ROOTS = frozenset({"anime", "movies", "streaming", "audio", "cloud", "slskd"})
+_SHARED_MEDIA_ROOTS = frozenset({"anime", "movies", "streaming", "audio", "cloud", "slskd", "convert"})
 
 Postprocessor = Callable[[DownloadTask, Path, dict[str, Any], AppSettings], Awaitable[Path | ArchivedMovie | None]]
 
@@ -718,8 +720,9 @@ class TaskOrchestrator:
     async def _progress(self, execution: _Execution, update: ProgressUpdate) -> None:
         """合并最近进度，并按间隔或状态变更发布。"""
         async with self._lock:
-            if execution.stopping or execution.task.status != TaskStatus.DOWNLOADING:
+            if execution.stopping or execution.task.status not in {TaskStatus.DOWNLOADING, TaskStatus.POSTPROCESSING}:
                 return
+            is_postprocessing = execution.task.status == TaskStatus.POSTPROCESSING
             fields = {
                 name: value
                 for name in (
@@ -727,10 +730,11 @@ class TaskOrchestrator:
                     "files_done", "files_total", "eta_seconds", "detail_text", "sub_files",
                 )
                 if (value := getattr(update, name)) is not None
+                and (not is_postprocessing or name in {"progress", "eta_seconds", "detail_text"})
             }
             if update.progress is not None:
                 fields["progress"] = min(100.0, max(0.0, update.progress))
-            if update.speed_bps is not None:
+            if not is_postprocessing and update.speed_bps is not None:
                 fields["speed_bps"] = max(0.0, update.speed_bps)
                 fields["speed_text"] = format_speed(fields["speed_bps"])
             execution.task = execution.task.model_copy(update=fields)
@@ -748,10 +752,18 @@ class TaskOrchestrator:
                 execution.last_emit = monotonic()
 
     @staticmethod
-    def _result_path(path: Path, settings: AppSettings) -> Path:
-        """验证引擎或后处理器返回的实际路径仍在下载目录内。"""
+    def _result_path(path: Path, settings: AppSettings, *, allow_external: bool = False) -> Path:
+        """验证引擎或后处理器返回的实际路径，常规下载限定在下载目录内，本地转换允许合法外部目录。"""
         resolved = path.resolve()
-        if ".." in path.parts or not resolved.is_relative_to(Path(settings.download_dir).resolve()):
+        if ".." in path.parts or str(resolved).startswith("\\\\"):
+            raise EngineError("任务结果路径无效")
+        if allow_external:
+            if os.name == "nt":
+                win_dir = Path(os.environ.get("SystemRoot", r"C:\Windows")).resolve()
+                if resolved == win_dir or resolved.is_relative_to(win_dir):
+                    raise EngineError("任务结果路径不允许指向系统目录")
+            return resolved
+        if not resolved.is_relative_to(Path(settings.download_dir).resolve()):
             raise EngineError("任务结果路径超出下载目录")
         return resolved
 
@@ -766,7 +778,7 @@ class TaskOrchestrator:
                 settings = await self.db.get_settings()
                 payload, options = await self.db.get_task_inputs(task_id)
 
-            if execution.task.engine != EngineType.SLSKD:
+            if execution.task.engine not in {EngineType.SLSKD, EngineType.FFMPEG}:
                 try:
                     staging = task_directory(execution.task, settings)
                     await self.db.add_task_artifact(task_id, staging, "staging")
@@ -806,9 +818,10 @@ class TaskOrchestrator:
 
             if execution.stopping:
                 return
-            path = self._result_path(path, settings)
+            allow_external = execution.task.category == MediaCategory.CONVERT
+            path = self._result_path(path, settings, allow_external=allow_external)
             is_task_staging_dir = path.is_dir() and (path.name == task_id or path.name.endswith(f"-{task_id}"))
-            if execution.task.engine != EngineType.SLSKD and (path.is_file() or is_task_staging_dir):
+            if execution.task.engine not in {EngineType.SLSKD, EngineType.FFMPEG} and (path.is_file() or is_task_staging_dir):
                 await self.db.add_task_artifact(task_id, path, "staging")
             receipt = ""
             postprocessor = self.postprocessor
@@ -820,12 +833,21 @@ class TaskOrchestrator:
                         execution.task, TaskStatus.POSTPROCESSING, save_path=str(path), detail_text="正在处理并归档媒体",
                         **({"progress": 100.0, "total_bytes": size, "downloaded_bytes": size} if saved else {}),
                     )
-                processed = await postprocessor(execution.task, path, options, settings)
+                if "on_progress" in inspect.signature(postprocessor).parameters:
+                    processed = await postprocessor(
+                        execution.task,
+                        path,
+                        options,
+                        settings,
+                        on_progress=lambda update: self._progress(execution, update),
+                    )
+                else:
+                    processed = await postprocessor(execution.task, path, options, settings)
                 if isinstance(processed, ArchivedMovie):
                     receipt = processed.detail_text
                     processed = processed.path
                 if processed is not None:
-                    path = self._result_path(processed, settings)
+                    path = self._result_path(processed, settings, allow_external=allow_external)
 
             managed_by_pipeline = (
                 postprocessor is not None

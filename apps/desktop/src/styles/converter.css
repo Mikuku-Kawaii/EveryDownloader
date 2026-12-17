@@ -1,0 +1,144 @@
+.converter-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 58fr) minmax(0, 42fr);
+  gap: 20px;
+  align-items: start;
+}
+
+.converter-queue {
+  padding: 18px;
+}
+
+.converter-file-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.converter-file-row {
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  background: var(--l2);
+  border: 1px solid var(--edge);
+  display: grid;
+  gap: 8px;
+  transition: border-color var(--dur-fast) var(--ease), background-color var(--dur-fast) var(--ease);
+}
+
+.converter-file-row:hover {
+  border-color: var(--control-edge-hover);
+}
+
+.converter-file-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.converter-file-head > strong {
+  min-width: 0;
+}
+
+.converter-specs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.converter-spec-pill {
+  padding: 2px 8px;
+  border-radius: var(--pill);
+  background: var(--chip-bg);
+  border: 1px solid var(--line);
+  color: var(--sub);
+  font-size: var(--size-caption);
+  line-height: 18px;
+}
+
+.converter-issues {
+  font-size: 12px;
+  color: var(--amber);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.converter-issues .ml-button {
+  margin-left: auto;
+}
+
+.converter-tasks {
+  padding: 16px 18px;
+}
+
+.converter-task-row {
+  padding: 10px 0;
+  border-top: 1px solid var(--line);
+  display: grid;
+  gap: 6px;
+}
+
+.converter-task-row:first-of-type {
+  border-top: 0;
+  padding-top: 2px;
+}
+
+.converter-advanced {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  padding: 10px 12px;
+  background: var(--l2);
+}
+
+.converter-advanced summary {
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--sub);
+}
+
+.converter-advanced[open] summary {
+  margin-bottom: 12px;
+  color: var(--ink);
+}
+
+.converter-param-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.converter-import-list {
+  display: grid;
+  gap: 8px;
+  max-height: 260px;
+  overflow: auto;
+}
+
+.converter-import-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--l2);
+  border: 1px solid var(--line);
+  cursor: pointer;
+}
+
+.converter-import-item:hover {
+  border-color: var(--selection-border);
+}
+
+@container body (width < 810px) {
+  .converter-grid {
+    gap: 12px;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .converter-param-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

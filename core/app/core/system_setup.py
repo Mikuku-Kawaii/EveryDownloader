@@ -14,11 +14,11 @@ from pathlib import Path, PureWindowsPath
 from typing import Literal
 from urllib.parse import urlsplit
 
-from pydantic import AnyHttpUrl, BaseModel
+from pydantic import AnyHttpUrl, BaseModel, Field
 
 from app.config import validate_qbit_path
 from app.core import proxy
-from app.core.models import AppSettings, EngineStatus, EngineType
+from app.core.models import AppSettings, EngineStatus, EngineType, MediaCategory
 from app.db import Database
 from app.engines.base import EngineError, EngineRegistry
 from app.engines.manager import EngineManager, finish, process_scope
@@ -55,14 +55,25 @@ try {
         $dialog = New-Object System.Windows.Forms.OpenFileDialog
         $dialog.Title = $env:ED_PICK_TITLE
         if ($env:ED_PICK_INITIAL_DIR) { $dialog.InitialDirectory = $env:ED_PICK_INITIAL_DIR }
-        $dialog.Filter = if ($env:ED_PICK_MODE -eq 'executable') { '可执行文件 (*.exe)|*.exe' } else { '所有文件 (*.*)|*.*' }
+        if ($env:ED_PICK_MODE -eq 'executable') {
+            $dialog.Filter = '可执行文件 (*.exe)|*.exe'
+        } elseif ($env:ED_PICK_MODE -eq 'media_files') {
+            $dialog.Multiselect = $true
+            $dialog.Filter = '媒体文件 (*.mp4;*.mkv;*.webm;*.mov;*.avi;*.flv;*.ts;*.m4v;*.flac;*.wav;*.mp3;*.m4a;*.opus;*.ogg;*.aac)|*.mp4;*.mkv;*.webm;*.mov;*.avi;*.flv;*.ts;*.m4v;*.flac;*.wav;*.mp3;*.m4a;*.opus;*.ogg;*.aac|所有文件 (*.*)|*.*'
+        } else {
+            $dialog.Filter = '所有文件 (*.*)|*.*'
+        }
         $dialog.CheckFileExists = $true
-        $resultProperty = 'FileName'
+        $resultProperty = if ($env:ED_PICK_MODE -eq 'media_files') { 'FileNames' } else { 'FileName' }
     }
     $owner.Show()
     $owner.Activate()
     if ($dialog.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) {
-        [Console]::Write($dialog.$resultProperty)
+        if ($env:ED_PICK_MODE -eq 'media_files') {
+            [Console]::Write(($dialog.FileNames -join "`n"))
+        } else {
+            [Console]::Write($dialog.$resultProperty)
+        }
     }
 } finally {
     if ($null -ne $dialog) { $dialog.Dispose() }
@@ -118,7 +129,7 @@ class SystemOpenResponse(BaseModel):
 class SystemPickRequest(BaseModel):
     """设置原生选择器的类型、标题和初始目录。"""
 
-    mode: Literal["directory", "executable", "file"] = "directory"
+    mode: Literal["directory", "executable", "file", "media_files"] = "directory"
     title: str = "选择路径"
     initial_dir: str | None = None
 
@@ -129,6 +140,7 @@ class SystemPickResponse(BaseModel):
     ok: bool
     cancelled: bool = False
     path: str | None = None
+    paths: list[str] = Field(default_factory=list)
     message: str
 
 
@@ -606,7 +618,15 @@ async def open_target(body: SystemOpenRequest, db: Database, manager: EngineMana
                 download_root = _resolve_path(download_value)
                 data_root = db.path.parent.resolve()
                 if not (path.is_relative_to(download_root) or path.is_relative_to(data_root)):
-                    return SystemOpenResponse(ok=False, message="仅允许打开下载目录或数据目录内的路径")
+                    convert_allowed = False
+                    for item in await db.list_tasks():
+                        if item.category == MediaCategory.CONVERT and item.save_path:
+                            saved_target = _resolve_path(item.save_path)
+                            if path == saved_target or path == saved_target.parent:
+                                convert_allowed = True
+                                break
+                    if not convert_allowed:
+                        return SystemOpenResponse(ok=False, message="仅允许打开下载目录或数据目录内的路径")
                 if path.suffix.casefold() in _FORBIDDEN_OPEN_SUFFIXES:
                     return SystemOpenResponse(ok=False, message="出于安全考虑，禁止直接打开可执行或脚本文件")
                 if path.is_file():
@@ -639,7 +659,14 @@ async def pick_path(body: SystemPickRequest) -> SystemPickResponse:
             return SystemPickResponse(ok=False, message="Windows 路径选择器运行失败，请重试")
         if not output:
             return SystemPickResponse(ok=True, cancelled=True, message="已取消选择")
-        return SystemPickResponse(ok=True, path=output.decode("utf-8"), message="已选择路径")
+        raw_text = output.decode("utf-8").strip()
+        picked_paths = [line.strip() for line in raw_text.splitlines() if line.strip()]
+        return SystemPickResponse(
+            ok=True,
+            path=picked_paths[0] if picked_paths else None,
+            paths=picked_paths,
+            message="已选择路径",
+        )
     except TimeoutError:
         return SystemPickResponse(ok=False, message="路径选择已超时，请重新打开选择器")
     except (OSError, ValueError):

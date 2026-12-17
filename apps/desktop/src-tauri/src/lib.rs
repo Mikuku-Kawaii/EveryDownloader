@@ -1,4 +1,5 @@
 mod cloud_login;
+mod music_login;
 
 use serde::{Deserialize, Serialize};
 use std::fs::{self, OpenOptions};
@@ -988,6 +989,9 @@ pub fn run() {
             cloud_login::open_cloud_login,
             cloud_login::finish_cloud_login,
             cloud_login::cancel_cloud_login,
+            music_login::open_music_login,
+            music_login::finish_music_login,
+            music_login::cancel_music_login,
             window_minimize,
             window_toggle_maximize,
             window_is_maximized,

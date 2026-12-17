@@ -23,7 +23,7 @@ export function OmniSearch() {
   const branch = useAppStore((s) => s.audioBranch);
   const scope: SearchableStage = active === 'audio' && branch !== 'albums' ? branch
     : active === 'anime' || active === 'audio' || active === 'movie' || active === 'archives' ? active : 'home';
-  const scratchMode = active === 'transfers' || active === 'settings' || active === 'sniffer';
+  const scratchMode = active === 'transfers' || active === 'settings' || active === 'sniffer' || active === 'converter';
   const [scratch, setScratch] = useState('');
   const stageValue = useAppStore((s) => s.stageInputs[scope]);
   const value = scratchMode ? scratch : stageValue;
@@ -86,6 +86,12 @@ export function OmniSearch() {
   };
 
   return <form role="search" className="omni-search" onFocus={() => setFocused(true)}
+    onMouseDown={(event) => {
+      const target = event.target as HTMLElement;
+      if (target.closest('button, input, .sniff-popup')) return;
+      event.preventDefault();
+      input.current?.focus();
+    }}
     onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setFocused(false); }}
     onKeyDown={(e) => {
       if (e.key !== 'Escape' || e.nativeEvent.isComposing) return;
@@ -107,8 +113,7 @@ export function OmniSearch() {
       } else search();
     }}>
     <Search size={16} aria-hidden />
-    <span className="omni-scope">{scopeNames[scope]}</span>
-    <input id="omni-search" aria-label="全局搜索或粘贴链接" aria-keyshortcuts="Control+k" autoComplete="off"
+    <input id="omni-search" aria-label="全局搜索或粘贴链接" autoComplete="off"
       spellCheck={false} ref={input} value={value} placeholder={placeholders[scope]}
       onFocus={() => setChoicesDismissed(false)}
       onMouseDown={() => setChoicesDismissed(false)}
@@ -136,7 +141,7 @@ export function OmniSearch() {
       dismiss();
       if (!scratchMode) submit(scope, '');
     }}><X /></button>}
-    <kbd>Ctrl+K</kbd>
+    <span className="omni-scope">{scopeNames[scope]}</span>
     {focused && result && <div className="sniff-popup" role="region" aria-label="链接操作">
       <header><strong>{result.title}</strong><span className="badge info">{result.engine_badge}</span></header>
       <SniffActions result={result} text={value} dismiss={dismiss} />

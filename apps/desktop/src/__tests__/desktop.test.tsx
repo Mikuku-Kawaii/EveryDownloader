@@ -133,3 +133,13 @@ it('全局右键限定：拦截界面 chrome，放行输入框，选中可复制
   expect(textEvent.defaultPrevented).toBe(true);
   expect(useAppStore.getState().contextMenu?.items.map((i) => i.label)).toEqual(['复制选中文本']);
 });
+
+it('顶栏搜索框移除 Ctrl+K 并将范围标签置于输入框最右侧', () => {
+  vi.spyOn(api, 'health').mockImplementation(() => new Promise(() => {}));
+  const { container } = render(<App />);
+  const searchForm = container.querySelector('.omni-search')!;
+  const input = searchForm.querySelector('#omni-search')!;
+  const scope = searchForm.querySelector('.omni-scope')!;
+  expect(within(searchForm as HTMLElement).queryByText('Ctrl+K')).toBeNull();
+  expect(input.compareDocumentPosition(scope) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+});

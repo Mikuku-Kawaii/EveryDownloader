@@ -17,6 +17,7 @@ const views = {
   movie: lazy(() => import('@/stages/MovieStage').then((m) => ({ default: m.MovieStage }))),
   audio: lazy(() => import('@/stages/AudioStage').then((m) => ({ default: m.AudioStage }))),
   sniffer: lazy(() => import('@/stages/LinkSnifferStage').then((m) => ({ default: m.LinkSnifferStage }))),
+  converter: lazy(() => import('@/stages/ConverterStage').then((m) => ({ default: m.ConverterStage }))),
   archives: lazy(() => import('@/stages/PublicArchivesStage').then((m) => ({ default: m.PublicArchivesStage }))),
   transfers: lazy(() => import('@/stages/TransferCenterStage').then((m) => ({ default: m.TransferCenterStage }))),
   settings: lazy(() => import('@/stages/SettingsStage').then((m) => ({ default: m.SettingsStage }))),
