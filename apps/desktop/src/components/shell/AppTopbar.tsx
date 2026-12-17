@@ -70,7 +70,7 @@ function WindowButtons() {
     <button title={resize} aria-label={resize} onClick={() => void windowAction('toggleMaximize').then(setMaximized)}>
       <svg viewBox="0 0 12 12">{maximized
         ? <path d="M3.5 3.5v-2h7v7h-2M1.5 3.5h7v7h-7z" />
-        : <rect x="1.5" y="1.5" width="9" height="9" />}</svg>
+        : <rect x="1.5" y="1.5" width="9" height="9" rx="1.5" />}</svg>
     </button>
     <button title="关闭并隐藏至托盘" aria-label="关闭并隐藏至托盘" onClick={() => void windowAction('hideToTray')}>
       <svg viewBox="0 0 12 12"><path d="m1.5 1.5 9 9m0-9-9 9" /></svg>

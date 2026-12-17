@@ -100,6 +100,7 @@ class MediaCategory(StrEnum):
     AUDIO = "audio"
     STREAMING = "streaming"
     CLOUD = "cloud"
+    CONVERT = "convert"
 
 
 class AudioSubtype(StrEnum):
@@ -116,6 +117,7 @@ class EngineType(StrEnum):
     YTDLP = "ytdlp"
     BBDOWN = "bbdown"
     SLSKD = "slskd"
+    FFMPEG = "ffmpeg"
 
 
 class TaskStatus(StrEnum):
@@ -500,6 +502,8 @@ class RssSyncResponse(BaseModel):
 
 class AppSettings(BaseModel):
     _netease_session: SecretStr | None = PrivateAttr(default=None)
+    _qqmusic_session: SecretStr | None = PrivateAttr(default=None)
+    _youtube_music_session: SecretStr | None = PrivateAttr(default=None)
     _music_revision: str = PrivateAttr(default="")
     theme: str = "dark"
     accent: str = "sakura"
@@ -951,3 +955,86 @@ class AppUpdateInstallResponse(BaseModel):
     ok: bool = True
     msi_path: str | None = None
     message: str = ""
+
+
+class MediaProbeRequest(BaseModel):
+    """本地媒体文件探测请求。"""
+
+    path: str = Field(min_length=1)
+
+
+class MediaProbeResponse(BaseModel):
+    """本地媒体文件编码探测与 AE/PR 兼容性体检结果。"""
+
+    path: str
+    filename: str
+    container: str = ""
+    size_bytes: int = 0
+    duration_seconds: float | None = None
+    duration_text: str = ""
+    has_video: bool = False
+    has_audio: bool = False
+    video_codec: str = ""
+    width: int | None = None
+    height: int | None = None
+    fps: float | None = None
+    fps_text: str = ""
+    is_vfr: bool = False
+    pixel_format: str = ""
+    audio_codec: str = ""
+    audio_sample_rate: int | None = None
+    audio_channels: int | None = None
+    ae_compatible: bool = True
+    ae_issues: list[str] = Field(default_factory=list)
+    recommended_preset: str = "ae_mp4"
+
+
+class ConvertPreset(BaseModel):
+    """内置格式转换预设描述。"""
+
+    id: str
+    name: str
+    subtitle: str
+    container: str
+    video_codec: str
+    audio_codec: str
+    audio_only: bool = False
+    recommended: bool = False
+    suffix: str = ""
+
+
+class ConvertPresetsResponse(BaseModel):
+    """可用转换预设及本机 FFmpeg / 硬件加速能力。"""
+
+    ffmpeg_available: bool
+    ffprobe_available: bool
+    hw_encoders: list[str] = Field(default_factory=list)
+    presets: list[ConvertPreset] = Field(default_factory=list)
+
+
+class CreateConvertTaskItem(BaseModel):
+    """单条待创建格式转换任务的源文件。"""
+
+    source_path: str = Field(min_length=1)
+    title: str = ""
+
+
+class CreateConvertTasksRequest(BaseModel):
+    """批量提交格式转换任务的参数。"""
+
+    items: list[CreateConvertTaskItem] = Field(min_length=1, max_length=50)
+    preset: str = "ae_mp4"
+    hw_accel: Literal["auto", "cpu", "h264_nvenc", "h264_qsv", "h264_amf"] = "auto"
+    fps: Literal[24, 30, 60] | None = None
+    quality: Literal["high", "balanced", "compact"] = "high"
+    resolution: Literal["original", "1080p", "720p"] = "original"
+    audio_format: Literal["wav", "flac", "mp3", "m4a", "opus"] | None = None
+    output_dir: str | None = None
+    same_dir: bool = True
+
+
+class CreateConvertTasksResponse(BaseModel):
+    """批量入队格式转换任务的回执。"""
+
+    tasks: list[DownloadTask] = Field(default_factory=list)
+    count: int = 0

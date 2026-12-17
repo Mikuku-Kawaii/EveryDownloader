@@ -710,46 +710,46 @@ it('系统设置常规页支持检查更新、下载并触发立即安装', asyn
   const checkSpy = vi.spyOn(api, 'checkAppUpdate').mockResolvedValue({
     ok: true,
     status: 'available',
-    current_version: '1.0.1',
-    latest_version: '1.1.0',
+    current_version: '1.1.0',
+    latest_version: '1.2.0',
     update_available: true,
     repo: 'Mikuku-Kawaii/EveryDownloader',
-    release_name: 'Every Downloader v1.1.0',
+    release_name: 'Every Downloader v1.2.0',
     release_notes: '- 新增自动更新支持',
     published_at: '2026-12-20T08:00:00Z',
-    release_url: 'https://github.com/Mikuku-Kawaii/EveryDownloader/releases/tag/v1.1.0',
-    asset_name: 'Every Downloader_1.1.0_x64_zh-CN.msi',
+    release_url: 'https://github.com/Mikuku-Kawaii/EveryDownloader/releases/tag/v1.2.0',
+    asset_name: 'Every Downloader_1.2.0_x64_zh-CN.msi',
     asset_size: 28 * 1024 * 1024,
-    download_url: 'https://github.com/Mikuku-Kawaii/EveryDownloader/releases/download/v1.1.0/EveryDownloader.msi',
+    download_url: 'https://github.com/Mikuku-Kawaii/EveryDownloader/releases/download/v1.2.0/EveryDownloader.msi',
     sha256: 'a'.repeat(64),
     downloaded_path: null,
     checked_at: '2026-12-20T08:01:00Z',
-    message: '发现新版本 v1.1.0',
+    message: '发现新版本 v1.2.0',
   });
   vi.spyOn(api, 'downloadAppUpdate').mockResolvedValue({
     state: 'ready',
-    version: '1.1.0',
-    asset_name: 'Every Downloader_1.1.0_x64_zh-CN.msi',
+    version: '1.2.0',
+    asset_name: 'Every Downloader_1.2.0_x64_zh-CN.msi',
     downloaded_bytes: 28 * 1024 * 1024,
     total_bytes: 28 * 1024 * 1024,
     progress: 100,
     speed_bps: 0,
-    file_path: 'C:\\Users\\demo\\AppData\\Roaming\\EveryDownloader\\updates\\Every Downloader_1.1.0_x64_zh-CN.msi',
+    file_path: 'C:\\Users\\demo\\AppData\\Roaming\\EveryDownloader\\updates\\Every Downloader_1.2.0_x64_zh-CN.msi',
     sha256_verified: true,
     message: '安装包已就绪，点击「立即安装并重启」即可完成更新',
   });
   const installSpy = vi.spyOn(api, 'installAppUpdate').mockResolvedValue({
     ok: true,
-    msi_path: 'C:\\Users\\demo\\AppData\\Roaming\\EveryDownloader\\updates\\Every Downloader_1.1.0_x64_zh-CN.msi',
+    msi_path: 'C:\\Users\\demo\\AppData\\Roaming\\EveryDownloader\\updates\\Every Downloader_1.2.0_x64_zh-CN.msi',
     message: '已启动更新安装向导，请按向导提示完成升级',
   });
 
   render(<SettingsStage active />);
-  expect(screen.getByText('v1.0.1')).toBeVisible();
+  expect(screen.getByText('v1.1.0')).toBeVisible();
 
   click('检查更新');
   await waitFor(() => expect(checkSpy).toHaveBeenCalledWith(true));
-  expect(await screen.findByText('Every Downloader v1.1.0')).toBeVisible();
+  expect(await screen.findByText('Every Downloader v1.2.0')).toBeVisible();
   expect(screen.getByText('- 新增自动更新支持')).toBeVisible();
 
   click('下载更新');
@@ -846,4 +846,200 @@ it('影视页支持 4K 快捷筛选并按每页固定 20 条聚合分页', async
   await waitFor(() => expect(screen.getByText('4K.Film.41.2160p.REMUX')).toBeVisible());
   expect(screen.getAllByRole('button', { name: '下载' })).toHaveLength(5);
   expect(screen.getByRole('button', { name: '下一页' })).toBeDisabled();
+});
+
+it('账号中心展示网易云、QQ音乐与YouTube Music并支持Cookie与cookies.txt配置', async () => {
+  const { MusicAccounts } = await import('@/components/MusicAccounts');
+  vi.spyOn(api, 'musicAccounts').mockResolvedValue({
+    netease: { status: 'signed_out', nickname: '', persistent: true },
+    qqmusic: { status: 'signed_out', nickname: '', persistent: true },
+    youtube_music: { status: 'signed_out', nickname: '', persistent: true },
+  });
+  const qqLogin = vi.spyOn(api, 'loginQqmusicCookie').mockResolvedValue({
+    status: 'connected',
+    nickname: 'QQ演示账号',
+    persistent: true,
+    auth_mode: 'cookie',
+    detail: '',
+  });
+  const ytSave = vi.spyOn(api, 'saveYoutubeMusicConfig').mockResolvedValue({
+    status: 'connected',
+    nickname: 'cookies.txt 会话',
+    persistent: true,
+    auth_mode: 'cookies_txt',
+    detail: 'YouTube Music 登录状态有效',
+  });
+
+  render(<MusicAccounts />);
+  expect(await screen.findByText('网易云音乐')).toBeVisible();
+  expect(screen.getByText('QQ 音乐')).toBeVisible();
+  expect(screen.getByText('YouTube Music')).toBeVisible();
+
+  const qqRow = screen.getByText('QQ 音乐').closest('.flat-row') as HTMLElement;
+  fireEvent.click(within(qqRow).getByRole('button', { name: '导入 Cookie' }));
+  fireEvent.change(screen.getByLabelText(/QQ 音乐登录 Cookie/), {
+    target: { value: 'uin=o123456; qqmusic_key=testkey' },
+  });
+  fireEvent.click(screen.getByRole('button', { name: '验证并登录' }));
+  await waitFor(() => expect(qqLogin).toHaveBeenCalledWith('uin=o123456; qqmusic_key=testkey'));
+
+  const ytRow = screen.getByText('YouTube Music').closest('.flat-row') as HTMLElement;
+  fireEvent.click(within(ytRow).getByRole('button', { name: '配置认证' }));
+  fireEvent.click(screen.getByRole('button', { name: '导入 cookies.txt' }));
+  fireEvent.change(screen.getByLabelText(/Netscape 格式 cookies.txt/), {
+    target: { value: '# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t1900000000\tSAPISID\txxx' },
+  });
+  fireEvent.click(screen.getByRole('button', { name: '验证并保存' }));
+  await waitFor(() =>
+    expect(ytSave).toHaveBeenCalledWith(expect.objectContaining({ mode: 'cookies_txt', verify: true })),
+  );
+});
+
+it('格式转换工作台、传输中心入口与链接解析兼容预设协同工作', async () => {
+  const { ConverterStage } = await import('@/stages/ConverterStage');
+  vi.spyOn(api, 'convertPresets').mockResolvedValue({
+    ffmpeg_available: true,
+    ffprobe_available: true,
+    hw_encoders: ['h264_nvenc'],
+    presets: [
+      {
+        id: 'ae_mp4',
+        name: 'AE / PR 剪辑兼容 MP4',
+        subtitle: 'H.264 + AAC + CFR',
+        container: 'mp4',
+        video_codec: 'H.264',
+        audio_codec: 'AAC 256k',
+        audio_only: false,
+        recommended: true,
+        suffix: '_ae',
+      },
+      {
+        id: 'ae_prores',
+        name: 'AE / PR 中间帧 MOV',
+        subtitle: 'ProRes 422 LT + PCM',
+        container: 'mov',
+        video_codec: 'ProRes 422 LT',
+        audio_codec: 'PCM 16-bit',
+        audio_only: false,
+        recommended: false,
+        suffix: '_prores',
+      },
+    ],
+  });
+  const probeSpy = vi.spyOn(api, 'probeMedia').mockResolvedValue({
+    path: 'D:\\Videos\\ytb_demo.mp4',
+    filename: 'ytb_demo.mp4',
+    container: 'mp4',
+    size_bytes: 1024 * 1024,
+    duration_seconds: 12.5,
+    duration_text: '00:13',
+    has_video: true,
+    has_audio: true,
+    video_codec: 'av1',
+    width: 1920,
+    height: 1080,
+    fps: 60,
+    fps_text: '60 fps (VFR)',
+    is_vfr: true,
+    pixel_format: 'yuv420p',
+    audio_codec: 'opus',
+    audio_sample_rate: 48000,
+    audio_channels: 2,
+    ae_compatible: false,
+    ae_issues: ['视频为 AV1 编码，AE/剪辑软件常见直接导入失败', '音频为 Opus 编码，封装进 MP4 后在 AE/PR 中极易无声或报错'],
+    recommended_preset: 'ae_mp4',
+  });
+  const convertSpy = vi.spyOn(api, 'createConvertTasks').mockResolvedValue({ tasks: [], count: 1 });
+
+  initial.openConverterWithPaths(['D:\\Videos\\ytb_demo.mp4']);
+  useAppStore.setState({ backendOnline: true });
+  const conv = render(<ConverterStage active />);
+  await waitFor(() => expect(probeSpy).toHaveBeenCalledWith('D:\\Videos\\ytb_demo.mp4'));
+  expect(await screen.findByText('AE 需转码')).toBeVisible();
+  expect(screen.getByText(/视频为 AV1 编码/)).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: /开始转换（1 项）/ }));
+  await waitFor(() =>
+    expect(convertSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        preset: 'ae_mp4',
+        items: [expect.objectContaining({ source_path: 'D:\\Videos\\ytb_demo.mp4' })],
+      }),
+    ),
+  );
+  conv.unmount();
+
+  // 传输中心已完成任务可一键跳转格式转换
+  useAppStore.setState({
+    tasks: [
+      {
+        id: 't-done',
+        title: 'YouTube Demo',
+        category: 'streaming',
+        subtype: null,
+        provider: 'youtube',
+        engine: 'ytdlp',
+        engine_badge: 'yt-dlp',
+        status: 'completed',
+        progress: 100,
+        speed_bps: 0,
+        speed_text: '0 B/s',
+        total_bytes: 1024,
+        downloaded_bytes: 1024,
+        files_done: 1,
+        files_total: 1,
+        eta_seconds: null,
+        detail_text: '完成',
+        save_path: 'D:\\Downloads\\ytb_done.mp4',
+        error_message: null,
+        error_code: null,
+        recovery_action: null,
+        sub_files: [],
+        created_at: '2026-12-17T00:00:00Z',
+        updated_at: '2026-12-17T00:00:00Z',
+      },
+    ],
+  });
+  const { unmount } = render(<TransferCenterStage active />);
+  fireEvent.click(screen.getByRole('button', { name: '格式转换… YouTube Demo' }));
+  expect(useAppStore.getState().activeStage).toBe('converter');
+  expect(useAppStore.getState().pendingConvertPaths).toContain('D:\\Downloads\\ytb_done.mp4');
+  unmount();
+
+  // 链接解析台可选择输出兼容模式并随任务 options 提交
+  vi.spyOn(api, 'parseStreaming').mockResolvedValue({
+    url: 'https://www.youtube.com/watch?v=demo',
+    provider: 'youtube',
+    engine: 'ytdlp',
+    engine_label: 'yt-dlp · YouTube',
+    platform_tag: 'YouTube',
+    title: 'AE 素材样本',
+    author: 'Tester',
+    publish_date: '2026-12-17',
+    duration_text: '01:00',
+    archive_dir: 'Streaming/Tester',
+    cover_url: null,
+    cover_theme: 'slate',
+    codec_badge: 'AV1',
+    audio_badge: 'Opus',
+    cookie_hint: '',
+    is_asmr_hint: false,
+    episodes: [],
+    quality_options: [
+      { id: 'best', label: '1080P', tag: 'AV1', desc: '1080P', est_size_text: '10 MB', est_size_bytes: 10485760, audio_only: false },
+    ],
+  });
+  const enqueueSpy = vi.spyOn(useAppStore.getState(), 'enqueueTask').mockResolvedValue(null);
+  initial.setPendingStreamUrl('https://www.youtube.com/watch?v=demo');
+  render(<LinkSnifferStage active />);
+  await screen.findByText('AE 素材样本');
+  fireEvent.click(screen.getByRole('combobox', { name: '输出兼容模式' }));
+  fireEvent.click(screen.getByRole('option', { name: /AE \/ PR 剪辑兼容 MP4/ }));
+  fireEvent.click(screen.getByRole('button', { name: '加入队列' }));
+  await waitFor(() =>
+    expect(enqueueSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        options: expect.objectContaining({ convert_preset: 'ae_mp4' }),
+      }),
+    ),
+  );
 });

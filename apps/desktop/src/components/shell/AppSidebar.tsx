@@ -27,7 +27,7 @@ export function AppSidebar() {
         <NavItem stage="home" /><NavItem stage="anime" /><NavItem stage="movie" /><NavItem stage="audio" />
       </section>
       <section><h2>解析与资源库</h2>
-        <NavItem stage="sniffer" /><NavItem stage="archives" />
+        <NavItem stage="sniffer" /><NavItem stage="converter" /><NavItem stage="archives" />
       </section>
       <section><h2>任务与归档</h2>
         <NavItem stage="transfers" />

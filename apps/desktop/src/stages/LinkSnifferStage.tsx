@@ -6,6 +6,7 @@ import { CoverImage } from '@/components/CoverImage';
 import { FilterPopoverButton } from '@/components/FilterPopover';
 import { SearchPages } from '@/components/SearchPages';
 import { RowsSkeleton } from '@/components/Skeleton';
+import { Select } from '@/components/ui/Select';
 import { InlineAlert } from '@/components/ui/InlineAlert';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { openContextMenu } from '@/components/ui/ContextMenu';
@@ -123,6 +124,7 @@ function TrackPicker({ data, scan }: { data: StreamParseResult; scan: StageFilte
   );
   const [term, search] = useState('');
   const [choice, choose] = useState('');
+  const [convertPreset, setConvertPreset] = useState('');
   const [busy, setBusy] = useState(false);
   const [extras, setExtras] = useState({
     download_cover: true,
@@ -177,6 +179,7 @@ function TrackPicker({ data, scan }: { data: StreamParseResult; scan: StageFilte
         prefer_audio: scan.audio,
         proxy_policy: scan.proxyPolicy,
         danmaku_to_ass: data.provider === 'bilibili' && extras.danmaku_to_ass,
+        ...(convertPreset && !quality.audio_only ? { convert_preset: convertPreset } : {}),
       },
     });
     setBusy(false);
@@ -257,6 +260,23 @@ function TrackPicker({ data, scan }: { data: StreamParseResult; scan: StageFilte
             ))}
           </div>
           {!quality && <InlineAlert level="warn">没有符合偏好的轨道，请调整解析筛选。</InlineAlert>}
+          {quality && !quality.audio_only && (
+            <div className="ml-field">
+              <label htmlFor="sniffer-convert-preset">输出兼容模式（AE / PR 剪辑适配）</label>
+              <Select
+                id="sniffer-convert-preset"
+                ariaLabel="输出兼容模式"
+                value={convertPreset}
+                onChange={setConvertPreset}
+                options={[
+                  { value: '', label: '原始最佳格式（不额外转码）' },
+                  { value: 'ae_mp4', label: 'AE / PR 剪辑兼容 MP4 (H.264 + AAC + CFR)' },
+                  { value: 'ae_prores', label: 'AE / PR 中间帧 MOV (ProRes 422 LT)' },
+                  { value: 'smart_mp4', label: '极速智能兼容 MP4（优先零损拷贝）' },
+                ]}
+              />
+            </div>
+          )}
           <h3 className="panel-heading">附属文件与归档</h3>
           <div>
             {(Object.keys(labels) as Array<keyof typeof labels>)

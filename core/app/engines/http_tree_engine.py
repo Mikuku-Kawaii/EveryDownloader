@@ -418,8 +418,11 @@ class HttpTreeEngine(BasicHttpTreeEngine):
                 resolved = payload
                 if task.provider in ("netease", "qqmusic") and "music_id" in payload:
                     async with build_http_client(settings) as resolver:
+                        account_session = (
+                            settings._netease_session if task.provider == "netease" else settings._qqmusic_session
+                        )
                         resolved = await resolve_music_file(
-                            resolver, task.provider, payload["music_id"], task.title, settings._netease_session,
+                            resolver, task.provider, payload["music_id"], task.title, account_session,
                         )
                 files = self._files(task, output, resolved, options)
                 for file in files:

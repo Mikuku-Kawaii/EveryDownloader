@@ -164,6 +164,8 @@
 }
 ```
 - `status`: `"queued" | "resolving" | "downloading" | "paused" | "postprocessing" | "completed" | "failed" | "cancelled"`
+- `category`: `"anime" | "movie" | "audio" | "streaming" | "cloud" | "convert"`
+- `engine`: `"aria2" | "qbit" | "http_tree" | "ytdlp" | "bbdown" | "slskd" | "ffmpeg"`
 - `recovery_action`: `null | "retry" | "open_settings:engines" | "open_settings:proxy" | "relogin:bilibili" | "relogin:cloud" | "relogin:music" | "manual_verify"`
 - `ProviderHealth`: `{ "ok": true, "count": 25, "status": "healthy", "error_code": null, "message": null, "latency_ms": 320, "cached": false, "is_fallback": false, "cooldown_until": null }`；其中 `status` 取 `"healthy" | "degraded" | "proxy_required" | "auth_required" | "blocked" | "offline" | "circuit_open"`。
 
@@ -249,7 +251,7 @@
 
 ### 系统与健康
 
-- `GET /api/health` → `{ "status": "ok", "version": "1.0.1", "uptime_sec": 12.3, "free_disk_bytes": 448824082432, "free_disk_text": "418 GB" }`
+- `GET /api/health` → `{ "status": "ok", "version": "1.1.0", "uptime_sec": 12.3, "free_disk_bytes": 448824082432, "free_disk_text": "418 GB" }`
 - `POST /api/system/shutdown` → `{ "ok": true }`
 - `GET /api/system/clipboard` 返回 `{ "text": "…" }`。读取 Windows 剪贴板的 Unicode 纯文本，最多 8192 个字符。剪贴板为空、暂时无法读取或运行在其他平台时返回 `{ "text": "" }`。
 - `GET /api/system/update/check`：检查 GitHub Releases（`Mikuku-Kawaii/EveryDownloader`）最新正式版本。可选查询参数 `refresh`（布尔值，默认 `false`，`true` 忽略 10 分钟内存缓存）。响应字段：`ok`、`status`（`up_to_date|available|error`）、`current_version`、`latest_version`、`update_available`、`repo`、`release_name`、`release_notes`、`published_at`、`release_url`、`asset_name`、`asset_size`、`download_url`、`sha256`、`downloaded_path`、`checked_at`、`message`。网络错误或限流时返回 `ok=false`、`status="error"` 与中文提示，不抛出 HTTP 500。
@@ -375,18 +377,28 @@
 
 ### 设置与引擎中心
 
-音乐账号位于设置的集成页。网易云另可返回 `metadata.access_mode="account_download"`，表示该账号对这首歌具有下载权限，同样只传 `music_id`。下列端点使用同一会话 Token，回执禁止缓存。
+音乐账号位于设置的「账号中心（音乐 & 网盘）」页。网易云与 QQ 音乐支持登录状态校验，可返回 `metadata.access_mode="account_download"`，表示当前账号对这首歌具有下载权限。YouTube Music 支持绑定本机浏览器或 `cookies.txt` 给 `yt-dlp` 鉴权。下列端点使用同一会话 Token，回执禁止缓存。
 
 | 接口 | 回执与行为 |
 | --- | --- |
+| `GET /api/music/accounts` | 返回 `{ netease, qqmusic, youtube_music }` 三平台统一状态（含 `status`, `nickname`, `persistent`, `auth_mode`, `detail`）。 |
 | `GET /api/music/accounts/netease` | `{status, nickname, persistent}`。状态为 `signed_out`、`connected` 或 `expired`。 |
-| `POST /api/music/accounts/netease/verify` | 在网易云官方重新核对已连接的账号，返回相同的账号状态。网络错误保留现有连接。 |
-| `POST /api/music/accounts/netease/login` | 生成官方扫码会话，返回 `{id, qr_image, expires_in}`，二维码由本机生成。再次生成将替换前一张。 |
-| `GET /api/music/accounts/netease/login/{login_id}` | 返回 `{status}`，值为 `waiting`、`scanned`、`expired` 或 `connected`。仅在官方确认并验证本人账号后保存会话。 |
+| `POST /api/music/accounts/netease/verify` | 在网易云官方重新核对已连接的账号（国内接口优先直连并携带 PC 环境头），网络错误保留现有连接。 |
+| `POST /api/music/accounts/netease/cookie` | 请求 `{credential}`（支持 `MUSIC_U` 或整段 Cookie），验证通过后 DPAPI 加密保存，返回 `{status, nickname, persistent}`。 |
+| `POST /api/music/accounts/netease/login` | 生成官方扫码会话（优先 `type=3`，回退 `type=1`），返回 `{id, qr_image, expires_in}`，二维码由本机生成。 |
+| `GET /api/music/accounts/netease/login/{login_id}` | 返回 `{status}`（`waiting`、`scanned`、`expired` 或 `connected`）；遇风控拦截返回 `409 MUSIC_LOGIN_RISK`。 |
 | `DELETE /api/music/accounts/netease/login/{login_id}` | 取消该二维码，返回 `{ok:true}`。 |
-| `DELETE /api/music/accounts/netease` | 断开本机账号并取消待确认的二维码，返回退出后的账号状态。 |
+| `DELETE /api/music/accounts/netease` | 断开本机网易云账号并取消待确认的二维码，返回退出后的账号状态。 |
+| `GET /api/music/accounts/qqmusic` | 返回 QQ 音乐平台状态 `MusicPlatformStatus`。 |
+| `POST /api/music/accounts/qqmusic/cookie` | 请求 `{credential}`（校验 `uin`/`wxuin` 与 `qqmusic_key`/`qm_keyst`），验证登录态并加密保存。 |
+| `POST /api/music/accounts/qqmusic/verify` | 实时核验 QQ 音乐本机会话，明确未登录时标记失效。 |
+| `DELETE /api/music/accounts/qqmusic` | 清除本机 QQ 音乐凭证，返回最新状态。 |
+| `GET /api/music/accounts/youtube_music` | 返回 YouTube Music 会话接入方式与状态。 |
+| `POST /api/music/accounts/youtube_music/config` | 请求 `{mode: "browser" \| "cookies_txt", browser?, cookies_txt?, verify?}`，校验并加密保存（`verify=true` 时调用只读 `yt-dlp` 检测）。 |
+| `POST /api/music/accounts/youtube_music/verify` | 重新验证已保存的本机浏览器或 `cookies.txt` YouTube Music 会话。 |
+| `DELETE /api/music/accounts/youtube_music` | 清除本机 YouTube Music 会话配置。 |
 
-Windows 使用当前系统用户的 DPAPI 加密保存会话，其他系统仅在本次运行内使用。设置导出、搜索结果和任务载荷均不含账号凭据。登录后搜索使用网易云逐曲返回的下载权限，执行任务时重新向官方下载接口获取本次文件地址。QQ 音乐与 YouTube Music 的官网登录由系统浏览器管理，受限内容在对应平台使用其提供的下载或离线功能。
+Windows 使用当前系统用户的 DPAPI 加密保存全部音乐凭证，其他系统仅在本次运行内使用；桌面端 Tauri 壳另提供 `open_music_login`、`finish_music_login`、`cancel_music_login` 无痕内置网页登录命令。设置导出、搜索结果和任务载荷均不含任何账号凭据。
 - `GET /api/settings` → `AppSettings`
 - `GET /api/settings/system-proxy` → `{ "address": "http://127.0.0.1:7890" }`。返回系统当前代理的协议、主机和端口，直连时返回空字符串，地址省略认证信息。
 - `PUT /api/settings` → `AppSettings`
@@ -512,9 +524,9 @@ Windows 使用当前系统用户的 DPAPI 加密保存会话，其他系统仅�
   - 功能：安全请求系统打开对应软件、文件夹、配置文件或外部网页（绝不使用 `shell=True`；`url` 仅允许 `http://`/`https://`；`config_file` 同步导出最新 `settings.json` 至数据目录后打开；`engine_file` 在资源管理器定位高亮对应 `.exe`；`app` 支持拉起 `aria2c` RPC、`qbittorrent`、`slskd` 或独立终端运行 `BBDown login` 扫码登录）。
   - Response: `{ "ok": true, "opened_path": "...", "message": "已打开..." }`
 - `POST /api/system/pick`
-  - Body: `{ "mode": "directory | executable | file", "title": "选择下载目录", "initial_dir": null }`
-  - 功能：呼起 Windows 原生文件夹/文件选择对话框并返回用户选中的路径。
-  - Response: `{ "ok": true, "cancelled": false, "path": "D:\\Downloads", "message": "已选择路径" }`
+  - Body: `{ "mode": "directory | executable | file | media_files", "title": "选择下载目录", "initial_dir": null }`
+  - 功能：呼起 Windows 原生文件夹/文件（支持 `media_files` 多选音视频）选择对话框并返回用户选中的路径。
+  - Response: `{ "ok": true, "cancelled": false, "path": "D:\\Downloads", "paths": ["D:\\Downloads"], "message": "已选择路径" }`
 - `POST /api/engines/{engine_name}/import`
   - Body: `{ "executable_path": "C:\\Tools\\aria2c.exe", "launch_after_import": true }`
   - 功能：将用户通过原生文件选择框挑选的本机可执行文件（校验 PE `MZ` 头与对应引擎标识）导入至核心引擎目录（对于 `qBittorrent` 则校验后直接启动并探测 WebUI 连通性），返回最新引擎状态与中文提示。
@@ -538,6 +550,17 @@ Windows 使用当前系统用户的 DPAPI 加密保存会话，其他系统仅�
   - 功能：清理本地磁盘图片、内存接口缓存及持久化的番剧周表。
   - Response: `{ "ok": true, "cleared_files": 42, "freed_bytes": 12582912, "message": "已清理 42 项缓存，释放 12.0 MB 空间" }`
 - 查询刷新参数：`GET /api/search`、`GET /api/anime/bangumi`、`GET /api/anime/bangumi/{bangumi_id}`、`GET /api/movies/meta` 均支持可选参数 `refresh: bool = false`（为 `true` 时绕过服务端短期 TTL 缓存实时拉取并覆写缓存）。
+
+### 5.5 格式转换与兼容体检（FFmpeg）
+- `GET /api/convert/presets`
+  - 功能：返回内置 6 套格式转换预设（含 `ae_mp4`、`ae_prores`、`smart_mp4`、`web_mp4`、`audio_wav`、`audio_flac`）及本机 `ffmpeg_available`、`ffprobe_available`、`hw_encoders`（`h264_nvenc` / `h264_qsv` / `h264_amf`）探测结果。
+- `POST /api/convert/probe`
+  - Body: `{ "path": "D:\\Videos\\sample.mp4" }`
+  - 功能：通过 `ffprobe`（缺失时自动回退 `ffmpeg -i`）解析容器、音视频编码、分辨率、帧率与可变帧率（VFR），并诊断是否可直接导入 AE/PR（`ae_compatible`、`ae_issues`、`recommended_preset`）。
+- `POST /api/convert/tasks`
+  - Body: `{ "items": [{ "source_path": "...", "title": "" }], "preset": "ae_mp4", "hw_accel": "auto", "fps": null, "quality": "high", "resolution": "original", "audio_format": null, "output_dir": null, "same_dir": true }`
+  - 功能：批量提交本地/已下载媒体格式转换任务至统一调度队列（`category: "convert"`、`engine: "ffmpeg"`），返回 `201 { "tasks": [...DownloadTask], "count": N }`。
+- 流媒体下载前兼容选项：`POST /api/tasks` 的 `options.convert_preset` 支持传入 `"ae_mp4" | "ae_prores" | "smart_mp4"`，下载后由 `PostProcessorPipeline` 自动调用 FFmpeg 转码并按常规媒体目录归档。
 
 ## 6. 网盘分享与资源搜索
 

@@ -45,24 +45,24 @@ async def open_api(app):
 
 def test_semver_parsing_and_comparison() -> None:
     """验证版本号规范化、预发布比较与新版本判定。"""
-    assert __version__ == "1.0.1"
+    assert __version__ == "1.1.0"
     assert normalize_version_tag(" v1.2.3 ") == "1.2.3"
-    assert parse_version("v1.0.1") > parse_version("1.0.1-rc.1")
-    assert is_newer_version("v1.0.2", "1.0.1") is True
-    assert is_newer_version("1.1.0", "1.0.9") is True
-    assert is_newer_version("v1.0.1", "1.0.1") is False
-    assert is_newer_version("1.0.0", "1.0.1") is False
-    assert is_newer_version("1.0.1-beta.2", "1.0.1") is False
-    assert is_newer_version("invalid-tag", "1.0.1") is False
+    assert parse_version("v1.1.0") > parse_version("1.1.0-rc.1")
+    assert is_newer_version("v1.1.1", "1.1.0") is True
+    assert is_newer_version("1.2.0", "1.1.0") is True
+    assert is_newer_version("v1.1.0", "1.1.0") is False
+    assert is_newer_version("1.0.1", "1.1.0") is False
+    assert is_newer_version("1.1.0-beta.2", "1.1.0") is False
+    assert is_newer_version("invalid-tag", "1.1.0") is False
 
 
 @pytest.mark.asyncio
 async def test_health_version_and_auto_check_setting_roundtrip(config: Settings) -> None:
-    """健康检查返回 1.0.0，auto_check_updates 设置可正确读写。"""
+    """健康检查返回 1.1.0，auto_check_updates 设置可正确读写。"""
     async with open_api(create_app(config)) as api:
         health = await api.get("/api/health")
         assert health.status_code == 200
-        assert health.json()["version"] == "1.0.1"
+        assert health.json()["version"] == "1.1.0"
 
         current = (await api.get("/api/settings")).json()
         assert current["auto_check_updates"] is True
@@ -78,8 +78,8 @@ async def test_health_version_and_auto_check_setting_roundtrip(config: Settings)
 @pytest.mark.asyncio
 async def test_update_check_available_up_to_date_and_offline(config: Settings) -> None:
     """覆盖有新版本、已是最新、尚未发布(404)与网络故障四类检查状态。"""
-    msi_name = "Every Downloader_1.1.0_x64_zh-CN.msi"
-    msi_bytes = _MSI_MAGIC + b"valid-msi-payload-1.1.0"
+    msi_name = "Every Downloader_1.2.0_x64_zh-CN.msi"
+    msi_bytes = _MSI_MAGIC + b"valid-msi-payload-1.2.0"
     msi_sha = hashlib.sha256(msi_bytes).hexdigest()
 
     async with open_api(create_app(config)) as api:
@@ -88,28 +88,28 @@ async def test_update_check_available_up_to_date_and_offline(config: Settings) -
                 return_value=httpx.Response(
                     200,
                     json={
-                        "tag_name": "v1.1.0",
-                        "name": "Every Downloader v1.1.0",
+                        "tag_name": "v1.2.0",
+                        "name": "Every Downloader v1.2.0",
                         "body": "- 新增自动更新校验\n- 修复已知问题",
                         "published_at": "2026-12-20T08:00:00Z",
-                        "html_url": "https://github.com/Mikuku-Kawaii/EveryDownloader/releases/tag/v1.1.0",
+                        "html_url": "https://github.com/Mikuku-Kawaii/EveryDownloader/releases/tag/v1.2.0",
                         "assets": [
                             {
                                 "name": msi_name,
                                 "size": len(msi_bytes),
-                                "browser_download_url": f"https://github.com/Mikuku-Kawaii/EveryDownloader/releases/download/v1.1.0/{msi_name}",
+                                "browser_download_url": f"https://github.com/Mikuku-Kawaii/EveryDownloader/releases/download/v1.2.0/{msi_name}",
                             },
                             {
                                 "name": "SHA256SUMS.txt",
                                 "size": 128,
-                                "browser_download_url": "https://github.com/Mikuku-Kawaii/EveryDownloader/releases/download/v1.1.0/SHA256SUMS.txt",
+                                "browser_download_url": "https://github.com/Mikuku-Kawaii/EveryDownloader/releases/download/v1.2.0/SHA256SUMS.txt",
                             },
                         ],
                     },
                 )
             )
             mock.get(
-                "https://github.com/Mikuku-Kawaii/EveryDownloader/releases/download/v1.1.0/SHA256SUMS.txt"
+                "https://github.com/Mikuku-Kawaii/EveryDownloader/releases/download/v1.2.0/SHA256SUMS.txt"
             ).mock(return_value=httpx.Response(200, text=f"{msi_sha}  {msi_name}\n"))
 
             res = await api.get("/api/system/update/check")
@@ -117,8 +117,8 @@ async def test_update_check_available_up_to_date_and_offline(config: Settings) -
             body = res.json()
             assert body["ok"] is True
             assert body["status"] == "available"
-            assert body["current_version"] == "1.0.1"
-            assert body["latest_version"] == "1.1.0"
+            assert body["current_version"] == "1.1.0"
+            assert body["latest_version"] == "1.2.0"
             assert body["update_available"] is True
             assert body["asset_name"] == msi_name
             assert body["sha256"] == msi_sha
@@ -148,10 +148,10 @@ async def test_update_download_verify_and_install_flow(
     config: Settings, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """覆盖安全流式下载、镜像回退、SHA-256 校验与 msiexec 无 shell 启动。"""
-    msi_name = "Every Downloader_1.1.0_x64_zh-CN.msi"
+    msi_name = "Every Downloader_1.2.0_x64_zh-CN.msi"
     msi_bytes = _MSI_MAGIC + b"\x01\x02\x03" * 256
     msi_sha = hashlib.sha256(msi_bytes).hexdigest()
-    official_url = f"https://github.com/Mikuku-Kawaii/EveryDownloader/releases/download/v1.1.0/{msi_name}"
+    official_url = f"https://github.com/Mikuku-Kawaii/EveryDownloader/releases/download/v1.2.0/{msi_name}"
 
     launched: list[tuple[list[str], bool]] = []
 
@@ -172,10 +172,10 @@ async def test_update_download_verify_and_install_flow(
                 return_value=httpx.Response(
                     200,
                     json={
-                        "tag_name": "v1.1.0",
-                        "name": "v1.1.0",
+                        "tag_name": "v1.2.0",
+                        "name": "v1.2.0",
                         "body": "update notes",
-                        "html_url": "https://github.com/Mikuku-Kawaii/EveryDownloader/releases/tag/v1.1.0",
+                        "html_url": "https://github.com/Mikuku-Kawaii/EveryDownloader/releases/tag/v1.2.0",
                         "assets": [
                             {
                                 "name": msi_name,
@@ -185,14 +185,14 @@ async def test_update_download_verify_and_install_flow(
                             {
                                 "name": "SHA256SUMS.txt",
                                 "size": 120,
-                                "browser_download_url": "https://github.com/Mikuku-Kawaii/EveryDownloader/releases/download/v1.1.0/SHA256SUMS.txt",
+                                "browser_download_url": "https://github.com/Mikuku-Kawaii/EveryDownloader/releases/download/v1.2.0/SHA256SUMS.txt",
                             },
                         ],
                     },
                 )
             )
             mock.get(
-                "https://github.com/Mikuku-Kawaii/EveryDownloader/releases/download/v1.1.0/SHA256SUMS.txt"
+                "https://github.com/Mikuku-Kawaii/EveryDownloader/releases/download/v1.2.0/SHA256SUMS.txt"
             ).mock(return_value=httpx.Response(200, text=f"{msi_sha}  {msi_name}\n"))
             mock.get(official_url).mock(
                 return_value=httpx.Response(
@@ -231,10 +231,10 @@ async def test_update_download_verify_and_install_flow(
 @pytest.mark.asyncio
 async def test_update_download_rejects_corrupted_sha256(config: Settings) -> None:
     """SHA-256 校验不匹配时应清理损坏分片文件并进入 error 状态。"""
-    msi_name = "Every Downloader_1.1.0_x64_zh-CN.msi"
+    msi_name = "Every Downloader_1.2.0_x64_zh-CN.msi"
     msi_bytes = _MSI_MAGIC + b"tampered-bytes"
     wrong_sha = "0" * 64
-    official_url = f"https://github.com/Mikuku-Kawaii/EveryDownloader/releases/download/v1.1.0/{msi_name}"
+    official_url = f"https://github.com/Mikuku-Kawaii/EveryDownloader/releases/download/v1.2.0/{msi_name}"
 
     async with open_api(create_app(config)) as api:
         with respx.mock(assert_all_called=False) as mock:
@@ -242,8 +242,8 @@ async def test_update_download_rejects_corrupted_sha256(config: Settings) -> Non
                 return_value=httpx.Response(
                     200,
                     json={
-                        "tag_name": "v1.1.0",
-                        "name": "v1.1.0",
+                        "tag_name": "v1.2.0",
+                        "name": "v1.2.0",
                         "assets": [
                             {
                                 "name": msi_name,
@@ -253,14 +253,14 @@ async def test_update_download_rejects_corrupted_sha256(config: Settings) -> Non
                             {
                                 "name": "SHA256SUMS.txt",
                                 "size": 120,
-                                "browser_download_url": "https://github.com/Mikuku-Kawaii/EveryDownloader/releases/download/v1.1.0/SHA256SUMS.txt",
+                                "browser_download_url": "https://github.com/Mikuku-Kawaii/EveryDownloader/releases/download/v1.2.0/SHA256SUMS.txt",
                             },
                         ],
                     },
                 )
             )
             mock.get(
-                "https://github.com/Mikuku-Kawaii/EveryDownloader/releases/download/v1.1.0/SHA256SUMS.txt"
+                "https://github.com/Mikuku-Kawaii/EveryDownloader/releases/download/v1.2.0/SHA256SUMS.txt"
             ).mock(return_value=httpx.Response(200, text=f"{wrong_sha}  {msi_name}\n"))
             mock.get(official_url).mock(return_value=httpx.Response(200, content=msi_bytes))
 

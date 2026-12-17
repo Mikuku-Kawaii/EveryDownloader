@@ -23,6 +23,7 @@ from starlette.exceptions import HTTPException
 
 from app import __version__
 from app.api.anime_routes import anime_router, preload_bangumi
+from app.api.convert_routes import convert_router
 from app.api.music_routes import music_router
 from app.api.cache_routes import cache_router
 from app.api.cloud_routes import cloud_router
@@ -273,6 +274,7 @@ def create_app(
 
     app.include_router(router)
     app.include_router(anime_router)
+    app.include_router(convert_router)
     app.include_router(music_router)
     app.include_router(cache_router)
     app.include_router(cloud_router)

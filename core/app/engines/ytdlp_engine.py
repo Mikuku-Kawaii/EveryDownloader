@@ -26,6 +26,7 @@ from app.engines.manager import (
     sanitize_cli_error,
     task_directory,
 )
+from app.providers.audio.youtube_login import ytdlp_cookie_args
 
 _PROGRESS = re.compile(r"^\[download\]\s+(\d+(?:\.\d+)?)%")
 _ETA = re.compile(r"\bETA\s+(\d+(?::\d{2}){0,2})\b")
@@ -231,10 +232,15 @@ class YtDlpEngine(ManagedEngine):
                   and not (audio_only and preset in _FORMATS)):
                 selected = quality
         order = []
+        convert_preset = str(options.get("convert_preset") or "")
         norm_vcodec = normalize_prefer_codec(options.get("prefer_codec") or payload.get("prefer_codec")) or ""
+        if not norm_vcodec and convert_preset in {"ae_mp4", "smart_mp4"}:
+            norm_vcodec = "h264"
         if codec := _VIDEO_CODECS.get(norm_vcodec):
             order.append(f"vcodec:{codec}")
         norm_acodec = normalize_prefer_audio(options.get("prefer_audio") or payload.get("prefer_audio")) or ""
+        if not norm_acodec and convert_preset in {"ae_mp4", "smart_mp4"}:
+            norm_acodec = "aac"
         if codec := _AUDIO_CODECS.get(norm_acodec):
             order.append(f"acodec:{codec}")
         if order:
@@ -302,22 +308,26 @@ class YtDlpEngine(ManagedEngine):
                         recovery_action="manual_verify",
                     )
 
-            args = self.build_command(binary, url, output, payload, options, settings)
-            try:
-                await run_cli(args, output, self.name, consume)
-            except EngineError as exc:
-                if exc.error_code is None and _should_retry_youtube_fallback(url, captured_lines):
-                    files.clear()
-                    captured_lines.clear()
-                    fallback_args = self.build_command(
-                        binary, url, output, payload, options, settings, extra_args=_YOUTUBE_FALLBACK_ARGS,
-                    )
-                    try:
-                        await run_cli(fallback_args, output, self.name, consume)
-                    except EngineError as retry_exc:
-                        raise _classify_ytdlp_failure(retry_exc, captured_lines, proxy_arg=proxy_arg) from retry_exc
-                else:
-                    raise _classify_ytdlp_failure(exc, captured_lines, proxy_arg=proxy_arg) from exc
+            with ytdlp_cookie_args(settings if _is_youtube_url(url) else None) as cookie_args:
+                args = self.build_command(
+                    binary, url, output, payload, options, settings, extra_args=cookie_args or None
+                )
+                try:
+                    await run_cli(args, output, self.name, consume)
+                except EngineError as exc:
+                    if exc.error_code is None and _should_retry_youtube_fallback(url, captured_lines):
+                        files.clear()
+                        captured_lines.clear()
+                        fallback_args = self.build_command(
+                            binary, url, output, payload, options, settings,
+                            extra_args=[*_YOUTUBE_FALLBACK_ARGS, *cookie_args],
+                        )
+                        try:
+                            await run_cli(fallback_args, output, self.name, consume)
+                        except EngineError as retry_exc:
+                            raise _classify_ytdlp_failure(retry_exc, captured_lines, proxy_arg=proxy_arg) from retry_exc
+                    else:
+                        raise _classify_ytdlp_failure(exc, captured_lines, proxy_arg=proxy_arg) from exc
             await on_progress(ProgressUpdate(progress=100, speed_bps=0))
             return next(iter(files)) if len(files) == 1 else output
 

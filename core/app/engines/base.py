@@ -33,6 +33,7 @@ _ENGINE_NAMES = {
     EngineType.YTDLP: "yt-dlp",
     EngineType.BBDOWN: "BBDown",
     EngineType.SLSKD: "slskd",
+    EngineType.FFMPEG: "FFmpeg",
 }
 _ENGINE_ROLES = {
     EngineType.ARIA2: "BT / Magnet / HTTP 下载",
@@ -41,6 +42,7 @@ _ENGINE_ROLES = {
     EngineType.YTDLP: "流媒体下载",
     EngineType.BBDOWN: "B 站视频下载",
     EngineType.SLSKD: "Soulseek 音频下载",
+    EngineType.FFMPEG: "媒体转码与封装",
 }
 _MEDIA_SUFFIXES = {".mp3", ".flac", ".wav", ".mp4", ".mkv", ".zip", ".ass", ".srt", ".lrc"}
 
@@ -199,8 +201,9 @@ class EngineRegistry:
         return engine.name if engine is not None else _ENGINE_NAMES[engine_type]
 
     async def list_statuses(self, *, check_updates: bool = False) -> list[EngineStatus]:
-        """汇总所有引擎的状态，单个适配器失败时仍返回其他引擎。"""
-        return list(await asyncio.gather(*(self._status(kind, check_updates) for kind in EngineType)))
+        """汇总核心下载引擎的状态，单个适配器失败时仍返回其他引擎。"""
+        kinds = tuple(kind for kind in EngineType if kind != EngineType.FFMPEG)
+        return list(await asyncio.gather(*(self._status(kind, check_updates) for kind in kinds)))
 
     async def _status(self, kind: EngineType, check_updates: bool) -> EngineStatus:
         """获取单个引擎的状态，并转换适配器异常。"""

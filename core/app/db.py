@@ -276,6 +276,10 @@ class Database:
         self.music_session: SecretStr | None = None
         self.music_expired = False
         self.music_revision = ""
+        self.music_nicknames: dict[str, str] = {}
+        self.music_sessions: dict[str, SecretStr] = {}
+        self.music_expired_map: dict[str, bool] = {}
+        self.music_revisions: dict[str, str] = {}
 
     @property
     def connection(self) -> aiosqlite.Connection:
@@ -306,14 +310,25 @@ class Database:
             await self._migrate_task_payload_secrets()
             await self._migrate_rss_seen_cache()
             await self.purge_expired_cache()
-            record = await self._fetchone("SELECT nickname, credential FROM music_accounts WHERE provider='netease'")
-            if record and PERSISTENT:
-                self.music_nickname = record["nickname"]
-                try:
-                    self.music_session = SecretStr(crypt_bytes(record["credential"], decrypt=True).decode())
-                    self.music_revision = uuid4().hex
-                except (OSError, UnicodeError, VaultError):
-                    self.music_expired = True
+            async with self.connection.execute(
+                "SELECT provider, nickname, credential FROM music_accounts"
+            ) as cursor:
+                records = await cursor.fetchall()
+            if PERSISTENT:
+                for record in records:
+                    provider = str(record["provider"])
+                    nickname = str(record["nickname"] or "")
+                    self.music_nicknames[provider] = nickname
+                    try:
+                        secret = SecretStr(crypt_bytes(record["credential"], decrypt=True).decode())
+                        self.music_sessions[provider] = secret
+                        self.music_revisions[provider] = uuid4().hex
+                    except (OSError, UnicodeError, VaultError):
+                        self.music_expired_map[provider] = True
+                self.music_nickname = self.music_nicknames.get("netease", "")
+                self.music_session = self.music_sessions.get("netease")
+                self.music_expired = self.music_expired_map.get("netease", False)
+                self.music_revision = self.music_revisions.get("netease", "")
         except BaseException:
             await self.close()
             raise
@@ -719,20 +734,41 @@ class Database:
             raise RuntimeError("应用设置尚未初始化")
         settings = self._deserialize_settings(row["settings_json"])
         settings._netease_session = self.music_session
-        settings._music_revision = self.music_revision
+        settings._qqmusic_session = self.music_sessions.get("qqmusic")
+        settings._youtube_music_session = self.music_sessions.get("youtube_music")
+        settings._music_revision = "|".join(
+            f"{provider}:{rev}" for provider, rev in sorted(self.music_revisions.items())
+        ) or self.music_revision
         return settings
 
-    async def save_music_session(self, cookie: str = "", nickname: str = "", *, expired: bool = False) -> None:
-        """原子替换账号凭据，并切换权限搜索结果的缓存版本。"""
-        if cookie and PERSISTENT:
-            encrypted = crypt_bytes(cookie.encode())
-            await self._execute("INSERT OR REPLACE INTO music_accounts VALUES ('netease', ?, ?)", (nickname, encrypted))
+    async def save_music_account(
+        self, provider: str, credential: str = "", nickname: str = "", *, expired: bool = False
+    ) -> None:
+        """原子替换指定音乐平台账号凭据，并刷新权限缓存版本。"""
+        if credential and PERSISTENT:
+            encrypted = crypt_bytes(credential.encode())
+            await self._execute(
+                "INSERT OR REPLACE INTO music_accounts VALUES (?, ?, ?)", (provider, nickname, encrypted)
+            )
         else:
-            await self._execute("DELETE FROM music_accounts WHERE provider='netease'")
-        self.music_nickname = nickname
-        self.music_session = SecretStr(cookie) if cookie else None
-        self.music_expired = expired
-        self.music_revision = uuid4().hex
+            await self._execute("DELETE FROM music_accounts WHERE provider=?", (provider,))
+        self.music_nicknames[provider] = nickname
+        if credential:
+            self.music_sessions[provider] = SecretStr(credential)
+        else:
+            self.music_sessions.pop(provider, None)
+        self.music_expired_map[provider] = expired
+        rev = uuid4().hex
+        self.music_revisions[provider] = rev
+        if provider == "netease":
+            self.music_nickname = nickname
+            self.music_session = self.music_sessions.get("netease")
+            self.music_expired = expired
+            self.music_revision = rev
+
+    async def save_music_session(self, cookie: str = "", nickname: str = "", *, expired: bool = False) -> None:
+        """兼容网易云账号会话保存接口。"""
+        await self.save_music_account("netease", cookie, nickname, expired=expired)
 
     async def save_settings(self, settings: AppSettings) -> None:
         """加密敏感凭证并保存应用设置。"""

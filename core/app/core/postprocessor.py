@@ -12,7 +12,8 @@ from urllib.parse import urlsplit
 
 from app.config import safe_join, sanitize_filename
 from app.core.audio_tagger import AUDIO_TYPES, AudioTagger, find_cover
-from app.core.models import AppSettings, DownloadTask
+from app.core.converter import PRESET_MAP, build_convert_output_path, run_ffmpeg_convert
+from app.core.models import AppSettings, DownloadTask, MediaCategory
 from app.core.organizer import VIDEO_TYPES, MediaOrganizer, checked_source, media_files
 from app.core.subtitle_binder import MAX_SUBTITLE_BYTES, SUBTITLE_TYPES, SubtitleBinder
 from app.db import Database
@@ -79,6 +80,11 @@ class PostProcessorPipeline:
     ) -> Path | ArchivedMovie:
         """处理单文件或整棵下载树，以现有进度模型报告处理步骤。"""
         root = Path(settings.download_dir)
+        if task.category == MediaCategory.CONVERT:
+            converted = downloaded_path.resolve()
+            if self.db is not None and converted.is_file():
+                await self._record_archived(task.id, [converted], [])
+            return converted
         source = checked_source(root, downloaded_path)
         if on_progress:
             await on_progress(ProgressUpdate(detail_text="正在处理并归档媒体"))
@@ -86,6 +92,9 @@ class PostProcessorPipeline:
             movie = await self._movie_subtitles(task, source, options, settings)
             if movie is not None:
                 return movie
+        convert_preset = str(options.get("convert_preset") or "")
+        if convert_preset in PRESET_MAP:
+            return await self._convert_and_archive(task, source, convert_preset, options, settings, on_progress)
         streaming = task.category == "streaming" or (
             task.subtype == "asmr" and options.get("route_to_asmr")
         )
@@ -121,6 +130,77 @@ class PostProcessorPipeline:
             return result
         finally:
             self.organizer.release_inflight_refs(reserved)
+
+    async def _convert_and_archive(
+        self,
+        task: DownloadTask,
+        source: Path,
+        preset_id: str,
+        options: dict,
+        settings: AppSettings,
+        on_progress: ProgressCallback | None,
+    ) -> Path:
+        """对刚下载完成的主媒体执行剪辑兼容格式转换后按规范归档。"""
+        root = Path(settings.download_dir)
+        base = source if source.is_dir() else source.parent
+        files = await asyncio.to_thread(lambda: list(media_files(source)))
+        videos = [file for file in files if file.suffix.lower() in VIDEO_TYPES]
+        targets = videos if videos else ([source] if source.is_file() else [])
+        if not targets:
+            raise ValueError("未找到可执行格式转换的主媒体文件")
+
+        with TemporaryDirectory(dir=root) as scratch:
+            scratch_path = Path(scratch)
+            companions: dict[Path, Path] = {}
+            converted_single: Path | None = None
+            for media in targets:
+                preset = PRESET_MAP[preset_id]
+                out_name = f"{sanitize_filename(media.stem)}{preset.suffix}.{preset.container}"
+                staged_out = safe_join(scratch_path, out_name)
+                await run_ffmpeg_convert(
+                    media,
+                    staged_out,
+                    preset_id,
+                    engine_manager=self.engine_manager,
+                    on_progress=on_progress,
+                )
+                if source.is_file():
+                    converted_single = staged_out
+                else:
+                    rel = media.relative_to(base).with_name(staged_out.name)
+                    staged_rel = safe_join(scratch_path, *(sanitize_filename(p) for p in rel.parts))
+                    staged_rel.parent.mkdir(parents=True, exist_ok=True)
+                    if staged_out != staged_rel:
+                        staged_out.replace(staged_rel)
+                    companions[media] = staged_rel
+
+            directory = self.organizer.directory(task, source, options, settings)
+            directory.mkdir(parents=True, exist_ok=True)
+            reserved: list[Path] = []
+            created_files: list[Path] = []
+            referenced_files: list[Path] = []
+            try:
+                if converted_single is not None:
+                    dest = safe_join(directory, converted_single.name)
+                    path, created = await _file_io(
+                        self.organizer.archive_file_status, converted_single, dest, reserve_paths=reserved
+                    )
+                    (created_files if created else referenced_files).append(path)
+                    await self._record_archived(task.id, created_files, referenced_files)
+                    return path
+
+                for item in files:
+                    actual = companions.get(item, item)
+                    rel = item.relative_to(base).with_name(actual.name)
+                    dest = safe_join(directory, *(sanitize_filename(p) for p in rel.parts))
+                    path, created = await _file_io(
+                        self.organizer.archive_file_status, actual, dest, reserve_paths=reserved
+                    )
+                    (created_files if created else referenced_files).append(path)
+                await self._record_archived(task.id, created_files, referenced_files)
+                return directory
+            finally:
+                self.organizer.release_inflight_refs(reserved)
 
     async def _movie_subtitles(
         self, task: DownloadTask, source: Path, options: dict, settings: AppSettings

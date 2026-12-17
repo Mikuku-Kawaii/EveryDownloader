@@ -17,6 +17,7 @@ from app.core.models import (
     StreamParseResult, StreamQualityOption, format_bytes,
 )
 from app.engines.manager import _has_reparse_point, _which_with_clean_path, js_runtime_args, process_scope
+from app.providers.audio.youtube_login import ytdlp_cookie_args
 from app.providers.audio import SourceUnavailable, duration_text
 from app.providers.base import StreamSniffer as StreamSnifferProtocol, build_http_client
 from app.providers.cloud.link_parser import extract_links
@@ -296,12 +297,19 @@ async def ytdlp_info(
     ]
     if flat_playlist:
         args += ["--flat-playlist", "--socket-timeout", "8", "--extractor-retries", "0"]
-    args += ["--", url]
 
+    host = (urlsplit(url).hostname or "").casefold().rstrip(".") if "://" in url else ""
+    is_yt = (
+        url.startswith("ytsearch")
+        or host in {"youtube.com", "youtu.be", "music.youtube.com"}
+        or host.endswith((".youtube.com", ".youtu.be"))
+    )
     budget = timeout if timeout is not None else (22.0 if flat_playlist else 15.0)
     scope_kwargs = {"separate_stderr": True} if _supports_separate_stderr() else {}
-    async with asyncio.timeout(budget), process_scope(args, **scope_kwargs) as process:
-        raw_result = await process.communicate()
+    with ytdlp_cookie_args(settings if is_yt else None) as cookie_args:
+        cmd_args = [*args, *cookie_args, "--", url]
+        async with asyncio.timeout(budget), process_scope(cmd_args, **scope_kwargs) as process:
+            raw_result = await process.communicate()
     if isinstance(raw_result, tuple) and len(raw_result) == 2:
         output, stderr = raw_result
     else:

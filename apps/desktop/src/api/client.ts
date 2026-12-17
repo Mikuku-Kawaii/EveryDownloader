@@ -20,6 +20,9 @@ import type {
   CloudPlatformInfo,
   CloudResolveDownloadResponse,
   CloudResourceSearchResponse,
+  ConvertPresetsResponse,
+  CreateConvertTasksRequest,
+  CreateConvertTasksResponse,
   CreateTaskRequest,
   DownloadTask,
   EngineConfigureResponse,
@@ -29,7 +32,10 @@ import type {
   EngineStatus,
   ExtractedCloudLink,
   HealthResponse,
+  MediaProbeResult,
   MovieMeta,
+  MusicAccountsSnapshot,
+  MusicPlatformStatus,
   ProviderProbeResponse,
   ProvidersHealthResponse,
   SettingsPatch,
@@ -204,6 +210,16 @@ async function cloudLoginCommand<T>(command: string, args: Record<string, unknow
   }
 }
 
+async function musicLoginCommand<T>(command: string, args: Record<string, unknown>): Promise<T> {
+  const invoke = window.__TAURI_INTERNALS__?.invoke;
+  if (!invoke) throw new Error('请在桌面端打开音乐登录窗口。');
+  try {
+    return await invoke(command, args) as T;
+  } catch (error) {
+    throw error instanceof Error ? error : new Error(String(error));
+  }
+}
+
 export interface MusicAccount {
   status: 'signed_out' | 'connected' | 'expired';
   nickname: string;
@@ -211,6 +227,8 @@ export interface MusicAccount {
 }
 export interface MusicLoginCode { id: string; qr_image: string; expires_in: number }
 const neteaseAccount = '/api/music/accounts/netease';
+const qqmusicAccount = '/api/music/accounts/qqmusic';
+const youtubeMusicAccount = '/api/music/accounts/youtube_music';
 
 function query(params: Record<string, string | number | boolean | undefined | null>) {
   const qs = new URLSearchParams();
@@ -229,13 +247,57 @@ export const api = {
     request<UnifiedSearchResponse>('/api/search/unified' + query(params)),
   discoverStreaming: (params: { source?: StreamingDiscoverResponse['source']; q?: string; page?: number; refresh?: boolean } = {}) =>
     request<StreamingDiscoverResponse>('/api/streaming/discover' + query(params)),
+  musicAccounts: () => request<MusicAccountsSnapshot>('/api/music/accounts'),
   musicAccount: () => request<MusicAccount>(neteaseAccount),
   verifyMusicAccount: () => request<MusicAccount>(neteaseAccount + '/verify', { method: 'POST' }),
   disconnectMusic: () => request<MusicAccount>(neteaseAccount, { method: 'DELETE' }),
+  loginNeteaseCookie: (credential: string) =>
+    request<MusicAccount>(neteaseAccount + '/cookie', {
+      method: 'POST',
+      body: JSON.stringify({ credential }),
+    }),
   startMusicLogin: () => request<MusicLoginCode>(neteaseAccount + '/login', { method: 'POST' }),
   pollMusicLogin: (id: string) => request<{ status: 'waiting' | 'scanned' | 'connected' | 'expired' }>(
     neteaseAccount + '/login/' + encodeURIComponent(id)),
   cancelMusicLogin: (id: string) => request<{ ok: boolean }>(neteaseAccount + '/login/' + encodeURIComponent(id), { method: 'DELETE' }),
+  qqmusicAccount: () => request<MusicPlatformStatus>(qqmusicAccount),
+  loginQqmusicCookie: (credential: string) =>
+    request<MusicPlatformStatus>(qqmusicAccount + '/cookie', {
+      method: 'POST',
+      body: JSON.stringify({ credential }),
+    }),
+  verifyQqmusicAccount: () => request<MusicPlatformStatus>(qqmusicAccount + '/verify', { method: 'POST' }),
+  disconnectQqmusic: () => request<MusicPlatformStatus>(qqmusicAccount, { method: 'DELETE' }),
+  youtubeMusicAccount: () => request<MusicPlatformStatus>(youtubeMusicAccount),
+  saveYoutubeMusicConfig: (body: {
+    mode: 'browser' | 'cookies_txt';
+    browser?: string;
+    cookies_txt?: string;
+    verify?: boolean;
+  }) =>
+    request<MusicPlatformStatus>(youtubeMusicAccount + '/config', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  verifyYoutubeMusic: () => request<MusicPlatformStatus>(youtubeMusicAccount + '/verify', { method: 'POST' }),
+  disconnectYoutubeMusic: () => request<MusicPlatformStatus>(youtubeMusicAccount, { method: 'DELETE' }),
+  openMusicLogin: (platform: 'netease' | 'qqmusic', loginId: string) =>
+    musicLoginCommand<void>('open_music_login', { platform, loginId }),
+  finishMusicLogin: (platform: 'netease' | 'qqmusic', loginId: string) =>
+    musicLoginCommand<string>('finish_music_login', { platform, loginId }),
+  cancelMusicLoginCmd: (platform: 'netease' | 'qqmusic', loginId: string) =>
+    musicLoginCommand<void>('cancel_music_login', { platform, loginId }),
+  convertPresets: () => request<ConvertPresetsResponse>('/api/convert/presets'),
+  probeMedia: (path: string) =>
+    request<MediaProbeResult>('/api/convert/probe', {
+      method: 'POST',
+      body: JSON.stringify({ path }),
+    }),
+  createConvertTasks: (body: CreateConvertTasksRequest) =>
+    request<CreateConvertTasksResponse>('/api/convert/tasks', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
   health: (signal?: AbortSignal) => request<HealthResponse>('/api/health', { signal }),
 
   sniff: (text: string) =>
@@ -421,7 +483,7 @@ export const api = {
     }),
 
   systemPick: (body: {
-    mode: 'directory' | 'executable' | 'file';
+    mode: 'directory' | 'executable' | 'file' | 'media_files';
     title?: string;
     initial_dir?: string | null;
   }) =>

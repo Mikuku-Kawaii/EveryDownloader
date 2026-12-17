@@ -106,7 +106,7 @@ function resolveCoverKind(cloud: ReturnType<typeof extractCloudTarget>, media: M
   if (cloud) return 'cloud';
   if (!media) return 'default';
   if (media.subtype === 'asmr') return 'asmr';
-  if (media.category === 'streaming') return 'stream';
+  if (media.category === 'streaming' || media.category === 'convert') return 'stream';
   return media.category;
 }
 

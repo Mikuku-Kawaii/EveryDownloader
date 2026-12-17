@@ -108,7 +108,7 @@ export function useDesktop() {
       }
       if (dialog || !(e.ctrlKey || e.metaKey) || e.shiftKey) return;
       const key = e.key.toLowerCase();
-      if (!/^[1-8kj,]$/.test(key)) return;
+      if (!/^[1-9kj,]$/.test(key)) return;
       e.preventDefault();
       pop?.hidePopover?.();
       pop?.removeAttribute('data-open');
@@ -118,7 +118,11 @@ export function useDesktop() {
         input?.focus();
         input?.select();
       } else if (key === ',') state.openSettings();
-      else state.setActiveStage(key === 'j' ? 'transfers' : stageOrder[Number(key) - 1]);
+      else if (key === 'j') state.setActiveStage('transfers');
+      else {
+        const target = stageOrder[Number(key) - 1];
+        if (target) state.setActiveStage(target);
+      }
     };
     document.addEventListener('keydown', shortcut);
     return () => document.removeEventListener('keydown', shortcut);

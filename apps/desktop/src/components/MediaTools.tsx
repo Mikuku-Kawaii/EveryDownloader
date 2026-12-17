@@ -119,7 +119,11 @@ export function DenseTorrentRow({
   const copyLabel = link.startsWith('magnet:') ? '复制磁链' : '复制链接';
   const source = item.metadata.subgroup || SOURCE_NAMES[item.provider] || item.provider;
   const coverKind: CoverKind =
-    item.subtype === 'asmr' ? 'asmr' : item.category === 'streaming' ? 'stream' : item.category;
+    item.subtype === 'asmr'
+      ? 'asmr'
+      : item.category === 'streaming' || item.category === 'convert'
+        ? 'stream'
+        : item.category;
   return (
     <div
       className={'dense-torrent-row' + (compact ? ' compact' : '')}

@@ -101,6 +101,7 @@ export function downloadMedia(item: MediaItem, subtitle?: SubtitleItem | null, m
     bbdown: 'BBDown',
     ytdlp: 'yt-dlp',
     slskd: 'slskd',
+    ffmpeg: 'FFmpeg',
   };
   const sub = subtitle && canAttach(subtitle) ? subtitle : null;
   void state.enqueueTask({

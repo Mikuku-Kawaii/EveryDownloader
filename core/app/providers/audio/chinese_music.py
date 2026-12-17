@@ -9,6 +9,7 @@ from app.config import sanitize_filename
 from app.core.models import AudioSubtype, EngineType, MediaCategory, MediaItem
 from app.providers.audio import SourceUnavailable, duration_text, failure_message, item_id
 from app.providers.audio.netease_login import netease_request
+from app.providers.audio.qqmusic_login import qqmusic_headers
 from app.providers.public_catalog import SOURCE_ERRORS, CatalogProvider, audio_matches, page_items
 from app.providers.runtime import build_health
 
@@ -17,9 +18,12 @@ _QQ_RPC = "https://u.y.qq.com/cgi-bin/musicu.fcg"
 _PAGE = 20
 
 
-async def _json(get, url, params):
+async def _json(get, url, params, *, headers=None):
     """读取公开 JSON，识别目录服务返回的业务错误。"""
-    response = await get(url, params=params)
+    kwargs = {"params": params}
+    if headers:
+        kwargs["headers"] = headers
+    response = await get(url, **kwargs)
     response.raise_for_status()
     data = response.json()
     if not isinstance(data, dict) or data.get("code") not in (0, 200):
@@ -118,23 +122,44 @@ def _qq_allowed(pay):
     return pay.get("paydownload", pay.get("pay_down")) == 0 and pay.get("payplay", pay.get("pay_play")) == 0
 
 
-async def _qq_request(get, module, method, param):
-    """调用 QQ 音乐的公开网页接口，分别校验外层和业务回执。"""
-    body = {"comm": {"uin": 0, "format": "json", "ct": 24, "cv": 0},
+async def _qq_request(get, module, method, param, *, uin="0", headers=None):
+    """调用 QQ 音乐的网页接口，分别校验外层和业务回执。"""
+    uin_value: int | str = int(uin) if str(uin).isdigit() else 0
+    body = {"comm": {"uin": uin_value, "format": "json", "ct": 24, "cv": 0},
             "request": {"module": module, "method": method, "param": param}}
-    result = (await _json(get, _QQ_RPC, {"data": json.dumps(body, separators=(",", ":"))})).get("request", {})
+    result = (
+        await _json(get, _QQ_RPC, {"data": json.dumps(body, separators=(",", ":"))}, headers=headers)
+    ).get("request", {})
     if result.get("code") != 0 or not isinstance(result.get("data"), dict):
         raise SourceUnavailable("QQ 音乐暂未返回可用的歌曲信息")
     return result["data"]
 
 
-async def _qq_audio(get, mids):
-    """为具有公开下载权限的歌曲获取本次有效的音频地址。"""
+async def _qq_audio(get, mids, *, session=None):
+    """为具有下载权限的歌曲获取本次有效的音频地址，接入账号会话时携带合法登录凭据。"""
     if not mids:
         return {}
-    data = await _qq_request(get, "vkey.GetVkeyServer", "CgiGetVkey", {
-        "guid": "10000", "songmid": mids, "songtype": [0] * len(mids), "uin": "0", "loginflag": 0, "platform": "20",
-    })
+    headers = None
+    uin = "0"
+    loginflag = 0
+    if session is not None:
+        headers, uin = qqmusic_headers(session.get_secret_value())
+        loginflag = 1 if uin and uin != "0" else 0
+    data = await _qq_request(
+        get,
+        "vkey.GetVkeyServer",
+        "CgiGetVkey",
+        {
+            "guid": "10000",
+            "songmid": mids,
+            "songtype": [0] * len(mids),
+            "uin": uin or "0",
+            "loginflag": loginflag,
+            "platform": "20",
+        },
+        uin=uin,
+        headers=headers,
+    )
     bases = [_media_url(value, ("qq.com",)) for value in data.get("sip") or []]
     base = next((value for value in bases if value), None)
     access = {}
@@ -165,12 +190,17 @@ async def resolve_music_file(client, provider, music_id, title, session=None):
     elif provider == "qqmusic" and re.fullmatch(r"[A-Za-z0-9]{1,32}", key):
         detail = await _qq_request(client.get, "music.pf_song_detail_svr", "get_song_detail_yqq", {"song_mid": key})
         track = detail.get("track_info") or {}
-        access = await _qq_audio(client.get, [key]) if track.get("mid") == key and _qq_allowed(track.get("pay") or {}) else {}
+        if track.get("mid") == key and _qq_allowed(track.get("pay") or {}):
+            access = await _qq_audio(client.get, [key])
+        elif session is not None:
+            access = await _qq_audio(client.get, [key], session=session)
+        else:
+            access = {}
     else:
         raise SourceUnavailable("歌曲标识无效，请重新搜索")
     mode, url, ext = access.get(key, ("platform", None, None))
     if mode != "download" or not url:
-        raise SourceUnavailable("该版本当前未提供公开下载，请打开歌曲原页查看")
+        raise SourceUnavailable("该版本当前未提供公开下载或账号尚未解锁，请打开歌曲原页查看")
     filename = f"{sanitize_filename(title)[:140]} [{key}].{ext}"
     return {"url": url, "filename": filename}
 
@@ -187,11 +217,11 @@ class ChineseMusicProvider(CatalogProvider):
         self.display_name = "网易云音乐" if name == "netease" else "QQ 音乐"
 
     async def search(self, query: str, filters: dict, page: int, settings):
-        """筛选可直下视图时排除无登录 0% 可直下的 QQ 音乐，并明确标注 access_mode。"""
-        if self.name == "qqmusic" and filters.get("direct_only"):
+        """筛选可直下视图时排除无登录 0% 可直下的 QQ 音乐，已连接账号时保留账号可下曲目。"""
+        if self.name == "qqmusic" and filters.get("direct_only") and not settings._qqmusic_session:
             return [], build_health(
                 ok=True, count=0, status="degraded",
-                message="QQ 音乐无登录暂不支持直下，已从默认可直下列表排除（可切换单源浏览曲库）",
+                message="QQ 音乐无登录暂不支持直下，已从默认可直下列表排除（登录后或在单源视图可浏览）",
             )
         items, health = await super().search(query, filters, page, settings)
         if health.ok and self.name == "qqmusic" and items and not any(
@@ -243,6 +273,17 @@ class ChineseMusicProvider(CatalogProvider):
                         access[key] = ("account_download", None, None)
             except SOURCE_ERRORS as exc:
                 reader.warnings.append(failure_message(exc))
+        elif not net and reader.settings._qqmusic_session:
+            missing = [key for key in songs if access.get(key, (None,))[0] != "download"]
+            if missing:
+                try:
+                    acct_access = await _qq_audio(
+                        reader.client.get, missing, session=reader.settings._qqmusic_session
+                    )
+                    for key, (_, _url, ext) in acct_access.items():
+                        access[key] = ("account_download", None, ext)
+                except SOURCE_ERRORS as exc:
+                    reader.warnings.append(failure_message(exc))
         items = []
         for key, row in songs.items():
             title = row.get("name" if net else "songname")

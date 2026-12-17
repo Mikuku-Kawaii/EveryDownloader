@@ -117,6 +117,7 @@ interface AppState {
   pendingStreamUrl: string | null;
   pendingCloudShare: { url: string; passcode?: string } | null;
   pendingBangumi: { card: BangumiCard; source?: string } | null;
+  pendingConvertPaths: string[];
 
   themePref: ThemePreference;
   resolvedTheme: 'light' | 'dark';
@@ -162,6 +163,8 @@ interface AppState {
   setSniffResult: (res: SniffResponse | null) => void;
   setPendingStreamUrl: (url: string | null) => void;
   setPendingCloudShare: (share: { url: string; passcode?: string } | null) => void;
+  openConverterWithPaths: (paths: string[]) => void;
+  consumePendingConvertPaths: () => string[];
   openBangumiDetail: (card: BangumiCard, source?: string) => void;
   clearPendingBangumi: () => void;
 
@@ -215,6 +218,10 @@ interface AppState {
     title?: string;
     initialDir?: string | null;
   }) => Promise<string | null>;
+  systemPickFiles: (opts: {
+    title?: string;
+    initialDir?: string | null;
+  }) => Promise<string[]>;
   importEngineBinary: (
     name: string,
     executablePath: string,
@@ -314,6 +321,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   pendingStreamUrl: null,
   pendingCloudShare: null,
   pendingBangumi: null,
+  pendingConvertPaths: [],
 
   themePref: DEFAULT_SETTINGS.theme,
   resolvedTheme: resolveTheme(DEFAULT_SETTINGS.theme),
@@ -333,7 +341,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   rssList: [],
 
   settings: DEFAULT_SETTINGS,
-  appVersion: '1.0.1',
+  appVersion: '1.1.0',
   updateInfo: null,
   updateDownload: null,
   systemProxyAddress: null,
@@ -404,6 +412,16 @@ export const useAppStore = create<AppState>((set, get) => ({
   setSniffResult: (res) => set({ sniffResult: res }),
   setPendingStreamUrl: (url) => set({ pendingStreamUrl: url, ...(url && { pendingCloudShare: null }) }),
   setPendingCloudShare: (share) => set({ pendingCloudShare: share, ...(share && { pendingStreamUrl: null }) }),
+  openConverterWithPaths: (paths) =>
+    set((s) => {
+      const merged = Array.from(new Set([...s.pendingConvertPaths, ...paths.filter(Boolean)]));
+      return { activeStage: 'converter', pendingConvertPaths: merged, sniffResult: null, contextMenu: null };
+    }),
+  consumePendingConvertPaths: () => {
+    const items = get().pendingConvertPaths;
+    if (items.length) set({ pendingConvertPaths: [] });
+    return items;
+  },
   openBangumiDetail: (card, source) =>
     set({ pendingBangumi: { card, source }, animeMode: 'wall', activeStage: 'anime', sniffResult: null, contextMenu: null }),
   clearPendingBangumi: () => set({ pendingBangumi: null }),
@@ -649,7 +667,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       applyAccentPreference(settings.accent);
       set({
         backendOnline: true,
-        appVersion: health.version || '1.0.1',
+        appVersion: health.version || '1.1.0',
         settings,
         themePref: settings.theme,
         resolvedTheme: resolved,
@@ -872,6 +890,22 @@ export const useAppStore = create<AppState>((set, get) => ({
     } catch (err) {
       get().showToast(err instanceof Error ? err.message : '呼起文件选择框失败', 'error');
       return null;
+    }
+  },
+
+  systemPickFiles: async (opts) => {
+    try {
+      const res = await api.systemPick({
+        mode: 'media_files',
+        title: opts.title,
+        initial_dir: opts.initialDir ?? null,
+      });
+      if (res.cancelled) return [];
+      const list = res.paths?.length ? res.paths : res.path ? [res.path] : [];
+      return list.filter(Boolean);
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : '呼起文件选择框失败', 'error');
+      return [];
     }
   },
 

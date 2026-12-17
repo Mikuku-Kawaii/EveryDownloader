@@ -3,10 +3,10 @@
  * 严格与 docs/api-contract.md 保持 1:1 契约一致
  */
 
-export type NavStageKey = 'home' | 'anime' | 'movie' | 'audio' | 'sniffer' | 'archives' | 'transfers' | 'settings';
-export type MediaCategory = 'anime' | 'movie' | 'audio' | 'streaming' | 'cloud';
+export type NavStageKey = 'home' | 'anime' | 'movie' | 'audio' | 'sniffer' | 'converter' | 'archives' | 'transfers' | 'settings';
+export type MediaCategory = 'anime' | 'movie' | 'audio' | 'streaming' | 'cloud' | 'convert';
 export type AudioSubtype = 'album' | 'ost' | 'single' | 'asmr';
-export type EngineType = 'aria2' | 'qbit' | 'http_tree' | 'ytdlp' | 'bbdown' | 'slskd';
+export type EngineType = 'aria2' | 'qbit' | 'http_tree' | 'ytdlp' | 'bbdown' | 'slskd' | 'ffmpeg';
 export type TaskStatus =
   | 'queued'
   | 'resolving'
@@ -469,7 +469,82 @@ export interface SystemPickResponse {
   ok: boolean;
   cancelled: boolean;
   path: string | null;
+  paths?: string[];
   message: string;
+}
+
+export interface MusicPlatformStatus {
+  status: 'signed_out' | 'connected' | 'expired';
+  nickname: string;
+  persistent: boolean;
+  auth_mode?: string;
+  detail?: string;
+}
+
+export interface MusicAccountsSnapshot {
+  netease: MusicPlatformStatus;
+  qqmusic: MusicPlatformStatus;
+  youtube_music: MusicPlatformStatus;
+}
+
+export interface MediaProbeResult {
+  path: string;
+  filename: string;
+  container: string;
+  size_bytes: number;
+  duration_seconds: number | null;
+  duration_text: string;
+  has_video: boolean;
+  has_audio: boolean;
+  video_codec: string;
+  width: number | null;
+  height: number | null;
+  fps: number | null;
+  fps_text: string;
+  is_vfr: boolean;
+  pixel_format: string;
+  audio_codec: string;
+  audio_sample_rate: number | null;
+  audio_channels: number | null;
+  ae_compatible: boolean;
+  ae_issues: string[];
+  recommended_preset: string;
+}
+
+export interface ConvertPreset {
+  id: string;
+  name: string;
+  subtitle: string;
+  container: string;
+  video_codec: string;
+  audio_codec: string;
+  audio_only: boolean;
+  recommended: boolean;
+  suffix: string;
+}
+
+export interface ConvertPresetsResponse {
+  ffmpeg_available: boolean;
+  ffprobe_available: boolean;
+  hw_encoders: string[];
+  presets: ConvertPreset[];
+}
+
+export interface CreateConvertTasksRequest {
+  items: Array<{ source_path: string; title?: string }>;
+  preset: string;
+  hw_accel?: 'auto' | 'cpu' | 'h264_nvenc' | 'h264_qsv' | 'h264_amf';
+  fps?: 24 | 30 | 60 | null;
+  quality?: 'high' | 'balanced' | 'compact';
+  resolution?: 'original' | '1080p' | '720p';
+  audio_format?: 'wav' | 'flac' | 'mp3' | 'm4a' | 'opus' | null;
+  output_dir?: string | null;
+  same_dir?: boolean;
+}
+
+export interface CreateConvertTasksResponse {
+  tasks: DownloadTask[];
+  count: number;
 }
 
 export interface EngineImportResponse {
