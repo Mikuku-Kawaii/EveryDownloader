@@ -27,7 +27,7 @@ function ToastItem({ toast }: { toast: ToastState }) {
 
   return (
     <div
-      className="status-toast"
+      className={'status-toast' + (actionList.length > 0 ? ' has-actions' : '')}
       role={toast.level === 'error' ? 'alert' : 'status'}
       data-level={toast.level}
       onMouseEnter={() => setHovered(true)}

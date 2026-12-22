@@ -390,7 +390,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   rssList: [],
 
   settings: DEFAULT_SETTINGS,
-  appVersion: '1.1.1',
+  appVersion: '1.1.2',
   updateInfo: null,
   updateDownload: null,
   updateDialogOpen: false,
@@ -806,7 +806,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       applyAccentPreference(settings.accent);
       set({
         backendOnline: true,
-        appVersion: health.version || '1.1.1',
+        appVersion: health.version || '1.1.2',
         settings,
         themePref: settings.theme,
         resolvedTheme: resolved,

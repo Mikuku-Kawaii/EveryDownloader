@@ -33,8 +33,11 @@
   max-width: 67%;
   color: var(--sub);
 }
-.start-panel button + button {
-  margin-left: 8px;
+.start-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
 }
 .sakura-landscape {
   position: absolute;

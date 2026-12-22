@@ -6,7 +6,90 @@
 }
 
 .converter-queue {
+  position: relative;
   padding: 18px;
+  transition:
+    border-color var(--dur-fast) var(--ease),
+    box-shadow var(--dur-fast) var(--ease),
+    background-color var(--dur-fast) var(--ease);
+}
+
+.converter-queue.is-dragging {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--selection-glow);
+}
+
+.converter-dropzone {
+  border: 1.5px dashed var(--control-edge-hover);
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--l2) 72%, transparent);
+  transition: border-color var(--dur-fast) var(--ease), background-color var(--dur-fast) var(--ease);
+}
+
+.converter-dropzone:hover {
+  border-color: var(--selection-border);
+  background: color-mix(in srgb, var(--selection-surface) 38%, var(--l2));
+}
+
+.converter-drop-strip {
+  width: 100%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 40px;
+  padding: 8px 14px;
+  border-radius: var(--radius-md);
+  border: 1px dashed var(--control-edge-hover);
+  background: color-mix(in srgb, var(--l2) 65%, transparent);
+  color: var(--sub);
+  font-size: 12px;
+  transition:
+    border-color var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease),
+    background-color var(--dur-fast) var(--ease);
+}
+
+.converter-drop-strip:hover {
+  border-color: var(--selection-border);
+  background: color-mix(in srgb, var(--selection-surface) 45%, var(--l2));
+  color: var(--accent-text);
+}
+
+.converter-drop-overlay {
+  position: absolute;
+  inset: 10px;
+  z-index: 6;
+  pointer-events: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 20px;
+  text-align: center;
+  border-radius: var(--radius-md);
+  border: 2px dashed var(--accent);
+  background: color-mix(in srgb, var(--l3) 86%, transparent);
+  backdrop-filter: blur(10px);
+  color: var(--ink);
+  animation: ed-pop-in 145ms var(--ease) backwards;
+}
+
+.converter-drop-overlay small {
+  color: var(--sub);
+  font-size: 12px;
+}
+
+.converter-drop-badge {
+  width: 46px;
+  height: 46px;
+  border-radius: var(--pill);
+  display: grid;
+  place-items: center;
+  color: var(--accent-text);
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  border: 1px solid var(--selection-border);
 }
 
 .converter-file-list {

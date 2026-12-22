@@ -57,6 +57,8 @@ it('模态框内的通知进入顶层，悬停可暂停并自动关闭，原内�
     });
     const alertToast = within(dialog).getByRole('alert');
     const statusToast = within(dialog).getByRole('status');
+    expect(alertToast).toHaveClass('has-actions');
+    expect(statusToast).not.toHaveClass('has-actions');
     expect(statusToast.parentElement).toHaveAttribute('popover', 'manual');
     expect(statusToast.parentElement).toHaveAttribute('data-open');
     fireEvent.mouseEnter(alertToast);

@@ -2,6 +2,7 @@ mod cloud_login;
 mod music_login;
 
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::fs::{self, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
@@ -13,8 +14,8 @@ use std::time::{Duration, Instant};
 use tauri::{
     menu::{Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, RunEvent, State, WebviewWindow,
-    WindowEvent,
+    AppHandle, DragDropEvent, Emitter, Manager, PhysicalPosition, PhysicalSize, RunEvent, State,
+    WebviewWindow, WindowEvent,
 };
 
 #[cfg(windows)]
@@ -33,6 +34,126 @@ const MAX_STDERR_LOG_BYTES: u64 = 5 * 1024 * 1024;
 const MAX_TRAY_TOOLTIP_CHARS: usize = 120;
 const MAX_UPDATE_MSI_BYTES: u64 = 512 * 1024 * 1024;
 const MSI_OLE_MAGIC: [u8; 8] = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
+const MAX_DROPPED_DIR_DEPTH: usize = 3;
+const MAX_DROPPED_MEDIA_FILES: usize = 200;
+const DROPPED_MEDIA_EXTENSIONS: &[&str] = &[
+    "mp4", "mkv", "webm", "mov", "avi", "flv", "wmv", "m4v", "ts", "m2ts", "mpg", "mpeg", "3gp",
+    "ogv", "mp3", "flac", "wav", "m4a", "aac", "ogg", "opus", "wma", "aiff", "aif", "alac", "ape",
+    "wv", "mka",
+];
+const DROPPED_FORBIDDEN_EXTENSIONS: &[&str] = &[
+    "exe", "bat", "cmd", "ps1", "lnk", "vbs", "msi", "dll", "scr",
+];
+
+/// 原生拖拽进入主窗口事件载荷
+#[derive(Clone, Debug, Serialize)]
+struct FileDragEnterPayload {
+    count: usize,
+}
+
+/// 原生拖拽放下事件载荷（已展开目录并过滤危险后缀）
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+struct FileDropPayload {
+    paths: Vec<String>,
+    ignored: usize,
+}
+
+fn path_ext_lower(path: &Path) -> String {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default()
+}
+
+fn push_unique_path(path: &Path, seen: &mut HashSet<String>, out: &mut Vec<String>) {
+    let text = path.to_string_lossy().to_string();
+    if text.is_empty() {
+        return;
+    }
+    #[cfg(windows)]
+    let key = text.to_ascii_lowercase();
+    #[cfg(not(windows))]
+    let key = text.clone();
+    if seen.insert(key) {
+        out.push(text);
+    }
+}
+
+/// 递归扫描拖入的目录，收集常见音视频文件并限制深度与数量。
+fn scan_dropped_dir(
+    dir: &Path,
+    depth: usize,
+    seen: &mut HashSet<String>,
+    out: &mut Vec<String>,
+) -> usize {
+    if depth > MAX_DROPPED_DIR_DEPTH || out.len() >= MAX_DROPPED_MEDIA_FILES {
+        return 0;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut found = 0usize;
+    for entry in entries.flatten() {
+        if out.len() >= MAX_DROPPED_MEDIA_FILES {
+            break;
+        }
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if file_type.is_symlink() {
+            continue;
+        }
+        let path = entry.path();
+        if file_type.is_dir() {
+            found += scan_dropped_dir(&path, depth + 1, seen, out);
+        } else if file_type.is_file() {
+            let ext = path_ext_lower(&path);
+            if DROPPED_MEDIA_EXTENSIONS.contains(&ext.as_str()) {
+                let before = out.len();
+                push_unique_path(&path, seen, out);
+                if out.len() > before {
+                    found += 1;
+                }
+            }
+        }
+    }
+    found
+}
+
+/// 整理拖入主窗口的文件或目录列表：直接文件拦截危险后缀，目录自动展开音视频文件。
+fn collect_dropped_media_paths(raw_paths: &[PathBuf]) -> FileDropPayload {
+    let mut paths = Vec::new();
+    let mut seen = HashSet::new();
+    let mut ignored = 0usize;
+
+    for raw in raw_paths {
+        let Ok(meta) = fs::symlink_metadata(raw) else {
+            ignored += 1;
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            ignored += 1;
+            continue;
+        }
+        if meta.is_file() {
+            let ext = path_ext_lower(raw);
+            if DROPPED_FORBIDDEN_EXTENSIONS.contains(&ext.as_str()) {
+                ignored += 1;
+            } else {
+                push_unique_path(raw, &mut seen, &mut paths);
+            }
+        } else if meta.is_dir() {
+            let added = scan_dropped_dir(raw, 0, &mut seen, &mut paths);
+            if added == 0 {
+                ignored += 1;
+            }
+        } else {
+            ignored += 1;
+        }
+    }
+
+    FileDropPayload { paths, ignored }
+}
 
 /// 暴露给前端 WebView 的 Sidecar 运行时连接信息
 #[derive(Clone, Debug, Serialize)]
@@ -1124,6 +1245,25 @@ pub fn run() {
                 api.prevent_close();
                 hide_main_window_to_tray(window.app_handle());
             }
+            WindowEvent::DragDrop(DragDropEvent::Enter { paths, .. })
+                if window.label() == "main" =>
+            {
+                let _ = window.app_handle().emit(
+                    "desktop://file-drag-enter",
+                    FileDragEnterPayload { count: paths.len() },
+                );
+            }
+            WindowEvent::DragDrop(DragDropEvent::Leave) if window.label() == "main" => {
+                let _ = window.app_handle().emit("desktop://file-drag-leave", ());
+            }
+            WindowEvent::DragDrop(DragDropEvent::Drop { paths, .. })
+                if window.label() == "main" =>
+            {
+                let _ = window
+                    .app_handle()
+                    .emit("desktop://file-drop", collect_dropped_media_paths(paths));
+            }
+            WindowEvent::DragDrop(_) => {}
             _ => {}
         })
         .build(tauri::generate_context!())
@@ -1301,6 +1441,47 @@ mod tests {
         let traversal = format!("{}\\..\\outside\\evil.msi", updates.to_string_lossy());
         assert!(validate_update_msi_path(&traversal, &updates).is_err());
         assert!(validate_update_msi_path(r"\\evil-server\share\update.msi", &updates).is_err());
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn collect_dropped_media_paths_filters_files_and_expands_folders() {
+        let base = std::env::temp_dir().join(format!("ed-drop-test-{}", uuid::Uuid::new_v4()));
+        let media_dir = base.join("album");
+        let empty_dir = base.join("empty");
+        let nested_dir = media_dir.join("sub");
+        fs::create_dir_all(&nested_dir).unwrap();
+        fs::create_dir_all(&empty_dir).unwrap();
+
+        let video = base.join("demo.mp4");
+        let exe = base.join("setup.exe");
+        let lnk = base.join("shortcut.lnk");
+        let audio = media_dir.join("track.FLAC");
+        let nested_mkv = nested_dir.join("clip.mkv");
+        let note = media_dir.join("readme.txt");
+        let empty_note = empty_dir.join("notes.md");
+
+        for p in [&video, &exe, &lnk, &audio, &nested_mkv, &note, &empty_note] {
+            fs::write(p, b"test").unwrap();
+        }
+
+        let payload = collect_dropped_media_paths(&[
+            video.clone(),
+            video.clone(),
+            exe,
+            lnk,
+            media_dir,
+            empty_dir,
+            base.join("missing.mp4"),
+        ]);
+
+        assert_eq!(payload.paths.len(), 3);
+        assert!(payload.paths.contains(&video.to_string_lossy().to_string()));
+        assert!(payload.paths.contains(&audio.to_string_lossy().to_string()));
+        assert!(payload.paths.contains(&nested_mkv.to_string_lossy().to_string()));
+        // exe、lnk、空媒体目录、不存在路径 各计 1 次忽略
+        assert_eq!(payload.ignored, 4);
 
         let _ = fs::remove_dir_all(&base);
     }

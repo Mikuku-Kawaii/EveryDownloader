@@ -249,14 +249,16 @@ function Overview({ active }: { active: boolean }) {
         <div>
           <h2>查找资源或解析链接</h2>
           <p>输入关键词，或粘贴视频、网盘和磁力链接。</p>
-          <button className="ml-button primary" onClick={() => document.getElementById('omni-search')?.focus()}>
-            <Search />
-            融合搜索
-          </button>
-          <button className="ml-button" onClick={() => navigate('sniffer')}>
-            链接解析台
-            <ArrowRight />
-          </button>
+          <div className="start-actions">
+            <button type="button" className="ml-button primary" onClick={() => document.getElementById('omni-search')?.focus()}>
+              <Search />
+              融合搜索
+            </button>
+            <button type="button" className="ml-button" onClick={() => navigate('sniffer')}>
+              链接解析台
+              <ArrowRight />
+            </button>
+          </div>
         </div>
         <svg aria-hidden className="sakura-landscape" viewBox="0 0 360 176" preserveAspectRatio="xMaxYMax meet">
           <circle cx="241" cy="89" r="51" fill="currentColor" opacity=".72" />

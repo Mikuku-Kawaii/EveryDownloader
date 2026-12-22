@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { api, ApiError } from '@/api/client';
 import { HomeStage } from '@/stages/HomeStage';
@@ -710,7 +710,7 @@ it('系统设置常规页支持检查更新、下载并触发立即安装', asyn
   const checkSpy = vi.spyOn(api, 'checkAppUpdate').mockResolvedValue({
     ok: true,
     status: 'available',
-    current_version: '1.1.1',
+    current_version: '1.1.2',
     latest_version: '1.2.0',
     update_available: true,
     repo: 'Mikuku-Kawaii/EveryDownloader',
@@ -745,7 +745,7 @@ it('系统设置常规页支持检查更新、下载并触发立即安装', asyn
   });
 
   render(<SettingsStage active />);
-  expect(screen.getByText('v1.1.1')).toBeVisible();
+  expect(screen.getByText('v1.1.2')).toBeVisible();
 
   click('检查更新');
   await waitFor(() => expect(checkSpy).toHaveBeenCalledWith(true));
@@ -1042,4 +1042,126 @@ it('格式转换工作台、传输中心入口与链接解析兼容预设协同�
       }),
     ),
   );
+});
+
+it('格式转换工作台支持 Tauri 原生拖拽与 HTML5 拖放导入及重复/不支持提示', async () => {
+  const { ConverterStage } = await import('@/stages/ConverterStage');
+  const listeners = new Map<string, (msg: { payload: unknown }) => void>();
+  let nextCb = 1;
+  const invoke = vi.fn(async (cmd: string, args?: { event?: string; handler?: number }) => {
+    if (cmd === 'plugin:event|listen' && args?.event && typeof args.handler === 'number') {
+      return args.handler;
+    }
+    return undefined;
+  });
+  const callbacks = new Map<number, (msg: { payload: unknown }) => void>();
+  vi.stubGlobal('__TAURI_INTERNALS__', {
+    invoke: vi.fn(async (cmd: string, args?: { event?: string; handler?: number }) => {
+      if (cmd === 'plugin:event|listen' && args?.event && typeof args.handler === 'number') {
+        const cb = callbacks.get(args.handler);
+        if (cb) listeners.set(args.event, cb);
+        return args.handler;
+      }
+      if (cmd === 'plugin:event|unlisten' && args?.event) {
+        listeners.delete(args.event);
+      }
+      return invoke(cmd, args);
+    }),
+    transformCallback: (fn: (msg: { payload: unknown }) => void) => {
+      const id = nextCb++;
+      callbacks.set(id, fn);
+      return id;
+    },
+    unregisterCallback: (id: number) => callbacks.delete(id),
+  });
+
+  vi.spyOn(api, 'convertPresets').mockResolvedValue({
+    ffmpeg_available: true,
+    ffprobe_available: true,
+    hw_encoders: [],
+    presets: [],
+  });
+  const probeSpy = vi.spyOn(api, 'probeMedia').mockResolvedValue({
+    path: 'D:\\Videos\\drop_a.mp4',
+    filename: 'drop_a.mp4',
+    container: 'mp4',
+    size_bytes: 1024,
+    duration_seconds: 10,
+    duration_text: '00:10',
+    has_video: true,
+    has_audio: true,
+    video_codec: 'h264',
+    width: 1920,
+    height: 1080,
+    fps: 30,
+    fps_text: '30 fps',
+    is_vfr: false,
+    pixel_format: 'yuv420p',
+    audio_codec: 'aac',
+    audio_sample_rate: 48000,
+    audio_channels: 2,
+    ae_compatible: true,
+    ae_issues: [],
+    recommended_preset: 'ae_mp4',
+  });
+  const toastSpy = vi.spyOn(useAppStore.getState(), 'showToast');
+
+  useAppStore.setState({ backendOnline: true });
+  const { container, rerender } = render(<ConverterStage active />);
+  await act(async () => {
+    await Promise.resolve();
+  });
+
+  // 1) 原生拖拽进入显示悬浮遮罩
+  act(() => {
+    listeners.get('desktop://file-drag-enter')?.({ payload: { count: 2 } });
+  });
+  expect(screen.getByText('松开鼠标，将 2 个项目加入待转换列表')).toBeVisible();
+
+  // 2) 原生拖放放下触发探测与成功提示（带 skipped 统计）
+  act(() => {
+    listeners.get('desktop://file-drop')?.({ payload: { paths: ['D:\\Videos\\drop_a.mp4'], ignored: 1 } });
+  });
+  await waitFor(() => expect(probeSpy).toHaveBeenCalledWith('D:\\Videos\\drop_a.mp4'));
+  expect(toastSpy).toHaveBeenCalledWith('已拖入 1 个媒体文件（跳过 1 个重复或不支持项）', 'success');
+  expect(screen.queryByText(/松开鼠标/)).toBeNull();
+  expect(screen.getByRole('button', { name: /继续拖入音视频文件或文件夹/ })).toBeVisible();
+
+  // 3) 重复拖入提示已在列表
+  act(() => {
+    listeners.get('desktop://file-drop')?.({ payload: { paths: ['D:\\Videos\\drop_a.mp4'], ignored: 0 } });
+  });
+  expect(toastSpy).toHaveBeenCalledWith('拖入的文件已在待转换列表中', 'info');
+
+  // 4) HTML5 drop 支持 file:/// URI 解码
+  const workbench = container.querySelector('.workbench')!;
+  fireEvent.drop(workbench, {
+    dataTransfer: {
+      files: [],
+      types: ['text/uri-list'],
+      getData: (type: string) => (type === 'text/uri-list' ? 'file:///D:/My%20Clips/drop_b.mkv' : ''),
+    },
+  });
+  await waitFor(() => expect(probeSpy).toHaveBeenCalledWith('D:\\My Clips\\drop_b.mkv'));
+
+  // 5) 纯浏览器无路径 File 弹出引导提示
+  fireEvent.drop(workbench, {
+    dataTransfer: {
+      files: [new File(['x'], 'no-path.mp4', { type: 'video/mp4' })],
+      types: ['Files'],
+      getData: () => '',
+    },
+  });
+  expect(toastSpy).toHaveBeenCalledWith(
+    '浏览器预览模式无法读取本地完整路径，请在桌面端直接拖入或点击「添加本地文件」',
+    'info',
+  );
+
+  // 6) 切换为非激活状态后注销监听，不再误接收拖入
+  rerender(<ConverterStage active={false} />);
+  await act(async () => {
+    await Promise.resolve();
+  });
+  expect(listeners.size).toBe(0);
+  vi.unstubAllGlobals();
 });

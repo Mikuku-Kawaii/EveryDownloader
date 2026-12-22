@@ -1,7 +1,7 @@
 import '@/styles/converter.css';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Clapperboard, FolderOpen, ListPlus, Plus, Sparkles, Trash2, X } from 'lucide-react';
-import { api } from '@/api/client';
+import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from 'react';
+import { Clapperboard, FolderOpen, ListPlus, Plus, Sparkles, Trash2, Upload, X } from 'lucide-react';
+import { api, listenDesktopEvent } from '@/api/client';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { InlineAlert } from '@/components/ui/InlineAlert';
@@ -112,6 +112,50 @@ function basename(path: string): string {
   return parts[parts.length - 1] || path;
 }
 
+/** 将 file:// URI 还原为本地文件路径（兼容 Windows 盘符与 percent-encoding）。 */
+function fileUriToPath(uri: string): string | null {
+  const trimmed = uri.trim();
+  if (!/^file:\/\//i.test(trimmed)) return null;
+  try {
+    const parsed = new URL(trimmed);
+    let pathname = decodeURIComponent(parsed.pathname);
+    if (parsed.host && parsed.host.toLowerCase() !== 'localhost') {
+      return `\\\\${parsed.host}${pathname.replace(/\//g, '\\')}`;
+    }
+    if (/^\/[a-zA-Z]:/.test(pathname)) {
+      pathname = pathname.slice(1).replace(/\//g, '\\');
+    }
+    return pathname || null;
+  } catch {
+    return null;
+  }
+}
+
+/** 从 HTML5 drop DataTransfer 中尽可能提取本地文件路径。 */
+function extractHtml5DroppedPaths(dt: DataTransfer): { paths: string[]; hadFilesWithoutPath: boolean } {
+  const paths: string[] = [];
+  let hadFilesWithoutPath = false;
+  const files = Array.from(dt.files ?? []);
+  for (const file of files) {
+    const rawPath = (file as File & { path?: string }).path;
+    if (typeof rawPath === 'string' && rawPath.trim()) {
+      paths.push(rawPath.trim());
+    } else {
+      hadFilesWithoutPath = true;
+    }
+  }
+  const uriList = dt.getData('text/uri-list');
+  if (uriList) {
+    for (const line of uriList.split(/\r?\n/)) {
+      const cleaned = line.trim();
+      if (!cleaned || cleaned.startsWith('#')) continue;
+      const converted = fileUriToPath(cleaned);
+      if (converted) paths.push(converted);
+    }
+  }
+  return { paths: Array.from(new Set(paths)), hadFilesWithoutPath };
+}
+
 /** 媒体格式转换工作台（支持本地文件与已完成下载导入、AE/PR 兼容性体检与实时批量转码）。 */
 export function ConverterStage({ active = true }: { active?: boolean }) {
   const backendOnline = useAppStore((s) => s.backendOnline);
@@ -140,6 +184,9 @@ export function ConverterStage({ active = true }: { active?: boolean }) {
 
   const [importOpen, setImportOpen] = useState(false);
   const [importSelected, setImportSelected] = useState<Set<string>>(new Set());
+  const [dragging, setDragging] = useState(false);
+  const [dragCount, setDragCount] = useState<number | null>(null);
+  const dragDepthRef = useRef(0);
 
   const presets = capabilities?.presets.length ? capabilities.presets : fallbackPresets;
   const activePreset = presets.find((item) => item.id === preset) || presets[0];
@@ -161,10 +208,10 @@ export function ConverterStage({ active = true }: { active?: boolean }) {
   }, [active, backendOnline]);
 
   const addPaths = useCallback((rawPaths: string[]) => {
-    const toProbe = Array.from(new Set(rawPaths.map((p) => p.trim()).filter(Boolean))).filter(
-      (p) => !queuePathsRef.current.has(p),
-    );
-    if (!toProbe.length) return;
+    const unique = Array.from(new Set(rawPaths.map((p) => p.trim()).filter(Boolean)));
+    const toProbe = unique.filter((p) => !queuePathsRef.current.has(p));
+    const duplicates = unique.length - toProbe.length;
+    if (!toProbe.length) return { added: 0, duplicates };
     for (const path of toProbe) queuePathsRef.current.add(path);
     setQueue((prev) => [
       ...prev,
@@ -186,7 +233,103 @@ export function ConverterStage({ active = true }: { active?: boolean }) {
           );
         });
     }
+    return { added: toProbe.length, duplicates };
   }, []);
+
+  const handleDroppedPaths = useCallback(
+    (paths: string[], ignored = 0) => {
+      const { added, duplicates } = addPaths(paths);
+      const skipped = duplicates + Math.max(0, ignored);
+      if (added > 0 && skipped > 0) {
+        showToast(`已拖入 ${added} 个媒体文件（跳过 ${skipped} 个重复或不支持项）`, 'success');
+      } else if (added > 0) {
+        showToast(`已拖入 ${added} 个媒体文件`, 'success');
+      } else if (duplicates > 0) {
+        showToast('拖入的文件已在待转换列表中', 'info');
+      } else {
+        showToast('未检测到可转换的本地音视频文件', 'warn');
+      }
+    },
+    [addPaths, showToast],
+  );
+
+  useEffect(() => {
+    if (!active) {
+      setDragging(false);
+      setDragCount(null);
+      dragDepthRef.current = 0;
+      return;
+    }
+    const stopEnter = listenDesktopEvent('desktop://file-drag-enter', (payload) => {
+      const count =
+        payload && typeof payload === 'object' && 'count' in payload && typeof (payload as { count?: unknown }).count === 'number'
+          ? (payload as { count: number }).count
+          : null;
+      setDragging(true);
+      setDragCount(count);
+    });
+    const stopLeave = listenDesktopEvent('desktop://file-drag-leave', () => {
+      setDragging(false);
+      setDragCount(null);
+      dragDepthRef.current = 0;
+    });
+    const stopDrop = listenDesktopEvent('desktop://file-drop', (payload) => {
+      setDragging(false);
+      setDragCount(null);
+      dragDepthRef.current = 0;
+      const data = payload as { paths?: unknown; ignored?: unknown } | null;
+      const paths = Array.isArray(data?.paths)
+        ? data.paths.filter((p): p is string => typeof p === 'string')
+        : [];
+      const ignored = typeof data?.ignored === 'number' ? data.ignored : 0;
+      handleDroppedPaths(paths, ignored);
+    });
+    return () => {
+      stopEnter();
+      stopLeave();
+      stopDrop();
+      setDragging(false);
+      setDragCount(null);
+      dragDepthRef.current = 0;
+    };
+  }, [active, handleDroppedPaths]);
+
+  const onHtmlDragEnter = (event: DragEvent<HTMLDivElement>) => {
+    if (!event.dataTransfer?.types?.includes('Files') && !event.dataTransfer?.types?.includes('text/uri-list')) return;
+    event.preventDefault();
+    dragDepthRef.current += 1;
+    setDragging(true);
+    setDragCount(event.dataTransfer.items?.length || null);
+  };
+
+  const onHtmlDragOver = (event: DragEvent<HTMLDivElement>) => {
+    if (!event.dataTransfer?.types?.includes('Files') && !event.dataTransfer?.types?.includes('text/uri-list')) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = 'copy';
+  };
+
+  const onHtmlDragLeave = (event: DragEvent<HTMLDivElement>) => {
+    if (!dragging && dragDepthRef.current === 0) return;
+    event.preventDefault();
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+    if (dragDepthRef.current === 0) {
+      setDragging(false);
+      setDragCount(null);
+    }
+  };
+
+  const onHtmlDrop = (event: DragEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    dragDepthRef.current = 0;
+    setDragging(false);
+    setDragCount(null);
+    const { paths, hadFilesWithoutPath } = extractHtml5DroppedPaths(event.dataTransfer);
+    if (paths.length) {
+      handleDroppedPaths(paths, 0);
+    } else if (hadFilesWithoutPath) {
+      showToast('浏览器预览模式无法读取本地完整路径，请在桌面端直接拖入或点击「添加本地文件」', 'info');
+    }
+  };
 
   useEffect(() => {
     if (!active || !pendingPaths.length) return;
@@ -241,7 +384,13 @@ export function ConverterStage({ active = true }: { active?: boolean }) {
   const ffmpegReady = capabilities ? capabilities.ffmpeg_available : true;
 
   return (
-    <div className="workbench">
+    <div
+      className={'workbench' + (dragging ? ' is-file-dragging' : '')}
+      onDragEnter={onHtmlDragEnter}
+      onDragOver={onHtmlDragOver}
+      onDragLeave={onHtmlDragLeave}
+      onDrop={onHtmlDrop}
+    >
       <div className="stage-toolbar line wrap">
         <strong>格式转换工作台</strong>
         {capabilities && (
@@ -293,19 +442,35 @@ export function ConverterStage({ active = true }: { active?: boolean }) {
 
         <div className="converter-grid">
           <div className="stack">
-            <section className="ed-card converter-queue stack">
+            <section className={'ed-card converter-queue stack' + (dragging ? ' is-dragging' : '')}>
               <div className="line">
                 <h2 className="grow">待转换媒体（{queue.length}）</h2>
-                <small>自动探测编码与 AE / PR 兼容性</small>
+                <small>支持直接拖入文件或文件夹</small>
               </div>
 
+              {dragging && (
+                <div className="converter-drop-overlay" role="status" aria-live="polite">
+                  <span className="converter-drop-badge" aria-hidden="true">
+                    <Upload size={22} />
+                  </span>
+                  <strong>
+                    {dragCount && dragCount > 0
+                      ? `松开鼠标，将 ${dragCount} 个项目加入待转换列表`
+                      : '松开鼠标，将本地音视频文件加入待转换列表'}
+                  </strong>
+                  <small>自动展开文件夹内的音视频并检测 AE / PR 兼容性</small>
+                </div>
+              )}
+
               {!queue.length ? (
-                <EmptyState
-                  icon={Clapperboard}
-                  title="尚未添加待转换文件"
-                  description="支持 MP4 / MKV / WebM / MOV / FLAC / WAV 等常见媒体；自动识别 YouTube AV1、Opus 音轨与可变帧率（VFR）等 AE 不兼容问题。"
-                  action={{ label: '添加本地媒体文件', onClick: () => void pickLocalFiles() }}
-                />
+                <div className="converter-dropzone">
+                  <EmptyState
+                    icon={Upload}
+                    title="拖入视频或音频文件，或点击选择"
+                    description="支持直接从资源管理器拖入 MP4 / MKV / WebM / MOV / FLAC / WAV 文件或文件夹；自动识别 YouTube AV1、Opus 音轨与可变帧率（VFR）等 AE 不兼容问题。"
+                    action={{ label: '添加本地媒体文件', onClick: () => void pickLocalFiles() }}
+                  />
+                </div>
               ) : (
                 <div className="converter-file-list">
                   {queue.map((item) => {
@@ -374,6 +539,14 @@ export function ConverterStage({ active = true }: { active?: boolean }) {
                       </article>
                     );
                   })}
+                  <button
+                    type="button"
+                    className="converter-drop-strip"
+                    onClick={() => void pickLocalFiles()}
+                  >
+                    <Upload size={14} />
+                    <span>继续拖入音视频文件或文件夹，或点击添加更多</span>
+                  </button>
                 </div>
               )}
             </section>
