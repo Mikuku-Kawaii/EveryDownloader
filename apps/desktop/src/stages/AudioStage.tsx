@@ -1,34 +1,30 @@
 import { useEffect, useState } from 'react';
 import { api, type MusicAccount } from '@/api/client';
 import { AsmrTreeDrawer } from '@/components/AsmrTreeDrawer';
-import { CoverImage } from '@/components/CoverImage';
-import { FilterPopoverButton } from '@/components/FilterPopover';
+import { BrowseTools, useBrowse } from '@/components/BrowseTools';
+import { MediaResults } from '@/components/MediaResults';
+import { permittedSources } from '@/utils/resourceOrder';
+import { FilterPopoverButton, changeOption } from '@/components/FilterPopover';
+import { FilterSummary, applyFilters } from '@/components/FilterSummary';
+import { PODCAST_SOURCES } from '@/components/filterSchema';
+import { selectAsmrSource, usesAsmrIndex } from '@/store/stageFilters';
 import { Refresh, SourcePicker, QueryNotice } from '@/components/MediaTools';
 import { SearchPages } from '@/components/SearchPages';
 import { GridSkeleton } from '@/components/Skeleton';
-import { openContextMenu } from '@/components/ui/ContextMenu';
 import { InlineAlert } from '@/components/ui/InlineAlert';
 import { Segments } from '@/components/ui/Segments';
 import { useAppStore, type AudioBranch } from '@/store/useAppStore';
-import { accessLabel, copyText, downloadMedia, findDownloadableAudio, isDownloadableMedia, mediaLink } from '@/utils/media';
-import { BROWSE_ONLY_MUSIC_SOURCES, MUSIC_SOURCES, SOURCE_NAMES, useMediaSearch } from '@/utils/useMediaSearch';
-
-function matchesDuration(text: string | null | undefined, range: string) {
-  if (range === '不限时长') return true;
-  if (!text || !/^\d+:\d{2}(:\d{2})?$/.test(text)) return false;
-  const seconds = text.split(':').reduce((sum, part) => sum * 60 + Number(part), 0);
-  if (range === '不足 30 分钟') return seconds < 1800;
-  if (range === '30–60 分钟') return seconds >= 1800 && seconds < 3600;
-  return seconds >= 3600;
-}
+import { downloadMedia } from '@/utils/media';
+import { ASMR_SOURCES, BROWSE_ONLY_MUSIC_SOURCES, MUSIC_SOURCES, useMediaSearch } from '@/utils/useMediaSearch';
 
 const albums = [...MUSIC_SOURCES, 'slskd'];
-const sources = { albums, asmr: ['asmr_one', 'youtube_channels', 'youtube'], podcasts: ['podcasts', 'librivox'] };
+const sources = { albums, asmr: ASMR_SOURCES, podcasts: PODCAST_SOURCES };
 const titles = { albums: '音乐 · 专辑 · OST', asmr: 'ASMR 音声', podcasts: '播客与有声书' };
 
 export function AudioStage({ active = true }: { active?: boolean }) {
   const branch = useAppStore((s) => s.audioBranch);
   const key = branch === 'albums' ? 'audio' : branch;
+  const { compare } = useBrowse(key);
   const q = useAppStore((s) => s.stageSubmittedQueries[key]);
   const nonce = useAppStore((s) => s.stageSearchNonces[key]);
   const { audio, asmr, podcasts } = useAppStore((s) => s.stageFilters);
@@ -37,6 +33,7 @@ export function AudioStage({ active = true }: { active?: boolean }) {
   const missingYtDlp = useAppStore(
     (s) => s.engines.length > 0 && !s.engines.some((e) => e.name === 'yt-dlp' && e.installed),
   );
+  const missingFfmpeg = useAppStore((s) => s.engines.some((e) => e.name === 'ffmpeg' && !e.installed));
   const ready = useAppStore(
     (s) =>
       s.settings.has_slskd_api_key &&
@@ -48,7 +45,6 @@ export function AudioStage({ active = true }: { active?: boolean }) {
       ),
   );
   const { setAudioBranch, setStageFilter, openSettings } = useAppStore.getState();
-  const [source, setSource] = useState('all');
   const [account, setAccount] = useState<MusicAccount | null>(null);
   const [failed, setFailed] = useState(false);
   const [refresh, reload] = useState(0);
@@ -73,18 +69,21 @@ export function AudioStage({ active = true }: { active?: boolean }) {
   }, [enabled, refresh]);
   const music = branch === 'albums';
   const spoken = branch === 'podcasts' ? podcasts : asmr;
-  const provider = music ? audio.source : sources[branch].includes(source) ? source : 'all';
+  const japaneseLink = branch === 'asmr' && /^https:\/\/japaneseasmr\.com\/\d+\/$/.test(q);
+  const provider = music ? audio.source : spoken.source;
   const directOnly = music && audio.downloadableOnly !== '包含仅外链曲库';
   const browseOnlySource = music && BROWSE_ONLY_MUSIC_SOURCES.has(provider);
   const effectiveDirectOnly = directOnly && !browseOnlySource;
-  const lrc = branch === 'asmr' && asmr.lrcOnly !== '全部作品';
-  const selectedSources = lrc
+  const lrc = branch === 'asmr' && asmr.lrcOnly.startsWith('仅看');
+  const indexed = branch === 'asmr' && usesAsmrIndex(asmr);
+  const selectedSources = indexed
     ? 'asmr_one'
     : provider === 'all'
-      ? sources[branch]
+      ? permittedSources(sources[branch], compare.filters.facets)
           .filter((id) => id !== 'slskd' || ready)
           .filter((id) => !(music && effectiveDirectOnly && BROWSE_ONLY_MUSIC_SOURCES.has(id)))
           .filter((id) => !(branch === 'asmr' && id === 'youtube' && missingYtDlp))
+          .filter((id) => id !== 'japanese_asmr' || !(missingYtDlp || missingFfmpeg))
           .join(',')
       : provider;
   const query = useMediaSearch(
@@ -96,13 +95,18 @@ export function AudioStage({ active = true }: { active?: boolean }) {
       genre: music && audio.genre !== '全部风格' ? audio.genre : undefined,
       sort: music ? audio.sort : spoken.sort,
       has_lrc_only: lrc || undefined,
+      asmr_tag: branch === 'asmr' && asmr.tags.length ? asmr.tags.map((tag) => tag.name).sort() : undefined,
+      asmr_age: branch === 'asmr' && asmr.age ? asmr.age : undefined,
       direct_only: effectiveDirectOnly || undefined,
     },
     selectedSources,
-    { enabled, retryKey: nonce },
+    { enabled, retryKey: nonce, browse: compare,
+      pageSize: provider === 'japanese_asmr' && !!q ? undefined : 20 },
   );
-  const rows = query.data?.items || [];
-  const items = music ? rows : rows.filter((item) => matchesDuration(item.metadata.duration_text, spoken.duration));
+  const items = query.data?.items || [];
+  const japaneseStatus = query.data?.provider_status.japanese_asmr;
+  // 当前几页未匹配到关键词时，仍允许继续检索下一组目录。
+  const searchMore = provider === 'japanese_asmr' && !!q && japaneseStatus?.ok;
   const connected = !failed && account?.status === 'connected';
   const accountStatus = failed || !account ? '未连接' : connected ? '已登录' : account.status === 'expired' ? '已过期' : '未登录';
   const loadingEmpty = query.loading && !items.length;
@@ -114,25 +118,21 @@ export function AudioStage({ active = true }: { active?: boolean }) {
             <button
               aria-pressed={branch === name}
               key={name}
-              onClick={() => {
-                setAudioBranch(name);
-                setSource('all');
-              }}
+              onClick={() => setAudioBranch(name)}
             >
               {titles[name]}
             </button>
           ))}
         </Segments>
         <SourcePicker
-          value={lrc ? 'asmr_one' : provider}
+          value={indexed ? 'asmr_one' : provider}
           change={(name) => {
-            if (music) setStageFilter('audio', { ...audio, source: name });
-            else {
-              setSource(name);
-              if (lrc && name !== 'asmr_one') setStageFilter('asmr', { ...asmr, lrcOnly: '全部作品' });
-            }
+            if (branch === 'asmr') applyFilters('asmr', selectAsmrSource(asmr, name));
+            else applyFilters(key, changeOption(compare.filters, 'source', name));
           }}
           sources={sources[branch]}
+          subset={compare.filters.facets?.sources || compare.filters.facets?.omitSources
+            ? permittedSources(sources[branch], compare.filters.facets).length : undefined}
           statuses={query.data?.provider_status}
         />
         <button className={'badge dot ' + (connected ? 'success' : '')} onClick={() => openSettings('cloud')}>
@@ -160,7 +160,7 @@ export function AudioStage({ active = true }: { active?: boolean }) {
         <button className={'badge dot soul ' + (ready ? 'success' : '')} onClick={() => openSettings('engines')}>
           Soulseek {ready ? '就绪' : '未就绪'}
         </button>
-        <FilterPopoverButton stage={key} />
+        <FilterPopoverButton stage={key} items={query.data?.candidates} />
         <Refresh
           busy={query.loading}
           onClick={() => {
@@ -169,12 +169,23 @@ export function AudioStage({ active = true }: { active?: boolean }) {
           }}
         />
       </div>
+      <BrowseTools key={key} stage={key} scope={q} title={titles[branch]} data={query.data} />
+      <FilterSummary stage={key} />
       <div className="split-view">
         <div className="work-body stack view-swap-enter" key={branch}>
-          <div className="line">
-            <h2>{titles[branch]}</h2>
-            <small>{items.length} 部作品</small>
-          </div>
+          {!selectedSources && <InlineAlert level="warn" actions={[{
+            label: '恢复全部来源', onClick: () => applyFilters(key, changeOption(compare.filters, 'source', 'all')),
+          }]}>所选来源均被当前下载条件或引擎配置排除。请调整来源或下载方式。</InlineAlert>}
+          {provider === 'japanese_asmr' && !lrc && !japaneseLink && (
+            <small className="muted-text">浏览全年龄作品。关键词每次匹配三页目录，也可粘贴作品链接直接定位。
+              {japaneseStatus?.ok && japaneseStatus.message && ' 部分目录未能加载，当前只显示已获取的结果。'}
+            </small>
+          )}
+          {provider === 'japanese_asmr' && !lrc && (missingYtDlp || missingFfmpeg) && (
+            <InlineAlert level="warn" actions={[{ label: '核心引擎池', onClick: () => openSettings('engines') }]}>
+              下载 Japanese ASMR 音频需要安装 yt-dlp 和 FFmpeg。
+            </InlineAlert>
+          )}
           {failed && !loadingEmpty && (
             <InlineAlert level="warn" actions={[{ label: '重试', onClick: () => reload(refresh + 1) }]}>
               暂时无法读取音乐账号
@@ -212,94 +223,10 @@ export function AudioStage({ active = true }: { active?: boolean }) {
             </InlineAlert>
           )}
           {loadingEmpty ? <GridSkeleton /> : <QueryNotice query={query} empty={!items.length} />}
-          {!!items.length && <div className="audio-grid">
-            {items.map((item) => {
-              const meta = item.metadata;
-              const label = accessLabel(item);
-              const downloadable = isDownloadableMedia(item);
-              const externalAudio = music && !downloadable;
-              const actionText = externalAudio ? '搜可下载源' : label;
-              const link = mediaLink(item);
-              const tree = item.provider === 'asmr_one';
-              const runPrimary = () => (externalAudio ? findDownloadableAudio(item) : downloadMedia(item));
-              const selected = tree
-                ? work === String(meta.rj_code || item.download_payload.work_id || item.id)
-                : picked === item.id;
-              const choose = () => {
-                setPicked(item.id);
-                if (tree) downloadMedia(item);
-              };
-              return (
-                <article
-                  key={item.id}
-                  className="ed-card media-tile"
-                  tabIndex={0}
-                  data-picked={selected}
-                  onClick={choose}
-                  onKeyDown={(e) => {
-                    if (e.target === e.currentTarget && ['Enter', ' '].includes(e.key)) {
-                      e.preventDefault();
-                      choose();
-                    }
-                  }}
-                  onContextMenu={(e) =>
-                    openContextMenu(e, [
-                      ...(externalAudio
-                        ? [
-                            { label: '搜可下载源', onClick: () => findDownloadableAudio(item) },
-                            { label, onClick: () => downloadMedia(item) },
-                          ]
-                        : [{ label: label === '可直下' ? '下载' : label, onClick: () => downloadMedia(item) }]),
-                      { label: '复制链接', disabled: !link, onClick: () => void copyText(link) },
-                      { label: '复制标题', onClick: () => void copyText(item.title) },
-                    ])
-                  }
-                >
-                  <div className="tile-art">
-                    <CoverImage
-                      src={item.cover_url}
-                      alt={item.title}
-                      kind={branch === 'asmr' ? 'asmr' : 'audio'}
-                      withScrim={false}
-                    />
-                    <span className="overlay-label">
-                      {meta.rj_code || SOURCE_NAMES[item.provider] || item.provider}
-                    </span>
-                    {meta.duration_text && (
-                      <span className="overlay-label bottom numeric">{meta.duration_text}</span>
-                    )}
-                  </div>
-                  <div className="tile-caption">
-                    <strong className="ellipsis" title={item.title}>
-                      {item.title}
-                    </strong>
-                    <small className="ellipsis">
-                      {[meta.circle || meta.artist || item.subtitle, meta.cv_list?.join('、')]
-                        .filter(Boolean)
-                        .join(' · ') || item.size_text}
-                    </small>
-                    <div className="line">
-                      <span className="mini-tag">
-                        {meta.formats?.[0] || item.quality_tags[0] || SOURCE_NAMES[item.provider] || item.provider}
-                      </span>
-                      {meta.has_lrc && <small className="success-text">含 LRC</small>}
-                      {externalAudio && <small className="muted-text">仅外链</small>}
-                      <button
-                        className="ml-button ghost sm"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          runPrimary();
-                        }}
-                      >
-                        {actionText}
-                      </button>
-                    </div>
-                  </div>
-                </article>
-              );
-            })}
-          </div>}
-          <SearchPages {...query} count={rows.length} />
+          {!!items.length && query.data && <MediaResults stage={key} data={query.data} selected={work || picked}
+            onSelect={(item) => { setPicked(item.provider + ':' + item.id); if (item.provider === 'asmr_one') downloadMedia(item); }} />}
+          {!japaneseLink && <SearchPages {...query} count={items.length} total={query.poolTotal}
+            hasNext={searchMore || query.hasNext} />}
         </div>
         {branch === 'asmr' && work && <AsmrTreeDrawer key={work} id={work} active={enabled} />}
       </div>

@@ -26,6 +26,8 @@ from app.engines.manager import (
     sanitize_cli_error,
     task_directory,
 )
+from app.providers.audio import SourceUnavailable
+from app.providers.audio.japanese_asmr import resolve_japanese_asmr
 from app.providers.audio.youtube_login import ytdlp_cookie_args
 
 _PROGRESS = re.compile(r"^\[download\]\s+(\d+(?:\.\d+)?)%")
@@ -191,7 +193,7 @@ class YtDlpEngine(ManagedEngine):
     def build_command(
         self, binary: Path, url: str, output: Path,
         payload: dict[str, Any], options: dict[str, Any], settings: AppSettings,
-        *, extra_args: list[str] | None = None,
+        *, extra_args: list[str] | None = None, asmr_page: str | None = None,
     ) -> list[str]:
         """构造受控的下载参数、JS 运行时、画质、音轨和输出模板。"""
         args = [
@@ -249,7 +251,13 @@ class YtDlpEngine(ManagedEngine):
             if not re.fullmatch(r"[\w.-]+", str(audio_track)):
                 raise EngineError("yt-dlp 音轨编号无效")
             selected = str(audio_track) if audio_only else f"bestvideo+{audio_track}"
-        if audio_only:
+        if asmr_page:
+            # 公开播放器使用 AAC 音轨。保留原始音质，缺片时停止，避免把残缺文件标为成功。
+            args += [
+                "--referer", asmr_page, "--hls-prefer-native", "--abort-on-unavailable-fragments",
+                "--concurrent-fragments", "4", "-x", "--audio-format", "m4a",
+            ]
+        elif audio_only:
             audio_format = options.get("audio_format") or ("opus" if preset == "opus" else "flac")
             if not isinstance(audio_format, str) or audio_format not in _FORMATS:
                 raise EngineError("仅提取音频支持 FLAC 或 Opus 格式")
@@ -287,6 +295,19 @@ class YtDlpEngine(ManagedEngine):
         async def execute() -> Path:
             """保存工具报告的最终媒体路径，并在失败时精准归因。"""
             binary = self.require_binary()
+            media_url = url
+            asmr_page = None
+            if task.provider == "japanese_asmr":
+                if not self.manager.find_binary("ffmpeg"):
+                    raise EngineError(
+                        "封装 Japanese ASMR 音频需要 FFmpeg，请在核心引擎池安装后重试",
+                        error_code="ENGINE_MISSING", recovery_action="open_settings:engines",
+                    )
+                try:
+                    media_url = await resolve_japanese_asmr(url, settings)
+                except SourceUnavailable as exc:
+                    raise EngineError(str(exc), error_code="DOWNLOAD_FAILED", recovery_action="retry") from exc
+                asmr_page = url
             proxy_arg = self._proxy_arg(payload, options, settings)
             files: set[Path] = set()
             captured_lines: list[str] = []
@@ -310,7 +331,8 @@ class YtDlpEngine(ManagedEngine):
 
             with ytdlp_cookie_args(settings if _is_youtube_url(url) else None) as cookie_args:
                 args = self.build_command(
-                    binary, url, output, payload, options, settings, extra_args=cookie_args or None
+                    binary, media_url, output, payload, options, settings,
+                    extra_args=cookie_args or None, asmr_page=asmr_page,
                 )
                 try:
                     await run_cli(args, output, self.name, consume)

@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Cloud, Plus, RefreshCw, ScanLine, Search } from 'lucide-react';
+import { Cloud, Plus, RefreshCw, ScanLine } from 'lucide-react';
 import { api } from '@/api/client';
 import { CloudDirectory } from '@/components/CloudDirectory';
 import { CoverImage } from '@/components/CoverImage';
 import { FilterPopoverButton } from '@/components/FilterPopover';
+import { Presets } from '@/components/BrowseTools';
+import { FilterSummary, ListFilters } from '@/components/FilterSummary';
+import { filterText } from '@/utils/filterText';
 import { SearchPages } from '@/components/SearchPages';
 import { RowsSkeleton } from '@/components/Skeleton';
 import { Select } from '@/components/ui/Select';
@@ -12,7 +15,10 @@ import { InlineAlert } from '@/components/ui/InlineAlert';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { openContextMenu } from '@/components/ui/ContextMenu';
 import { useAppStore, type StageFilterValues } from '@/store/useAppStore';
-import type { ExtractedCloudLink, StreamParseResult, StreamingDiscoverResponse } from '@/types/api';
+import type { ExtractedCloudLink, StreamEpisode, StreamParseResult, StreamingDiscoverResponse } from '@/types/api';
+import { useListOrder } from '@/components/ListOrder';
+import { ListSearch, ResultToolbar } from '@/components/ResultToolbar';
+import { seconds } from '@/utils/resourceOrder';
 import { formatBytes } from '@/utils/format';
 import { copyText, mediaLink } from '@/utils/media';
 import { quickLocalSniff } from '@/utils/sniff';
@@ -37,7 +43,7 @@ function Discover({ active, parse }: { active: boolean; parse: (url: string) => 
   return (
     <div className="stack view-swap-enter">
       <form
-        className="line"
+        className="line discover-controls"
         onSubmit={(e) => {
           e.preventDefault();
           if (input.trim() === q && page === 1) query.refresh();
@@ -45,7 +51,7 @@ function Discover({ active, parse }: { active: boolean; parse: (url: string) => 
           setPage(1);
         }}
       >
-        <Segments variant="pills" ariaLabel="发现来源">
+        <Segments variant="tabs" ariaLabel="发现来源">
           {(Object.keys(platforms) as Array<keyof typeof platforms>).map((key) => (
             <button
               type="button"
@@ -60,18 +66,8 @@ function Discover({ active, parse }: { active: boolean; parse: (url: string) => 
             </button>
           ))}
         </Segments>
-        <input
-          className="grow"
-          type="search"
-          aria-label="站内关键词"
-          placeholder="输入关键词，留空查看热门"
-          value={input}
-          onChange={(e) => setInput(e.target.value)}
-        />
-        <button className="ml-button primary">
-          <Search />
-          站内搜索
-        </button>
+        <ListSearch label="站内关键词" placeholder="输入关键词，留空查看热门" value={input} onChange={setInput} />
+        <button type="submit" className="ml-button sm primary">站内搜索</button>
       </form>
       {fault && (
         <InlineAlert level="warn" actions={[{ label: '重试', onClick: query.refresh }]}>
@@ -139,9 +135,12 @@ function TrackPicker({ data, scan }: { data: StreamParseResult; scan: StageFilte
     danmaku_to_ass: 'B站弹幕转 ASS',
     route_to_asmr: '归档至 ASMR 目录',
   };
-  const visible = data.episodes.filter((ep) =>
-    (ep.index_label + ' ' + ep.title).toLowerCase().includes(term.toLowerCase().trim()),
-  );
+  const matches = filterText(term);
+  const index = new Map(data.episodes.map((ep, i) => [ep.id, i]));
+  const order = useListOrder<StreamEpisode>('合集', {
+    原始顺序: (ep) => index.get(ep.id), 标题: (ep) => ep.title, 时长: (ep) => seconds(ep.duration_text),
+  }, '原始顺序', ['原始顺序', '标题']);
+  const visible = data.episodes.filter((ep) => matches(ep.index_label, ep.title)).sort(order.compare);
   const toggle = (ids: string[], all = false) => {
     const next = new Set(selected);
     for (const id of ids) {
@@ -199,34 +198,23 @@ function TrackPicker({ data, scan }: { data: StreamParseResult; scan: StageFilte
         </div>
         {!!data.episodes.length && (
           <div className="list-entry stack-sm">
-            <div className="line wrap">
-              <strong>合集分集</strong>
-              <small>
-                已选 {count}/{data.episodes.length}
-              </small>
-              <input
-                className="grow"
-                aria-label="搜索分集"
-                type="search"
-                placeholder="搜索分集"
-                value={term}
-                onChange={(e) => search(e.target.value)}
-              />
-              <button
-                className="ml-button sm ghost"
-                onClick={() =>
-                  toggle(
-                    visible.map((ep) => ep.id),
-                    true,
-                  )
-                }
-              >
-                全选
-              </button>
-              <button className="ml-button sm ghost" onClick={() => toggle(visible.map((ep) => ep.id))}>
-                反选
-              </button>
-            </div>
+            <ResultToolbar
+              heading={<>
+                <h3>合集分集</h3>
+                <small className="browse-count">已选 {count}/{data.episodes.length}</small>
+              </>}
+              actions={order.controls}
+            >
+              <ListSearch label="搜索分集" value={term} onChange={search} />
+              <div className="browse-quick">
+                <button className="ml-button sm ghost" disabled={!visible.length}
+                  onClick={() => toggle(visible.map((ep) => ep.id), true)}>全选</button>
+                <button className="ml-button sm ghost" disabled={!visible.length}
+                  onClick={() => toggle(visible.map((ep) => ep.id))}>反选</button>
+              </div>
+            </ResultToolbar>
+            <ListFilters matched={visible.length} hiddenSelected={selected.size - visible.filter((ep) => selected.has(ep.id)).length}
+              fields={[['关键词', term, () => search('')]]} />
             <div className="episode-list">
               {visible.map((ep) => (
                 <label className="line" key={ep.id}>
@@ -428,30 +416,28 @@ export function LinkSnifferStage({ active = true }: { active?: boolean }) {
                 }}
               />
               {!cloud && (
-                <>
+                <div className="line wrap parser-tools">
                   <span className="badge dot success">
                     {parsed?.engine_label || local?.engine_badge || '自动识别'}
                   </span>
-                  <FilterPopoverButton stage="streaming" label="解析筛选" />
-                  <button
-                    className="ml-button"
-                    disabled={busy || !text.trim()}
-                    onClick={() => void parse(text, true)}
-                  >
-                    <RefreshCw />
-                    跳过缓存重扫
-                  </button>
-                  <button
-                    className="ml-button primary"
-                    disabled={busy || !text.trim()}
-                    onClick={() => void parse(text)}
-                  >
-                    <ScanLine />
-                    解析轨道
-                  </button>
-                </>
+                  <div className="browse-filters">
+                    <div className="browse-quick"><FilterPopoverButton stage="streaming" label="解析筛选" /></div>
+                    <div className="browse-presets"><Presets stage="streaming" /></div>
+                  </div>
+                  <div className="actions push">
+                    <button className="ml-button sm" disabled={busy || !text.trim()} onClick={() => void parse(text, true)}>
+                      <RefreshCw />
+                      跳过缓存重扫
+                    </button>
+                    <button className="ml-button sm primary" disabled={busy || !text.trim()} onClick={() => void parse(text)}>
+                      <ScanLine />
+                      解析轨道
+                    </button>
+                  </div>
+                </div>
               )}
             </div>
+            {!cloud && <FilterSummary stage="streaming" />}
             {cloud ? (
               <div className="view-swap-enter" key="cloud-dir">
                 <CloudDirectory
@@ -463,10 +449,11 @@ export function LinkSnifferStage({ active = true }: { active?: boolean }) {
               </div>
             ) : (
               <>
-                {hasCloud && (
-                  <InlineAlert actions={[{ label: '切换到网盘解析', onClick: () => setMode('cloud') }]}>
-                    已识别 {links.length || 1} 条分享链接，可选择目录并提取文件。
-                  </InlineAlert>
+                {hasCloud && parsed && (
+                  <div className="line">
+                    <small>另有 {links.length || 1} 条网盘分享链接</small>
+                    <button className="ml-button sm" onClick={() => setMode('cloud')}>切换到网盘解析</button>
+                  </div>
                 )}
                 {error && (
                   <InlineAlert level="danger" actions={[{ label: '重试', onClick: () => void parse(text, true) }]}>

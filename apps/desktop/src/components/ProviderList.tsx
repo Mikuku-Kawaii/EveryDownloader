@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { Activity, ChevronRight, RefreshCw } from 'lucide-react';
 import { api } from '@/api/client';
 import { useAppStore } from '@/store/useAppStore';
-import { ANIME_SOURCES, MOVIE_SOURCES, SOURCE_NAMES } from '@/utils/useMediaSearch';
+import { ANIME_SOURCES, ASMR_SOURCES, MOVIE_SOURCES, SOURCE_NAMES } from '@/utils/useMediaSearch';
 import type { ProviderDiagnosticItem } from '@/types/api';
 import { InlineAlert } from './ui/InlineAlert';
 import { SourceHealthPill } from './ui/SourceHealthPill';
@@ -40,7 +40,7 @@ export function ProviderList({ compact = false }: { compact?: boolean }) {
     try {
       if (!health?.providers.length) {
         const category = ANIME_SOURCES.includes(id) ? 'anime' : MOVIE_SOURCES.includes(id) ? 'movie' : 'audio';
-        const subtype = ['asmr_one', 'youtube_channels', 'youtube', 'podcasts', 'librivox'].includes(id)
+        const subtype = [...ASMR_SOURCES, 'podcasts', 'librivox'].includes(id)
           ? 'asmr'
           : undefined;
         const result = await api.search({ category, subtype, provider: id, q: '', refresh: true });

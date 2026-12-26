@@ -2,18 +2,36 @@ import { useCallback, useEffect, useState } from 'react';
 import { ArrowLeft, Copy, Plus, Rss, Search, Trash2 } from 'lucide-react';
 import { api } from '@/api/client';
 import { useAppStore } from '@/store/useAppStore';
-import type { BangumiCard } from '@/types/api';
+import type { BangumiCard, MediaItem } from '@/types/api';
+import { episodeOf } from '@/utils/resourceOrder';
+import { useListOrder } from './ListOrder';
 import { useViewQuery } from '@/utils/useViewQuery';
 import { loadView } from '@/utils/viewCache';
 import { copyText } from '@/utils/media';
 import { formatDateTime } from '@/utils/format';
+import { filterText } from '@/utils/filterText';
+import { ListFilters } from './FilterSummary';
 import { CoverImage } from './CoverImage';
 import { Refresh, TorrentList } from './MediaTools';
 import { BangumiDetailSkeleton } from './Skeleton';
-import { Select } from './ui/Select';
+import { FilterSelect, ListSearch, ResultToolbar } from './ResultToolbar';
 import { InlineAlert } from './ui/InlineAlert';
 import { ConfirmDialog } from './ui/ConfirmDialog';
 import { EmptyState } from './ui/EmptyState';
+
+const qualityOptions = [
+  { value: '', label: '全部画质' },
+  { value: '(2160[Pp]|4[Kk])', label: '4K' },
+  { value: '1080[Pp]', label: '1080P' },
+  { value: '720[Pp]', label: '720P' },
+];
+const languageOptions = [
+  { value: '', label: '全部语言' },
+  { value: '(简|CHS|GB)', label: '简体中文' },
+  { value: '(繁|CHT|BIG5)', label: '繁体中文' },
+  { value: '(双语|雙語|简日|繁日)', label: '双语' },
+  { value: '(英|ENG)', label: '英文' },
+];
 
 /** 悬停或按下番剧卡片时预取详情数据，命中统一缓存以缩短二级界面开启延迟。 */
 export function prefetchBangumiDetail(id: string, source?: string): void {
@@ -73,15 +91,21 @@ export function AnimeDetails({
     .map((v) => '(?=.*' + v + ')')
     .join('');
   const hasFilters = Boolean(group || term.trim() || quality || lang);
+  const matches = filterText(term);
+  const pattern = new RegExp(include, 'i');
+  const index = new Map(detail?.torrents.map((row, i) => [row, i]));
+  const order = useListOrder<MediaItem>('分集', {
+    原始顺序: (row) => index.get(row), 集数: episodeOf, 发布时间: (row) => Date.parse(row.published_at || ''),
+    做种数: (row) => row.seeders, 大小: (row) => row.size_bytes, 字幕组: (row) => row.metadata.subgroup,
+  }, '原始顺序', ['原始顺序', '集数', '字幕组']);
   const rows =
     detail?.torrents.filter((item) => {
       const text = [item.title, ...item.quality_tags, item.metadata.subgroup].join(' ');
       return (
         (!chosen || chosen.name === item.metadata.subgroup || String(item.metadata.subgroup_id) === group) &&
-        text.toLowerCase().includes(term.trim().toLowerCase()) &&
-        new RegExp(include, 'i').test(text)
+        matches(text) && pattern.test(text)
       );
-    }) || [];
+    }).sort(order.compare) || [];
 
   const displayTitle = detail?.title || card?.title || '番剧详情';
   const displayCover = card?.cover_url || detail?.cover_url || null;
@@ -197,16 +221,16 @@ export function AnimeDetails({
           {detail && (
             <>
               <section className="ed-card anime-subgroups-card">
-                <div className="line">
+                <div className="browse-title">
                   <strong>字幕组筛选</strong>
-                  <small className="muted">共 {detail.subgroups.length} 组</small>
+                  <small className="browse-count">{detail.subgroups.length} 组</small>
                 </div>
-                <div className="chips">
-                  <button aria-pressed={!chosen} onClick={() => setGroup('')}>
+                <div className="browse-quick" role="group" aria-label="字幕组筛选">
+                  <button className="ml-button sm ghost" aria-pressed={!chosen} onClick={() => setGroup('')}>
                     全部 ({detail.torrents.length})
                   </button>
                   {detail.subgroups.map((g) => (
-                    <button key={g.id} aria-pressed={g.id === group} onClick={() => setGroup(g.id)}>
+                    <button className="ml-button sm ghost" key={g.id} aria-pressed={g.id === group} onClick={() => setGroup(g.id === group ? '' : g.id)}>
                       {g.name} ({g.count})
                     </button>
                   ))}
@@ -214,50 +238,25 @@ export function AnimeDetails({
               </section>
 
               <section className="stack-sm anime-releases-section">
-                <div className="anime-releases-toolbar">
-                  <div className="line">
+                <ResultToolbar
+                  heading={<>
                     <h3>分集与发布列表</h3>
-                    <span className="mini-tag">匹配 {rows.length} 条</span>
+                    <small className="browse-count">{detail.torrents.length} 条</small>
+                  </>}
+                  actions={order.controls}
+                >
+                  <div className="browse-quick">
+                    <FilterSelect ariaLabel="分集画质" value={quality} onChange={setQuality} options={qualityOptions} />
+                    <FilterSelect ariaLabel="分集语言" value={lang} onChange={setLang} options={languageOptions} />
                   </div>
-                  <div className="anime-releases-controls">
-                    <input
-                      type="search"
-                      className="anime-search-input"
-                      aria-label="搜索分集"
-                      placeholder="搜索分集、字幕组或发布标题"
-                      value={term}
-                      onChange={(e) => setTerm(e.target.value)}
-                    />
-                    <Select
-                      size="sm"
-                      ariaLabel="分集画质"
-                      value={quality}
-                      onChange={setQuality}
-                      options={[
-                        { value: '', label: '全部画质' },
-                        { value: '(2160[Pp]|4[Kk])', label: '4K' },
-                        { value: '1080[Pp]', label: '1080P' },
-                        { value: '720[Pp]', label: '720P' },
-                      ]}
-                    />
-                    <Select
-                      size="sm"
-                      ariaLabel="分集语言"
-                      value={lang}
-                      onChange={setLang}
-                      options={[
-                        { value: '', label: '全部语言' },
-                        { value: '(简|CHS|GB)', label: '简体中文' },
-                        { value: '(繁|CHT|BIG5)', label: '繁体中文' },
-                        { value: '(双语|雙語|简日|繁日)', label: '双语' },
-                        { value: '(英|ENG)', label: '英文' },
-                      ]}
-                    />
-                    <button className="ml-button sm ghost" disabled={!hasFilters} onClick={resetFilters}>
-                      重置
-                    </button>
-                  </div>
-                </div>
+                  <ListSearch label="搜索分集" placeholder="搜索分集、字幕组或标题" value={term} onChange={setTerm} />
+                </ResultToolbar>
+                <ListFilters matched={rows.length} fields={[
+                  ['字幕组', chosen?.name || '', () => setGroup('')],
+                  ['画质', quality && qualityOptions.find((opt) => opt.value === quality)!.label, () => setQuality('')],
+                  ['语言', lang && languageOptions.find((opt) => opt.value === lang)!.label, () => setLang('')],
+                  ['关键词', term, () => setTerm('')],
+                ]} />
 
                 {rows.length > 0 ? (
                   <TorrentList items={rows} hideCover />
@@ -268,7 +267,7 @@ export function AnimeDetails({
                       description={hasFilters ? '当前字幕组或画质/语言过滤条件过窄，可重置后查看全部发布。' : '当前站点暂未索引到该番剧的分集种子，可前往聚合种子表跨站检索。'}
                       action={
                         hasFilters
-                          ? { label: '重置筛选', onClick: resetFilters }
+                          ? { label: '查看全部发布', onClick: resetFilters }
                           : onSearchSeeds
                             ? { label: '聚合种子搜索', onClick: () => onSearchSeeds(displayTitle) }
                             : undefined

@@ -247,7 +247,22 @@ it('音声目录展开与逐曲选择相互独立，提交精确路径和分组'
   fireEvent.click(track);
   expect(screen.getByText('已选 1 个文件 · 1 KB')).toBeVisible();
   fireEvent.click(track);
+  const searchTrack = screen.getByLabelText('搜索音轨');
+  click('音轨改为降序');
+  expect(screen.getAllByRole('checkbox', { name: /第.轨/ })[0]).toHaveAccessibleName(/第二轨/);
+  fireEvent.change(searchTrack, { target: { value: 'ＦＬＡＣ 第二 原声' } });
+  expect(screen.getByText('匹配 1 项，另有 1 项已选但未显示')).toBeVisible();
+  expect(screen.queryByRole('checkbox', { name: /第一轨/ })).toBeNull();
+  fireEvent.click(screen.getByRole('checkbox', { name: '全选 无损音轨' }));
+  expect(screen.getByText('已选 1 个文件 · 1 KB')).toBeVisible();
+  click('全选含 WAV');
+  expect(screen.getByText('已选 2 个文件 · 2 KB')).toBeVisible();
+  const presets = within(screen.getByRole('group', { name: '格式预设' }));
+  expect(presets.getByRole('button', { pressed: true })).toHaveTextContent('全选含 WAV');
   fireEvent.click(screen.getByRole('checkbox', { name: /第二轨/ }));
+  expect(presets.queryByRole('button', { pressed: true })).toBeNull();
+  fireEvent.change(searchTrack, { target: { value: '' } });
+  expect(screen.getByRole('checkbox', { name: /第一轨/ })).toBeChecked();
   click('加入 HTTP 文件树队列');
   expect(useAppStore.getState().enqueueTask).toHaveBeenCalledWith(
     expect.objectContaining({
@@ -311,9 +326,22 @@ it('分享文案提取 B站链接，重扫带英文枚举并累计分集大小',
     proxy_policy: 'direct',
   });
   expect(await screen.findByText('2 KB')).toBeVisible();
+  click('合集改为降序');
+  expect(screen.getAllByRole('checkbox', { name: /分集/ })[0]).toHaveAccessibleName(/分集2/);
   fireEvent.click(screen.getByText('分集1'));
   expect(screen.getByText('1 KB')).toBeVisible();
   expect(screen.getByText('B站弹幕转 ASS')).toBeVisible();
+});
+
+it('识别网盘时只在当前解析页给出切换入口，不用重复通知遮挡其他页的工具栏', async () => {
+  vi.spyOn(api, 'discoverStreaming').mockResolvedValue({ source: 'bilibili', items: [], total: 0, provider_status: {} });
+  render(<LinkSnifferStage />);
+  fireEvent.change(screen.getByLabelText('流媒体链接'), { target: { value: 'https://pan.quark.cn/s/demo' } });
+  expect(screen.getByRole('button', { name: '切换到网盘解析' })).toBeVisible();
+  click('站内流媒体发现');
+  await screen.findByText('暂无匹配的视频');
+  expect(screen.getByLabelText('站内关键词')).toBeVisible();
+  expect(useAppStore.getState().toasts).toHaveLength(0);
 });
 
 it('资源库首次进入即分别请求收藏与历史，二次确认后才会清空', async () => {
@@ -339,6 +367,39 @@ it('资源库首次进入即分别请求收藏与历史，二次确认后才会�
   expect(screen.getByText(/不删除本地文件/)).toBeVisible();
   click('确认清空');
   await waitFor(() => expect(clear).toHaveBeenCalledOnce());
+});
+
+it('收藏和历史按各自时间排序，切换时保留排序方向和平台关键词，缺失时间始终置底', async () => {
+  const key = 'everydownloader.order.v1.收藏与历史';
+  localStorage.removeItem(key);
+  const base = { platform: 'quark', url: '', passcode: '' };
+  vi.spyOn(api, 'listCloudFavorites').mockResolvedValue({ items: [
+    { ...base, id: 'a', title: '收藏甲', created_at: '2026-01-01' },
+    { ...base, id: 'b', title: '收藏乙', created_at: '2026-02-01' },
+  ] });
+  vi.spyOn(api, 'listCloudHistory').mockResolvedValue({ items: [
+    { ...base, id: 'c', title: '记录丙' },
+    { ...base, id: 'd', title: '记录乙', parsed_at: '2026-02-01' },
+    { ...base, id: 'e', title: '记录甲', parsed_at: '2026-01-01' },
+    { ...base, id: 'f', title: '记录丁', platform: 'baidu' },
+  ] });
+  vi.spyOn(api, 'cloudCatalog').mockResolvedValue({ categories: [], popular: [], message: null, is_fallback: false });
+  render(<PublicArchivesStage />);
+  await screen.findByText('收藏乙');
+  const titles = () => screen.getAllByText(/^(收藏|记录)[甲乙丙丁]$/).map((node) => node.textContent);
+  expect(titles()).toEqual(['收藏乙', '收藏甲']);
+  click('收藏与历史改为升序');
+  expect(titles()).toEqual(['收藏甲', '收藏乙']);
+  fireEvent.change(screen.getByLabelText('搜索收藏或历史'), { target: { value: '夸克' } });
+  click('解析历史 (4)');
+  expect(titles()).toEqual(['记录甲', '记录乙', '记录丙']);
+  click('收藏与历史改为降序');
+  expect(titles()).toEqual(['记录乙', '记录甲', '记录丙']);
+  fireEvent.click(screen.getByRole('combobox', { name: '收藏与历史排序' }));
+  fireEvent.click(screen.getByRole('option', { name: '标题' }));
+  expect(screen.getByRole('button', { name: '收藏与历史改为降序' })).toBeVisible();
+  expect(screen.queryByText('记录丁')).toBeNull();
+  localStorage.removeItem(key);
 });
 
 it('七套配色默认首选樱粉，收起网盘账号表单时清理原生窗口并销毁凭据输入框', async () => {
@@ -710,7 +771,7 @@ it('系统设置常规页支持检查更新、下载并触发立即安装', asyn
   const checkSpy = vi.spyOn(api, 'checkAppUpdate').mockResolvedValue({
     ok: true,
     status: 'available',
-    current_version: '1.1.2',
+    current_version: '1.1.3',
     latest_version: '1.2.0',
     update_available: true,
     repo: 'Mikuku-Kawaii/EveryDownloader',
@@ -745,7 +806,7 @@ it('系统设置常规页支持检查更新、下载并触发立即安装', asyn
   });
 
   render(<SettingsStage active />);
-  expect(screen.getByText('v1.1.2')).toBeVisible();
+  expect(screen.getByText('v1.1.3')).toBeVisible();
 
   click('检查更新');
   await waitFor(() => expect(checkSpy).toHaveBeenCalledWith(true));

@@ -104,7 +104,7 @@ export function downloadMedia(item: MediaItem, subtitle?: SubtitleItem | null, m
     ffmpeg: 'FFmpeg',
   };
   const sub = subtitle && canAttach(subtitle) ? subtitle : null;
-  void state.enqueueTask({
+  return state.enqueueTask({
     title: item.title,
     category,
     provider,
@@ -126,7 +126,11 @@ export function downloadMedia(item: MediaItem, subtitle?: SubtitleItem | null, m
               audio_only: true,
               auto_tag: true,
               artist: metadata.artist,
-              ...(subtype === 'asmr' && engine === 'ytdlp' && { route_to_asmr: true, author: metadata.artist }),
+              ...(provider === 'japanese_asmr' && {
+                rj_code: metadata.rj_code, circle: metadata.circle, output_template: '%(id)s.%(ext)s',
+              }),
+              ...(subtype === 'asmr' && engine === 'ytdlp' && provider !== 'japanese_asmr'
+                && { route_to_asmr: true, author: metadata.artist }),
             }
           : { subgroup: metadata.subgroup, quality_tags: item.quality_tags },
   });

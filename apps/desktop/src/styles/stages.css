@@ -321,7 +321,7 @@ button.grow {
   align-items: center;
   flex-wrap: wrap;
 }
-:is(.stage-toolbar, .transfer-controls) .segments[data-variant='pills'] {
+.stage-toolbar .segments[data-variant='pills'] {
   flex-wrap: nowrap;
   align-self: center;
 }
@@ -971,6 +971,11 @@ nav.inline-switch {
   padding: 5px 0;
   line-height: 1.5;
 }
+.parser-tools { max-width: 100%; margin-left: auto; gap: 8px; }
+.parser-tools .actions { gap: 8px; }
+@container body (width < 810px) {
+  .parser-tools { flex-basis: 100%; }
+}
 .stream-grid {
   display: grid;
   grid-template-columns: minmax(0, 58fr) minmax(0, 42fr);
@@ -1164,6 +1169,9 @@ nav.inline-switch {
     min-height: 34px;
   }
   .stage-toolbar .segments:first-child { max-width: 100%; overflow: auto; scrollbar-width: none; }
+  .stage-toolbar.archive-tools { flex-wrap: nowrap; }
+  .archive-tools .segments[data-variant='tabs'] button { padding-inline: 5px; font-size: 12px; }
+  .archive-tools .source-picker { min-width: 98px; flex-basis: 98px; }
 }
 @media (width < 1160px) {
   .split-view > .inspector-panel {
@@ -1280,34 +1288,8 @@ nav.inline-switch {
   flex-direction: column;
   gap: 8px;
 }
-.anime-releases-toolbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 12px;
-}
-.anime-releases-toolbar h3 {
-  font-size: var(--size-section);
-  font-weight: 600;
-  white-space: nowrap;
-}
-.anime-releases-controls {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  flex-wrap: wrap;
-  gap: 8px;
-  flex: 1 1 auto;
-  min-width: 0;
-}
-.anime-search-input {
-  width: clamp(160px, 24cqi, 210px);
-  flex: 0 1 210px;
-  min-block-size: 30px;
-  height: 30px;
-  padding: 0 10px;
-}
+.anime-subgroups-card .browse-quick { gap: 5px; }
+.anime-subgroups-card .browse-quick button { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 @container body (width < 720px) {
   .anime-hero {
     gap: 12px;
@@ -1327,13 +1309,14 @@ nav.inline-switch {
   .anime-rss-meta {
     flex: none;
   }
-  .anime-search-input {
-    width: 100%;
-    flex: 1 1 200px;
-  }
 }
 
 /* 网盘目录层级面包屑 */
+.directory > header { gap: 10px; }
+.directory-navigation { padding-bottom: 10px; border-bottom: 1px solid var(--line); }
+.directory-navigation .cloud-breadcrumbs { flex: 1 1 140px; }
+.directory-navigation .browse-quick { flex: none; }
+
 .cloud-breadcrumbs {
   display: flex;
   align-items: center;

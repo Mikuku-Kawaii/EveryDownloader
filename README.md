@@ -34,7 +34,7 @@
 
 ## 下载安装
 
-前往 [**GitHub Releases**](https://github.com/Mikuku-Kawaii/EveryDownloader/releases/latest) 下载最新的 Windows 安装包（`Every.Downloader_1.1.2_x64_zh-CN.msi`）以及配套指纹文件 `SHA256SUMS.txt`：
+前往 [**GitHub Releases**](https://github.com/Mikuku-Kawaii/EveryDownloader/releases/latest) 下载 Windows 安装包（`Every.Downloader_1.1.3_x64_zh-CN.msi`）和校验文件 `SHA256SUMS.txt`。
 
 1. 双击 `.msi` 安装包按中文向导安装，内嵌独立 Python Sidecar，**开箱即用，无需本机预装 Python 环境**。
 2. 支持 **应用内自动更新**：进入 `系统设置 → 外观与常规 → 应用版本与自动更新`，支持一键检查 GitHub Releases、代理/镜像自动回退、SHA-256 完整性校验与无锁 MSI 升级。
@@ -67,6 +67,7 @@
       <h3>🎵 音乐、OST 与声库</h3>
       <ul>
         <li>覆盖专辑、原声带、单曲、ASMR、播客与公开有声书</li>
+        <li>支持 Japanese ASMR 和 asmr.one，可搜索音轨，按标签筛选 asmr.one 作品</li>
         <li>支持封面代理缓存、音轨树展开与 LRC 歌词筛选</li>
         <li>自动写入音乐标签元数据并整理输出目录</li>
       </ul>
@@ -76,7 +77,7 @@
       <ul>
         <li>剪贴板智能嗅探磁力链、网页视频流与网盘分享文案</li>
         <li>支持 GitHub Releases、Hugging Face、Internet Archive 等公开库浏览</li>
-        <li>支持多账号管理与目录层级面包屑极速下钻</li>
+        <li>支持多账号管理，可下载整个网盘分享目录或勾选文件和子目录</li>
       </ul>
     </td>
   </tr>
@@ -85,6 +86,7 @@
       <h3>⚡ 传输中心与健康监控</h3>
       <ul>
         <li>WebSocket 实时速率曲线、暂停/恢复与失败精准归因</li>
+        <li>可按状态、分类和下载引擎筛选任务，按速度、进度或剩余时间排序</li>
         <li>一键移除任务并可选同步清理本地源文件</li>
         <li>实时源健康面板与单源熔断重置诊断</li>
       </ul>

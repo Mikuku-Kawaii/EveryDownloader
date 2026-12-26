@@ -1,7 +1,10 @@
 import { api } from '@/api/client';
+import { selectAsmrSource } from '@/store/stageFilters';
 import { useAppStore } from '@/store/useAppStore';
 import type { NavStageKey, SniffResponse } from '@/types/api';
 import { deriveTorrentTitle, extractTorrentLinks } from './clipboard';
+import { buildCloudTask } from './cloudDownload';
+import { downloadMedia, isDownloadableMedia } from './media';
 
 const platforms = [
   ['bilibili.com', 'bilibili', 'B站'], ['b23.tv', 'bilibili', 'B站'],
@@ -45,6 +48,13 @@ export function quickLocalSniff(raw: string): SniffResponse | null {
   let url: URL;
   try { url = new URL(link); } catch { return null; }
   if (!/^https?:$/.test(url.protocol) || url.username || url.password) return null;
+  const japaneseWork = /^\/(?:(\d{1,10})\/?)?$/.exec(url.pathname);
+  if (japaneseWork && /^(www\.)?japaneseasmr\.com$/.test(url.host)) {
+    const code = japaneseWork[1] || null;
+    return { matched: true, kind: 'asmr', provider: 'japanese_asmr', engine: 'ytdlp', engine_badge: 'Japanese ASMR · M4A',
+      title: code ? 'Japanese ASMR 作品' : 'Japanese ASMR 目录', action: 'asmr',
+      normalized_url: 'https://japaneseasmr.com/' + (code ? code + '/' : ''), code };
+  }
   const on = (domain: string) => url.hostname === domain || url.hostname.endsWith('.' + domain);
   const hit = platforms.find(([domain]) => on(domain));
   if (hit) {
@@ -70,7 +80,7 @@ export async function sniffLink(text: string) {
   if (local?.kind === 'magnet' || local?.kind === 'torrent') return local;
   try {
     const result = await api.sniff(text);
-    if (result.kind === 'asmr' && (!result.code || !/RJ\d{5,10}|\/work\/\d+/i.test(text))) return local;
+    if (result.kind === 'asmr' && result.provider !== 'japanese_asmr' && (!result.code || !/RJ\d{5,10}|\/work\/\d+/i.test(text))) return local;
     if (result.matched && result.kind !== 'search' && result.normalized_url) return result;
   } catch {
     // 本地服务未就绪时保留可以明确识别的链接。
@@ -91,7 +101,15 @@ export function openSniffResult(result: SniffResponse, raw: string) {
       state.setActiveStage('sniffer');
       break;
     case 'asmr':
-      if (result.code) state.openAsmrDrawer(result.code);
+      if (result.provider === 'japanese_asmr') {
+        state.closeAsmrDrawer();
+        state.setAudioBranch('asmr');
+        state.setStageFilter('asmr', {
+          ...selectAsmrSource(state.stageFilters.asmr, 'japanese_asmr'), duration: '不限时长', facets: undefined,
+        });
+        state.submitStageSearch('asmr', result.code ? url : '');
+        state.setActiveStage('audio');
+      } else if (result.code) state.openAsmrDrawer(result.code);
       break;
     case 'magnet':
     case 'torrent':
@@ -100,23 +118,38 @@ export function openSniffResult(result: SniffResponse, raw: string) {
   }
 }
 
-export async function downloadSniffResult(result: SniffResponse, raw: string, category = torrentCategory(useAppStore.getState().activeStage)) {
-  const { settings, enqueueTask, showToast } = useAppStore.getState();
+export async function downloadSniffResult(
+  result: SniffResponse,
+  raw: string,
+  options: { category?: TorrentCategory; singleFileOnly?: boolean } = {},
+) {
+  const { activeStage, settings, enqueueTask, showToast } = useAppStore.getState();
   const url = result.normalized_url;
   try {
     if (result.kind === 'cloud') {
       const share = await api.parseCloudShare({ url, passcode: result.code ?? '', save_history: false });
-      if (!share.ok || share.requires_account || share.items.length !== 1 || share.items[0].is_dir) {
-        showToast(share.message || '请在目录中选择要下载的文件');
+      const singleFile = share.items.length === 1 && !share.items[0].is_dir;
+      if (!share.ok || share.requires_account || !share.items.length || (options.singleFileOnly && !singleFile)) {
+        showToast(share.message || (share.items.length ? '请在目录中选择要下载的内容' : '分享中没有可下载的文件'));
         openSniffResult(result, raw);
         return true;
       }
-      const file = await api.resolveCloudDownload({ platform: share.platform, share_url: share.share_url,
-        passcode: share.passcode, item: share.items[0] });
-      if (!file.ok || !file.download_url) throw new Error(file.message || '无法获取文件直链');
-      return !!await enqueueTask({ category: 'cloud', title: file.filename, provider: share.platform,
-        engine: 'http_tree', engine_badge: share.platform_label, options: { selected_files: [file.filename] },
-        payload: { files: [{ path: file.filename, url: file.download_url, headers: file.headers, size_bytes: file.size_bytes }] } });
+      const request = await buildCloudTask(share, share.items);
+      return !!await enqueueTask(request);
+    }
+    if (result.kind === 'asmr' && result.provider === 'japanese_asmr') {
+      if (!result.code) {
+        openSniffResult(result, raw);
+        return true;
+      }
+      const data = await api.search({ category: 'audio', subtype: 'asmr', provider: result.provider, q: url });
+      const item = data.items.find((row) => row.provider === result.provider && row.download_payload.url === url);
+      if (!item || !isDownloadableMedia(item)) {
+        showToast(data.provider_status.japanese_asmr?.message || '没有可用的公开音频，请检查作品原页', 'warn');
+        openSniffResult(result, raw);
+        return true;
+      }
+      return !!await downloadMedia(item);
     }
     if (result.kind === 'asmr' && result.code) {
       const detail = await api.asmrTracks(result.code);
@@ -136,6 +169,7 @@ export async function downloadSniffResult(result: SniffResponse, raw: string, ca
         engine: result.engine || 'ytdlp', engine_badge: result.engine_badge, payload: { url },
         options: { audio_only: result.provider === 'youtube_music' } });
     }
+    const category = options.category ?? torrentCategory(activeStage);
     if (extractTorrentLinks(raw).length > 1) {
       openSniffResult(result, raw);
       return true;

@@ -766,6 +766,32 @@ async def test_resolved_headers_reach_http_tree_tasks(api, config, respx_mock, t
     assert task["status"] == "completed" and upstream.called, task
     output = Path(task["save_path"])
     assert output.is_relative_to(download_dir) and output.name == "测试文件.bin" and output.read_bytes() == b"data"
+    if tree:
+        assert output.parent.name == "目录"
+
+
+@pytest.mark.asyncio
+async def test_cloud_share_tree_preserves_nested_paths(api, config, respx_mock):
+    """一次网盘任务归档不同目录的同名文件，保留相对路径和子文件进度。"""
+    root = config.data_dir / "downloads"
+    (await api.put("/api/settings", json={"download_dir": str(root)})).raise_for_status()
+    paths = ["资料/第一章/说明.txt", "资料/第二章/说明.txt", "说明.txt"]
+    files = []
+    for index, path in enumerate(paths):
+        url = f"https://cdn.example.net/docs/{index}"
+        respx_mock.get(url).respond(200, content=str(index).encode())
+        files.append({"id": str(index), "path": path, "url": url, "size_bytes": 1})
+
+    response = await api.post("/api/tasks", json={
+        "title": "文档合集", "category": "cloud", "provider": "quark", "engine": "http_tree",
+        "payload": {"share_url": _QUARK, "files": files}, "options": {"selected_files": paths},
+    })
+    task = await _wait_task(api, response.raise_for_status().json()["id"])
+    assert task["status"] == "completed", task.get("error_message")
+    folder = Path(task["save_path"])
+    assert folder.is_relative_to(root / "Cloud" / "quark")
+    assert [(folder / path).read_bytes() for path in paths] == [b"0", b"1", b"2"]
+    assert [item["name"] for item in task["sub_files"]] == paths
 
 
 @pytest.mark.asyncio

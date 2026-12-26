@@ -8,6 +8,7 @@ import httpx
 from app import __version__
 from app.core.models import (
     AppSettings,
+    AsmrTag,
     AsmrWorkDetail,
     EngineType,
     MediaCategory,
@@ -52,6 +53,9 @@ class SubtitleProvider(Protocol):
 
 
 class AsmrProvider(Protocol):
+    async def list_tags(self, settings: AppSettings) -> list[AsmrTag]:
+        """读取站点提供的标签目录。"""
+
     async def get_tracks(self, work_id: str, settings: AppSettings) -> AsmrWorkDetail:
         """读取作品详情及其文件树。"""
 

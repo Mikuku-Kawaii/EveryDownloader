@@ -1,7 +1,13 @@
 import { useCallback, useState } from 'react';
-import { BookOpen, Cloud, Code, Cpu, Download, Film, FolderOpen, History, Star, Trash2 } from 'lucide-react';
+import { Download, FolderOpen, History, Star, Trash2 } from 'lucide-react';
 import { api } from '@/api/client';
+import { BrowseTools, gridStyle, useBrowse } from '@/components/BrowseTools';
+import { compareValues, inPeriod } from '@/utils/resourceOrder';
 import { FilterPopoverButton } from '@/components/FilterPopover';
+import { FilterSummary, ListFilters } from '@/components/FilterSummary';
+import { useListOrder } from '@/components/ListOrder';
+import { ListSearch } from '@/components/ResultToolbar';
+import { filterText } from '@/utils/filterText';
 import { Refresh, SourcePicker } from '@/components/MediaTools';
 import { RowsSkeleton } from '@/components/Skeleton';
 import { InlineAlert } from '@/components/ui/InlineAlert';
@@ -11,28 +17,14 @@ import { InspectorPanel } from '@/components/ui/InspectorPanel';
 import { openContextMenu } from '@/components/ui/ContextMenu';
 import { Segments } from '@/components/ui/Segments';
 import { useAppStore } from '@/store/useAppStore';
-import type { CloudResourceHit } from '@/types/api';
+import type { CloudFavorite, CloudHistoryEntry, CloudResourceHit } from '@/types/api';
 import { copyText, openShare } from '@/utils/media';
-import { SOURCE_NAMES } from '@/utils/useMediaSearch';
 import { useViewQuery } from '@/utils/useViewQuery';
 import { deleteViewCache, viewKey } from '@/utils/viewCache';
 import { formatDateTime } from '@/utils/format';
 import { downloadSniffResult } from '@/utils/sniff';
 
-const platformNames: Record<string, string> = { ...SOURCE_NAMES, xunlei: '迅雷网盘' };
-const groups = [
-  { label: 'AI 模型与数据集', icon: Cpu, keys: ['modelscope', 'huggingface'] },
-  { label: '开源发行版', icon: Code, keys: ['github_search', 'fdroid'] },
-  { label: '电子书与论文', icon: BookOpen, keys: ['gutendex', 'openlibrary', 'standard_ebooks', 'arxiv'] },
-  { label: '公共影音', icon: Film, keys: ['internet_archive', 'wikimedia', 'openverse'] },
-  {
-    label: '公开网盘分享',
-    icon: Cloud,
-    keys: ['quark', 'baidu', 'aliyun', 'pan123', 'uc', 'xunlei', 'cloud_search'],
-  },
-];
-const sources = groups.flatMap((g) => g.keys);
-const groupFor = (id: string) => groups.find((g) => g.keys.includes(id)) || groups[4];
+import { groups, groupFor, sources, platformNames } from '@/utils/archiveSources';
 
 async function updateLibrary(action: () => Promise<unknown>, key: string) {
   try {
@@ -44,6 +36,12 @@ async function updateLibrary(action: () => Promise<unknown>, key: string) {
   }
 }
 
+type LibraryEntry = CloudFavorite | CloudHistoryEntry;
+
+const entryTime = (item: LibraryEntry) =>
+  'parsed_at' in item ? item.parsed_at : 'created_at' in item ? item.created_at : undefined;
+const entryPlatform = (item: LibraryEntry) => item.platform_label || platformNames[item.platform] || item.platform;
+
 function Library({ active, close, drawer }: { active: boolean; close: () => void; drawer: boolean }) {
   const [history, setHistory] = useState(false);
   const [term, search] = useState('');
@@ -51,10 +49,13 @@ function Library({ active, close, drawer }: { active: boolean; close: () => void
   const favorites = useViewQuery('library:favorites', api.listCloudFavorites, { enabled: active, maxAgeMs: 0 });
   const recent = useViewQuery('library:history', api.listCloudHistory, { enabled: active, maxAgeMs: 0 });
   const current = history ? recent : favorites;
-  const rows =
-    current.data?.items.filter((item) =>
-      [item.title, item.platform_label].join(' ').toLowerCase().includes(term.trim().toLowerCase()),
-    ) || [];
+  const matches = filterText(term);
+  const order = useListOrder<LibraryEntry>('收藏与历史', {
+    时间: (item) => Date.parse(entryTime(item) || ''),
+    标题: (item) => item.title,
+    平台: entryPlatform,
+  }, '时间', ['标题', '平台']);
+  const rows = current.data?.items.filter((item) => matches(item.title, entryPlatform(item))).sort(order.compare) || [];
   return (
     <>
       <InspectorPanel
@@ -85,13 +86,11 @@ function Library({ active, close, drawer }: { active: boolean; close: () => void
             解析历史 ({recent.data?.items.length || 0})
           </button>
         </Segments>
-        <input
-          type="search"
-          aria-label="搜索收藏或历史"
-          placeholder="搜索标题或平台"
-          value={term}
-          onChange={(e) => search(e.target.value)}
-        />
+        <div className="line list-search-row">
+          <ListSearch label="搜索收藏或历史" placeholder="搜索标题或平台" value={term} onChange={search} />
+          {order.controls}
+        </div>
+        <ListFilters matched={rows.length} fields={[['关键词', term, () => search('')]]} />
         {current.error && (
           <InlineAlert level="warn" actions={[{ label: '重试', onClick: current.refresh }]}>
             {current.error.message}
@@ -122,10 +121,7 @@ function Library({ active, close, drawer }: { active: boolean; close: () => void
               </div>
               <div className="line">
                 <small className="grow ellipsis">
-                  {item.platform_label || platformNames[item.platform] || item.platform} ·{' '}
-                  {formatDateTime(
-                    'parsed_at' in item ? item.parsed_at : 'created_at' in item ? item.created_at : null,
-                  )}
+                  {entryPlatform(item)} · {formatDateTime(entryTime(item))}
                 </small>
                 <button className="ml-button sm ghost" onClick={() => openShare(item.url, item.passcode)}>
                   <FolderOpen />
@@ -179,6 +175,7 @@ function ResourceRow({ hit }: { hit: CloudResourceHit }) {
         code: hit.passcode || null,
       },
       hit.url,
+      { singleFileOnly: true },
     );
   };
   const favorite = () =>
@@ -234,9 +231,10 @@ function ResourceRow({ hit }: { hit: CloudResourceHit }) {
 export function PublicArchivesStage({ active = true }: { active?: boolean }) {
   const q = useAppStore((s) => s.stageSubmittedQueries.archives);
   const nonce = useAppStore((s) => s.stageSearchNonces.archives);
-  const { validity, passcode, sort } = useAppStore((s) => s.stageFilters.cloud);
-  const [platform, pick] = useState('all');
-  const [group, setGroup] = useState('');
+  const filters = useAppStore((s) => s.stageFilters.cloud);
+  const { validity, passcode, sort, platform, group, facets } = filters;
+  const { view, compare: { reverse } } = useBrowse('cloud');
+  const setFilter = useAppStore((s) => s.setStageFilter);
   const [show, setShow] = useState(true);
   const [drawer, setDrawer] = useState(false);
   const load = useCallback(
@@ -252,13 +250,18 @@ export function PublicArchivesStage({ active = true }: { active?: boolean }) {
   const items = (query.data?.items || []).filter(
     (hit) =>
       (!group || groupFor(hit.platform).label === group) &&
+      (!facets?.include || filterText(facets.include)(hit.title, hit.platform_label, hit.category)) &&
+      !facets?.exclude?.trim().split(/\s+/).some((word) => filterText(word)(hit.title, hit.platform_label, hit.category)) &&
+      inPeriod(hit.updated_at, facets || {}) &&
       (platform === 'all' || hit.platform === platform) &&
       (validity === '全部状态' ||
         { valid: '已验证有效', unknown: '待验证', invalid: '已失效' }[hit.validity] === validity) &&
       (passcode === '不限提取码' || Boolean(hit.passcode) === (passcode === '附提取码')),
   );
-  if (sort === '最近更新') items.sort((a, b) => (b.updated_at || '').localeCompare(a.updated_at || ''));
-  if (sort === '标题升序') items.sort((a, b) => a.title.localeCompare(b.title, 'zh-CN'));
+  if (sort === '最近更新') items.sort((a, b) => compareValues(Date.parse(a.updated_at || ''), Date.parse(b.updated_at || ''), reverse));
+  else if (sort === '标题升序') items.sort((a, b) => compareValues(a.title, b.title, !reverse));
+  else if (sort === '来源') items.sort((a, b) => compareValues(a.platform_label, b.platform_label, !reverse));
+  else if (reverse) items.reverse();
   return (
     <section className="workbench">
       <div className="stage-toolbar archive-tools">
@@ -267,10 +270,7 @@ export function PublicArchivesStage({ active = true }: { active?: boolean }) {
             <button
               key={value}
               aria-pressed={value === group}
-              onClick={() => {
-                setGroup(value);
-                pick('all');
-              }}
+              onClick={() => setFilter('cloud', { ...filters, group: value, platform: 'all' })}
             >
               {value || '全部'}
             </button>
@@ -279,32 +279,22 @@ export function PublicArchivesStage({ active = true }: { active?: boolean }) {
         <SourcePicker
           sources={sources}
           names={platformNames}
-          change={(v) => {
-            pick(v);
-            setGroup('');
-          }}
+          change={(value) => setFilter('cloud', { ...filters, platform: value, group: '' })}
           value={platform}
           all="全部平台"
         />
         <FilterPopoverButton stage="cloud" />
         <Refresh onClick={query.refresh} busy={query.loading} />
       </div>
+      <BrowseTools title="公开资源库" stage="cloud" scope={q} summary={items.length + ' 条'}>
+        <button className="ml-button sm ghost" onClick={() => { setShow(true); setDrawer(true); }}>
+          <History />
+          收藏与历史
+        </button>
+      </BrowseTools>
+      <FilterSummary stage="cloud" />
       <div className={'split-view library-view' + (drawer ? ' show-drawer' : '')}>
         <div className="work-body stack">
-          <div className="line">
-            <h2>公开资源库</h2>
-            <small className="grow">{items.length} 条结果</small>
-            <button
-              className="ml-button sm ghost"
-              onClick={() => {
-                setShow(true);
-                setDrawer(true);
-              }}
-            >
-              <History />
-              收藏与历史
-            </button>
-          </div>
           {(query.error || query.data?.message || query.data?.is_fallback) && (
             <InlineAlert level="warn" actions={[{ label: '重试', onClick: query.refresh }]}>
               {query.error?.message || query.data?.message || '当前为离线快照'}
@@ -315,7 +305,8 @@ export function PublicArchivesStage({ active = true }: { active?: boolean }) {
           ) : !items.length ? (
             <EmptyState title="未找到资源" description="可在顶栏搜索项目、作品或作者。" />
           ) : (
-            <div className="ed-card resource-list">
+            <div className={view.layout === 'list' ? 'ed-card resource-list' : 'browse-grid archive-grid layout-' + view.layout}
+              style={gridStyle(view)}>
               {items.map((hit) => (
                 <ResourceRow key={hit.id} hit={hit} />
               ))}

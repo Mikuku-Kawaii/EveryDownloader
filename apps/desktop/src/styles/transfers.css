@@ -56,18 +56,20 @@
 .transfer-batch small {
   grid-column: span 2;
 }
-.transfer-controls input {
-  flex: 0 1 20%;
-  min-width: 160px;
-  min-height: var(--control-compact);
-  padding-block: 3px;
-  max-width: 238px;
-}
-.transfer-controls .ed-select { flex: none; }
-.transfer-controls .segments {
+.transfer-status-tabs.segments {
   overflow: auto;
   scrollbar-width: none;
 }
+.transfer-status-tabs.segments button {
+  padding-inline: 8px;
+  gap: 5px;
+}
+.transfer-status-tabs button span {
+  color: var(--sub);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.transfer-status-tabs button[aria-pressed='true'] span { color: var(--accent-text); }
 .ed-card:has(> .transfer-row) {
   overflow: hidden;
   padding: 5px;
@@ -134,12 +136,6 @@
   .transfer-overview .stack:first-child small {
     display: none;
   }
-  .transfer-controls .segments button {
-    padding-inline: 10px;
-  }
-  .transfer-controls {
-    gap: 5px;
-  }
   .transfer-row > header {
     gap: 6px;
   }
@@ -162,14 +158,9 @@
     grid-template-columns: repeat(4, minmax(0, 1fr));
   }
   .transfer-batch small { grid-column: 1 / -1; }
-  .transfer-controls { flex-wrap: wrap; gap: 8px; }
-  .transfer-controls input { flex: 1 1 190px; min-width: min(180px, 100%); }
-  .transfer-controls .segments { max-width: 100%; }
 }
-@container transfers (width < 720px) {
-  .transfer-controls .segments { flex: 0 1 auto; width: fit-content; max-width: 100%; }
-  .transfer-controls .ed-select { margin-left: 0; }
-  .transfer-controls input { max-width: none; }
+@container transfers (width < 760px) {
+  .transfer-status-tabs.segments button { padding-inline: 6px; gap: 4px; font-size: 12px; }
 }
 @container transfers (width < 540px) {
   .transfer-overview { grid-template-columns: minmax(0, 1fr); }

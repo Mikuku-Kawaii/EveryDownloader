@@ -9,6 +9,7 @@ export function SniffActions({ result, text, dismiss }: { result: SniffResponse;
   const [busy, setBusy] = useState(false);
   const stage = useAppStore((s) => s.activeStage);
   const [category, setCategory] = useState(() => torrentCategory(stage));
+  const catalog = result.provider === 'japanese_asmr' && !result.code;
   return <div className="sniff-actions">
     {(result.kind === 'magnet' || result.kind === 'torrent') &&
       <Select
@@ -24,11 +25,11 @@ export function SniffActions({ result, text, dismiss }: { result: SniffResponse;
     <button type="button" className="ml-button sm" disabled={busy} onClick={() => {
       dismiss();
       openSniffResult(result, text);
-    }}>解析详情</button>
-    <button type="button" className="ml-button sm primary" disabled={busy} onClick={async () => {
+    }}>{catalog ? '浏览作品' : '解析详情'}</button>
+    {!catalog && <button type="button" className="ml-button sm primary" disabled={busy} onClick={async () => {
       setBusy(true);
-      if (await downloadSniffResult(result, text, category)) dismiss();
+      if (await downloadSniffResult(result, text, { category })) dismiss();
       setBusy(false);
-    }}><Download />{busy ? '正在添加' : '直接下载'}</button>
+    }}><Download />{busy ? '正在添加' : result.kind === 'cloud' ? '下载整个分享' : '直接下载'}</button>}
   </div>;
 }

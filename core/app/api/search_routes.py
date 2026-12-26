@@ -19,6 +19,7 @@ from app.api.proxy_routes import _proxied_cover
 from app.core.cache import api_cache_key
 from app.core.models import (
     AppSettings,
+    AsmrTag,
     AsmrWorkDetail,
     AudioSubtype,
     EngineType,
@@ -40,6 +41,7 @@ from app.core.models import (
     UnifiedSearchResponse,
 )
 from app.providers import BaseProvider, build_http_client
+from app.providers.audio.asmr_one import asmr_filter_terms
 from app.providers.audio.nyaa_audio import _fill_covers as _fill_audio_covers
 from app.providers.cloud.platforms import PLATFORMS
 from app.providers.cloud.public_libraries import LIBRARIES, search_library
@@ -421,6 +423,8 @@ async def _run_category_search(
     sort: str | None = None,
     min_seeders: int | None = None,
     has_lrc_only: bool | None = None,
+    asmr_tag: list[str] | None = None,
+    asmr_age: str | None = None,
     direct_only: bool | None = None,
     page: int = 1,
     refresh: bool = False,
@@ -433,6 +437,15 @@ async def _run_category_search(
         "subtitle_lang": subtitle_lang, "sort": sort, "min_seeders": min_seeders,
         "has_lrc_only": has_lrc_only, "direct_only": bool(direct_only),
     }
+    if asmr_tag or asmr_age is not None:
+        if category != MediaCategory.AUDIO or subtype != AudioSubtype.ASMR or provider not in {"all", "asmr_one"}:
+            raise ApiError(400, "INVALID_ASMR_FILTER", "作品标签和分级只适用于 asmr.one 音声")
+        try:
+            filters["asmr_tags"] = asmr_filter_terms(q, asmr_tag or [], asmr_age)
+        except ValueError as exc:
+            raise ApiError(400, "INVALID_ASMR_FILTER", str(exc)) from exc
+        filters["asmr_age"] = asmr_age
+        provider = "asmr_one"
     settings = settings if settings is not None else await services.db.get_settings()
     if provider == "all":
         sources = services.providers.for_category(category)
@@ -815,6 +828,8 @@ async def search(
     sort: str | None = None,
     min_seeders: Annotated[int | None, Query(ge=0)] = None,
     has_lrc_only: bool | None = None,
+    asmr_tag: Annotated[list[str] | None, Query()] = None,
+    asmr_age: str | None = None,
     direct_only: bool | None = None,
     page: Annotated[int, Query(ge=1)] = 1,
     refresh: bool = False,
@@ -834,6 +849,8 @@ async def search(
         sort=sort,
         min_seeders=min_seeders,
         has_lrc_only=has_lrc_only,
+        asmr_tag=asmr_tag,
+        asmr_age=asmr_age,
         direct_only=direct_only,
         page=page,
         refresh=refresh,
@@ -900,6 +917,29 @@ async def subtitle_search(
         is_fallback=not statuses or any(not status.ok for status in statuses.values()),
         provider_status=statuses,
     )
+
+
+@search_router.get("/asmr/tags")
+async def asmr_tags(services: Services, refresh: bool = False) -> list[AsmrTag]:
+    """只在打开标签页时加载目录，合并并发请求，不缓存失败。"""
+    provider = services.providers.asmr_provider
+    if provider is None or not hasattr(provider, "list_tags"):
+        raise ApiError(503, "PROVIDER_UNAVAILABLE", "音声标签来源尚未接入")
+    settings = await services.db.get_settings()
+    key = api_cache_key(settings, id(provider))
+    cached = None if refresh else services.api_cache.get("asmr_tags", key)
+    if cached is not None:
+        return cached
+
+    async def load():
+        """缓存成功获取的站点标签，空目录短期重试。"""
+        tags = await provider.list_tags(settings)
+        return tags, 1800 if tags else 30
+
+    try:
+        return await asyncio.shield(services.api_cache.refresh("asmr_tags", key, load))
+    except (httpx.HTTPError, ValueError, TimeoutError) as exc:
+        raise ApiError(502, "ASMR_TAGS_UNAVAILABLE", "未能加载 asmr.one 标签，请检查网络或稍后重试") from exc
 
 
 @search_router.get("/asmr/{work_id}/tracks")

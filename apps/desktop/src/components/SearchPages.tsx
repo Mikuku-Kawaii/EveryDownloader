@@ -6,11 +6,13 @@ interface SearchPagesProps {
   hasNext?: boolean;
   total?: number;
   pageSize?: number;
+  more?: () => void;
+  data?: { partial?: boolean };
 }
 
 /** 页码归属当前查询，从空页仍可返回已有结果；支持固定每页条数禁用态提示。 */
-export function SearchPages({ page, count, loading, setPage, hasNext, total, pageSize }: SearchPagesProps) {
-  if (page === 1 && count === 0) return null;
+export function SearchPages({ page, count, loading, setPage, hasNext, total, pageSize, more, data }: SearchPagesProps) {
+  if (page === 1 && count === 0 && !hasNext) return null;
   const disableNext = loading || (hasNext !== undefined ? !hasNext : count === 0);
   const totalPages = pageSize && total && total > 0 ? Math.max(page, Math.ceil(total / pageSize)) : null;
   return (
@@ -23,7 +25,9 @@ export function SearchPages({ page, count, loading, setPage, hasNext, total, pag
             : `第 ${page} 页 · 每页 ${pageSize} 条`
           : `第 ${page} 页`}
       </span>
-      <button type="button" className="ml-button sm" disabled={disableNext} onClick={() => setPage(page + 1)}>下一页</button>
+      {more && data?.partial
+        ? <button type="button" className="ml-button sm" disabled={loading} onClick={more}>继续查找</button>
+        : <button type="button" className="ml-button sm" disabled={disableNext} onClick={() => setPage(page + 1)}>下一页</button>}
     </nav>
   );
 }

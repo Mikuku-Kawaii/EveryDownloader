@@ -1,9 +1,9 @@
 import { useAppStore } from '@/store/useAppStore';
 import { useCallback, useEffect, useState } from 'react';
 import { api } from '@/api/client';
-import type { MediaItem, ProviderHealth, SearchResponse } from '@/types/api';
-import { isDownloadableMedia } from './media';
-import { loadView, viewGeneration, viewKey } from './viewCache';
+import type { SearchResponse } from '@/types/api';
+import { orderResults, exactKey, workKey, type CompareOptions, type OrderedResults } from './resourceOrder';
+import { loadView, mediaGeneration, viewKey, VIEW_TTL } from './viewCache';
 import { useViewQuery } from './useViewQuery';
 
 export const SOURCE_NAMES: Record<string, string> = {
@@ -33,6 +33,11 @@ export const SOURCE_NAMES: Record<string, string> = {
   ocremix: 'OC ReMix',
   archive_audio: 'Netlabels',
   asmr_one: 'asmr.one',
+  japanese_asmr: 'Japanese ASMR',
+  ximalaya_asmr: '喜马拉雅 ASMR',
+  firstory_asmr: 'Firstory ASMR',
+  asmr_jp: '日语 ASMR',
+  asmr_en: '英语 ASMR',
   youtube: 'YouTube',
   youtube_channels: 'YouTube 频道',
   podcasts: 'iTunes 播客',
@@ -90,6 +95,10 @@ export const SOURCE_NAMES: Record<string, string> = {
   nyaa_live: 'Nyaa 真人影视',
 };
 
+export const ASMR_SOURCES = [
+  'asmr_one', 'japanese_asmr', 'ximalaya_asmr', 'firstory_asmr', 'asmr_jp', 'asmr_en', 'youtube_channels', 'youtube',
+];
+
 export const ANIME_SOURCES = [
   'nyaa',
   'mikan',
@@ -141,7 +150,10 @@ export function minimumSeeders(option: string) {
 export function sourceFailure(data?: SearchResponse) {
   const statuses = Object.entries(data?.provider_status ?? {});
   const failed = statuses.filter(([, status]) => !status.ok);
-  if (!failed.length) return '';
+  if (!failed.length) {
+    const partial = statuses.filter(([, status]) => status.status === 'degraded' && status.message);
+    return partial.length ? partial.map(([key]) => SOURCE_NAMES[key] || key).join('、') + ' 只返回了部分结果。' : '';
+  }
   const hasHealthy = failed.length < statuses.length;
   const surfaced = hasHealthy
     ? failed.filter(
@@ -156,287 +168,159 @@ export function sourceFailure(data?: SearchResponse) {
     : `${names} 暂不可用，其余来源已返回。`;
 }
 
-function normAudioText(text: string | null | undefined) {
-  return String(text || '')
-    .toLocaleLowerCase()
-    .replace(/[\W_]+/g, '');
+interface PagedSearchResponse extends OrderedResults {
+  has_next?: boolean;
+  pool_total?: number;
+  partial?: boolean;
+}
+interface BrowsePool {
+  batches: SearchResponse[][];
+  exhausted: boolean;
+  updated: number;
+  seen: Set<string>;
+}
+const pools = new Map<string, BrowsePool>();
+type Cursor = { scope: string; page: number; depth: number; visited: string[] };
+const positions = new Map<string, Cursor>();
+
+function initialCursor(section: string, scope: string, poolKey: string, paged: boolean): Cursor {
+  const last = positions.get(section);
+  const pool = pools.get(poolKey);
+  if (last?.scope === scope && (!paged || (pool && Date.now() - pool.updated < VIEW_TTL))) return last;
+  return { scope, page: 1, depth: 0, visited: [] };
 }
 
-function combine(results: SearchResponse[], page: number, sort: unknown): SearchResponse {
-  const live = results.filter((r) => !r.is_fallback && r.items.length);
-  const groups = live.length ? results.filter((r) => !r.is_fallback) : results;
-  const items: MediaItem[] = [];
-  const seen = new Set<string>();
-  const singleIndexByKey = new Map<string, number>();
-  // 交错展示各发布站的条目，同一视频或种子只留一份；同曲跨源优先保留可下载条目。
-  for (let index = 0; groups.some((r) => index < r.items.length); index++) {
-    for (const group of groups) {
-      const item = group.items[index];
-      if (!item) continue;
-      const key = String(item.metadata.info_hash || item.download_payload.torrent_url || item.id);
-      if (seen.has(key)) continue;
-      if (item.category === 'audio' && item.subtype === 'single') {
-        const titleKey = normAudioText(item.title);
-        const artistKey = normAudioText(String(item.metadata.artist || item.subtitle || ''));
-        if (titleKey) {
-          const singleKey = `${titleKey}:${artistKey}`;
-          const prevIdx = singleIndexByKey.get(singleKey);
-          if (prevIdx !== undefined && items[prevIdx].provider !== item.provider) {
-            if (!isDownloadableMedia(items[prevIdx]) && isDownloadableMedia(item)) {
-              seen.add(key);
-              items[prevIdx] = item;
-            }
-            continue;
-          }
-          singleIndexByKey.set(singleKey, items.length);
-        }
-      }
-      seen.add(key);
-      items.push(item);
-    }
-  }
-  if (!sort || sort === '来源推荐' || sort === '相关度') {
-    items.sort((a, b) => {
-      const rel = Number(b.metadata.search_relevance ?? 0) - Number(a.metadata.search_relevance ?? 0);
-      if (rel !== 0) return rel;
-      if (a.category === 'audio' && b.category === 'audio') {
-        const dlDiff = Number(isDownloadableMedia(b)) - Number(isDownloadableMedia(a));
-        if (dlDiff !== 0) return dlDiff;
-      }
-      return 0;
-    });
-  }
-  if (sort === '做种数优先') items.sort((a, b) => (b.seeders ?? -1) - (a.seeders ?? -1));
-  if (sort === '标题升序') items.sort((a, b) => a.title.localeCompare(b.title, 'zh-CN', { numeric: true }));
-  if (sort === '文件体积升序' || sort === '体积升序')
-    items.sort((a, b) => (a.size_bytes ?? Infinity) - (b.size_bytes ?? Infinity));
-  if (sort === '最新发布时间' || sort === '最新发布' || sort === '最新上架') {
-    items.sort((a, b) => Date.parse(b.published_at || '1970-01-01') - Date.parse(a.published_at || '1970-01-01'));
-  }
+function remember<T>(map: Map<string, T>, key: string, value: T) {
+  map.delete(key);
+  map.set(key, value);
+  if (map.size > 20) map.delete(map.keys().next().value!);
+}
+
+function failure(source: string, page: number, error: unknown): SearchResponse {
   return {
-    items,
-    total: items.length,
-    page,
-    is_fallback: !live.length && results.some((r) => r.is_fallback && r.items.length > 0),
-    provider_status: Object.assign({}, ...results.map((r) => r.provider_status)),
+    items: [], total: 0, page, is_fallback: false,
+    provider_status: { [source]: {
+      ok: false, count: 0, status: 'offline', error_code: null, latency_ms: null, cached: false,
+      is_fallback: false, cooldown_until: null, message: error instanceof Error ? error.message : '来源请求失败',
+    } },
   };
 }
 
-interface PagedPool {
-  batches: Map<number, SearchResponse[]>;
-  nextUpstreamPage: number;
-  exhausted: boolean;
-  combined: SearchResponse;
-}
-
-const pagedPools = new Map<string, PagedPool>();
-const MAX_POOLS = 20;
-const MAX_REFILL_BATCHES = 3;
-
-function rememberPool(key: string, pool: PagedPool): void {
-  pagedPools.delete(key);
-  pagedPools.set(key, pool);
-  if (pagedPools.size > MAX_POOLS) {
-    const oldest = pagedPools.keys().next().value;
-    if (oldest !== undefined) pagedPools.delete(oldest);
-  }
-}
-
-export interface PagedSearchResponse extends SearchResponse {
-  pool_total?: number;
-  has_next?: boolean;
-}
-
-/** 单源与聚合视图共享逐页缓存；传入 pageSize 时启用固定条数聚合分页池。 */
+/** 分批补齐本地筛选结果。各来源单页独立缓存，改变布局或本地条件时复用原始数据。 */
 export function useMediaSearch(
   params: Parameters<typeof api.search>[0],
   sources: string,
-  options: { enabled: boolean; retryKey?: number; refreshKey?: number; pageSize?: number },
+  options: { enabled: boolean; retryKey?: number; refreshKey?: number; pageSize?: number; browse?: CompareOptions },
 ) {
   const signature = JSON.stringify(params, Object.keys(params).sort());
-  const scope = viewKey(signature, sources, options.retryKey);
-  const pageSize = options.pageSize && options.pageSize > 0 ? options.pageSize : undefined;
-  const [cursor, setCursor] = useState({ scope, page: 1 });
-  const page = cursor.scope === scope ? cursor.page : 1;
-  useEffect(() => {
-    setCursor((previous) => (previous.scope === scope ? previous : { scope, page: 1 }));
-  }, [scope]);
-  const setPage = (next: number) => setCursor({ scope, page: Math.max(1, next) });
-  const key = viewKey('media-search', signature, page, sources, pageSize ?? 0);
-  const poolKey = viewKey('media-pool', viewGeneration(), scope, pageSize ?? 0);
+  const compare = JSON.stringify(options.browse || {});
+  const pageSize = options.pageSize;
+  const scope = viewKey(signature, sources, options.retryKey, pageSize, compare);
+  const section = params.category === 'audio' && params.subtype === 'asmr'
+    ? options.browse?.filters && 'tags' in options.browse.filters ? 'asmr' : 'podcasts' : String(params.category);
+  const anyTag = options.browse?.filters?.facets?.tagMode === 'any';
+  // 只有会改变上游分页内容的排序才分开缓存。其余排序复用已加载的全部批次。
+  const remoteSort = params.category === 'movie'
+    ? params.sort === '做种数优先' ? '做种数优先' : '相关度'
+    : ['asmr', 'podcasts'].includes(section) && ['最新上架', '好评率优先'].includes(String(params.sort))
+      ? String(params.sort) : '来源推荐';
+  const rawSignature = JSON.stringify({ ...JSON.parse(signature), sort: remoteSort });
+  const poolKey = viewKey(mediaGeneration(sources), rawSignature, sources, anyTag, options.retryKey);
+  const [cursor, setCursor] = useState(() => initialCursor(section, scope, poolKey, !!pageSize));
+  const current = cursor.scope === scope ? cursor : initialCursor(section, scope, poolKey, !!pageSize);
+  if (cursor !== current) setCursor(current);
+  useEffect(() => { if (options.enabled) remember(positions, section, current); }, [section, current, options.enabled]);
+  const { page, depth, visited } = current;
+  const key = viewKey('media-search', signature, page, sources, pageSize, compare, depth, options.retryKey, JSON.stringify(visited));
   const load = useCallback(
     async (refresh: boolean, publish: (data: PagedSearchResponse) => void): Promise<PagedSearchResponse> => {
-      const parsed = JSON.parse(signature) as Parameters<typeof api.search>[0];
-      const names = sources.split(',');
-      const get = (source: string, upstreamPage: number, force: boolean) =>
-        api.search({ ...parsed, provider: source, page: upstreamPage, refresh: force || undefined });
-
-      const mergeAll = (responses: SearchResponse[], targetPage: number) =>
-        combine(responses, targetPage, parsed.sort);
-
-      if (!pageSize) {
-        if (names.length === 1) return mergeAll([await get(names[0], page, refresh)], page);
-        const parts = new Map<string, SearchResponse>();
-        const snapshot = () =>
-          mergeAll(
-            names.flatMap((name) => (parts.has(name) ? [parts.get(name)!] : [])),
-            page,
-          );
-        await Promise.all(
-          names.map(async (source) => {
-            try {
-              const data = await loadView(
-                viewKey('media-search', signature, page, source),
-                (force) => get(source, page, force),
-                refresh,
-              );
-              parts.set(source, data);
-            } catch (error) {
-              parts.set(source, {
-                items: [],
-                total: 0,
-                page,
-                is_fallback: false,
-                provider_status: {
-                  [source]: {
-                    ok: false,
-                    count: 0,
-                    status: 'offline',
-                    error_code: null,
-                    latency_ms: null,
-                    cached: false,
-                    is_fallback: false,
-                    cooldown_until: null,
-                    message: error instanceof Error ? error.message : '来源请求失败',
-                  },
-                },
-              });
-            }
-            publish(snapshot());
-          }),
-        );
-        return snapshot();
-      }
-
-      // 启用固定每页条数分页池：按需递增拉取上游批次直到凑满当前页或上游耗尽。
-      if (refresh) pagedPools.delete(poolKey);
-      const pool: PagedPool = pagedPools.get(poolKey) ?? {
-        batches: new Map(),
-        nextUpstreamPage: 1,
-        exhausted: false,
-        combined: { items: [], total: 0, page: 1, is_fallback: false, provider_status: {} },
-      };
-      rememberPool(poolKey, pool);
-
-      const sliceForPage = (combined: SearchResponse, exhausted: boolean): PagedSearchResponse => {
-        const start = (page - 1) * pageSize;
-        const pageSlice = combined.items.slice(start, start + pageSize);
-        const hasNext = combined.items.length > start + pageSize || (!exhausted && pageSlice.length === pageSize);
-        return {
-          ...combined,
-          items: pageSlice,
-          total: combined.items.length,
-          pool_total: combined.items.length,
-          has_next: hasNext,
-          page,
-        };
-      };
-
-      const rebuildPool = (batches: Map<number, SearchResponse[]>): SearchResponse => {
-        const items: MediaItem[] = [];
-        const seen = new Set<string>();
-        const statuses: Record<string, ProviderHealth> = {};
-        let anyFallback = false;
-        for (const batchNo of Array.from(batches.keys()).sort((a, b) => a - b)) {
-          const batchCombined = mergeAll(batches.get(batchNo) ?? [], batchNo);
-          Object.assign(statuses, batchCombined.provider_status);
-          if (batchCombined.is_fallback) anyFallback = true;
-          for (const item of batchCombined.items) {
-            const itemKey = String(item.metadata.info_hash || item.download_payload.torrent_url || item.id);
-            if (seen.has(itemKey)) continue;
-            seen.add(itemKey);
-            items.push(item);
+      const parsed = JSON.parse(rawSignature) as Parameters<typeof api.search>[0];
+      const rules = JSON.parse(compare) as CompareOptions;
+      rules.sort = String(JSON.parse(signature).sort || '综合推荐');
+      if (!refresh) rules.visited = visited;
+      rules.query = String(parsed.q || '');
+      const names = sources.split(',').filter(Boolean);
+      const tags = parsed.asmr_tag;
+      const groups = rules.filters?.facets?.tagMode === 'any' && Array.isArray(tags) && tags.length > 1
+        ? tags.map((tag) => [tag]) : [tags];
+      const requests = names.flatMap((source) => groups.map((group) => ({ source, group })));
+      const readBatch = async (n: number, partial?: (parts: SearchResponse[]) => void) => {
+        const results: SearchResponse[] = [];
+        await Promise.all(requests.map(async ({ source, group }, index) => {
+          const raw = { ...parsed, ...(group ? { asmr_tag: group } : {}), provider: source, page: n };
+          const get = (force: boolean) => api.search({ ...raw, refresh: force || undefined });
+          try {
+            results[index] = pageSize || requests.length > 1
+              ? await loadView(viewKey('media-search', JSON.stringify(raw), n, source, 'raw'), get, refresh)
+              : await get(refresh);
+          } catch (error) {
+            if (requests.length === 1 && !pageSize) throw error;
+            results[index] = failure(source, n, error);
           }
-        }
-        return {
-          items,
-          total: items.length,
-          page,
-          is_fallback: !items.length && anyFallback,
-          provider_status: statuses,
-        };
+          if (requests.length > 1) partial?.(results.filter(Boolean));
+        }));
+        return results;
       };
-
-      let batchesTaken = 0;
-      const needed = page * pageSize;
-      while (!pool.exhausted && pool.combined.items.length < needed && batchesTaken < MAX_REFILL_BATCHES) {
-        const upstreamPage = pool.nextUpstreamPage;
-        const prevCount = pool.combined.items.length;
-        const parts = new Map<string, SearchResponse>();
-        let receivedCount = 0;
-
-        await Promise.all(
-          names.map(async (source) => {
-            try {
-              const data = await loadView(
-                viewKey('media-search-batch', signature, upstreamPage, source),
-                (force) => get(source, upstreamPage, force),
-                refresh,
-              );
-              receivedCount += data.items.length;
-              parts.set(source, data);
-            } catch (error) {
-              parts.set(source, {
-                items: [],
-                total: 0,
-                page: upstreamPage,
-                is_fallback: false,
-                provider_status: {
-                  [source]: {
-                    ok: false,
-                    count: 0,
-                    status: 'offline',
-                    error_code: null,
-                    latency_ms: null,
-                    cached: false,
-                    is_fallback: false,
-                    cooldown_until: null,
-                    message: error instanceof Error ? error.message : '来源请求失败',
-                  },
-                },
-              });
-            }
-            if (upstreamPage === 1 && page === 1) {
-              const tempBatches = new Map(pool.batches);
-              tempBatches.set(1, names.flatMap((n) => (parts.has(n) ? [parts.get(n)!] : [])));
-              publish(sliceForPage(rebuildPool(tempBatches), false));
-            }
-          }),
-        );
-
-        pool.batches.set(upstreamPage, names.flatMap((n) => (parts.has(n) ? [parts.get(n)!] : [])));
-        pool.combined = rebuildPool(pool.batches);
-        pool.nextUpstreamPage = upstreamPage + 1;
-        batchesTaken += 1;
-        if (receivedCount === 0 || pool.combined.items.length === prevCount) {
-          pool.exhausted = true;
-        }
+      if (!pageSize) {
+        const merged = (raw: SearchResponse[]) => ({ ...orderResults([raw], rules), page });
+        return merged(await readBatch(page, (part) => publish(merged(part))));
       }
 
-      return sliceForPage(pool.combined, pool.exhausted);
+      const prev = pools.get(poolKey);
+      const ttl = prev?.batches.some((batch) => batch.some((r) => r.is_fallback)) ? 30_000 : VIEW_TTL;
+      const pool: BrowsePool = !refresh && prev && Date.now() - prev.updated < ttl
+        ? prev : { batches: [], seen: new Set(), exhausted: false, updated: Date.now() };
+      remember(pools, poolKey, pool);
+      const slice = (ordered: OrderedResults, done: boolean): PagedSearchResponse => {
+        const visiblePage = done ? Math.min(page, Math.max(1, Math.ceil(ordered.total / pageSize))) : page;
+        const offset = (visiblePage - 1) * pageSize;
+        return { ...ordered, page: visiblePage, items: ordered.items.slice(offset, offset + pageSize),
+          has_next: ordered.total > offset + pageSize || !done, pool_total: ordered.total,
+          partial: !done && ordered.total < page * pageSize };
+      };
+
+      let result = orderResults(pool.batches, rules);
+      const target = page * pageSize;
+      // 每轮最多追加三批，条件很窄时交给用户决定是否继续，避免无限扫描。
+      for (let step = 0; step < 3 && !pool.exhausted && (result.total < target || pool.batches.length < depth); step++) {
+        const currentPage = pool.batches.length + 1;
+        const batch = await readBatch(currentPage, currentPage === 1
+          ? (part) => publish(slice(orderResults([part], rules), false)) : undefined);
+        // 同一原始页可由多个筛选视图同时等待，完成时只合并一次。
+        if (pool.batches.length >= currentPage) {
+          result = orderResults(pool.batches, rules);
+          continue;
+        }
+        const before = pool.seen.size;
+        for (const response of batch) for (const item of response.items) pool.seen.add(exactKey(item));
+        pool.batches.push(batch);
+        pool.exhausted = before === pool.seen.size;
+        result = orderResults(pool.batches, rules);
+        pool.updated = Date.now();
+        if (!result.fetched && pool.exhausted && pools.get(poolKey) === pool) pools.delete(poolKey);
+        if (!pool.exhausted && result.total < target) publish(slice(result, false));
+      }
+      return slice(result, pool.exhausted);
     },
-    [signature, sources, page, pageSize, poolKey],
+    [signature, rawSignature, compare, sources, page, depth, pageSize, poolKey, visited],
   );
-  const query = useViewQuery(options.enabled ? key : null, load, options);
+  const query = useViewQuery(options.enabled ? key : null, load, {
+    ...options, maxAgeMs: pageSize ? 0 : VIEW_TTL,
+  });
   useEffect(() => {
     if (query.data?.provider_status) useAppStore.getState().recordSources(query.data.provider_status);
   }, [query.data]);
-  const poolData = query.data as PagedSearchResponse | undefined;
-  return {
-    ...query,
-    page,
-    setPage,
-    hasNext: poolData?.has_next,
-    poolTotal: poolData?.pool_total,
+  const visiblePage = query.data?.page ?? page;
+  const change = (next: number, more = false) => {
+    const data = query.data;
+    const ids = visited.slice();
+    if (pageSize && data) {
+      const index = (visiblePage - 1) * pageSize;
+      ids.splice(index, data.items.length, ...data.items.map(options.browse?.group ? workKey : exactKey));
+    }
+    const fetched = pools.get(poolKey)?.batches.length ?? 0;
+    setCursor({ scope, page: Math.max(1, next), depth: fetched + Number(more), visited: ids });
   };
+  return { ...query, page: visiblePage, setPage: change, more: () => change(visiblePage, true),
+    pageSize, hasNext: query.data?.has_next, poolTotal: query.data?.pool_total };
 }

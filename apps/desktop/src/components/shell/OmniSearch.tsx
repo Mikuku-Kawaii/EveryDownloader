@@ -9,7 +9,7 @@ const placeholders: Record<SearchableStage, string> = {
   anime: '搜索番剧、字幕组，或粘贴链接',
   movie: '搜索片名、IMDb 编号，或粘贴链接',
   audio: '搜索曲名、艺人、专辑，或粘贴链接',
-  asmr: '搜索音声、创作者，或粘贴 RJ 号',
+  asmr: '搜索音声、创作者，或粘贴作品链接、RJ 号',
   podcasts: '搜索播客、有声书，或粘贴链接',
   archives: '搜索公开资源，或粘贴网盘分享文案',
 };
@@ -27,6 +27,11 @@ export function OmniSearch() {
   const [scratch, setScratch] = useState('');
   const stageValue = useAppStore((s) => s.stageInputs[scope]);
   const value = scratchMode ? scratch : stageValue;
+  const japaneseCatalog = useAppStore((s) =>
+    s.stageFilters.asmr.source === 'japanese_asmr' && s.stageFilters.asmr.lrcOnly === '全部作品',
+  );
+  // 在指定来源内检索 RJ 号，避免误开 asmr.one 文件树。
+  const isLink = looksLikeLink(value) && !(scope === 'asmr' && japaneseCatalog && /^RJ\d+$/i.test(value.trim()));
   const input = useRef<HTMLInputElement>(null);
   const setStageInput = useAppStore((s) => s.setStageInput);
   const submit = useAppStore((s) => s.submitStageSearch);
@@ -46,14 +51,14 @@ export function OmniSearch() {
   useEffect(() => {
     const current = ++ticket.current;
     setResult(null);
-    if (!focused || composing || !looksLikeLink(value)) return;
+    if (!focused || composing || !isLink) return;
     setResult(quickLocalSniff(value));
     const timer = window.setTimeout(async () => {
       const sniff = await sniffLink(value);
       if (ticket.current === current) setResult(sniff);
     }, 200);
     return () => { ++ticket.current; window.clearTimeout(timer); };
-  }, [active, value, scope, focused, composing, setResult]);
+  }, [active, value, scope, focused, composing, isLink, setResult]);
 
   const setValue = (text: string) => {
     setChoicesDismissed(false);
@@ -104,7 +109,7 @@ export function OmniSearch() {
       event.preventDefault();
       if (composing) return;
       const current = ++ticket.current;
-      const sniff = result ?? (looksLikeLink(value) ? await sniffLink(value) : null);
+      const sniff = result ?? (isLink ? await sniffLink(value) : null);
       if (ticket.current !== current) return;
       if (sniff) {
         finishSubmit();
@@ -146,7 +151,7 @@ export function OmniSearch() {
       <header><strong>{result.title}</strong><span className="badge info">{result.engine_badge}</span></header>
       <SniffActions result={result} text={value} dismiss={dismiss} />
     </div>}
-    {focused && scope !== 'home' && !choicesDismissed && value.trim() && !result && !looksLikeLink(value) && !composing &&
+    {focused && scope !== 'home' && !choicesDismissed && value.trim() && !result && !isLink && !composing &&
       <div className="sniff-popup search-choices">
         <button type="submit">在本页搜索<kbd>Enter</kbd></button>
         <button type="button" onClick={() => search(true)}>在首页融合搜索<kbd>Ctrl+Enter</kbd></button>

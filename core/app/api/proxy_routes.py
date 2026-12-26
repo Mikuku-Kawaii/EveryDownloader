@@ -50,6 +50,7 @@ _IMAGE_REFERERS: tuple[tuple[tuple[str, ...], str], ...] = (
     (("music.126.net",), "https://music.163.com/"),
     (("y.gtimg.cn",), "https://y.qq.com/"),
     (("dlsite.jp",), "https://www.dlsite.com/"),
+    (("pic.weeabo0.xyz",), "https://japaneseasmr.com/"),
     (("nimg.jp", "nicovideo.jp"), "https://www.nicovideo.jp/"),
     (("vgmsite.com", "vgmtreasurechest.com", "khinsider.com"), "https://downloads.khinsider.com/"),
     (("bcbits.com",), "https://bandcamp.com/"),

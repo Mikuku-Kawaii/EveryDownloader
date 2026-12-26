@@ -24,6 +24,7 @@ export function SourcePicker({
   change,
   statuses,
   all = '全部来源',
+  subset,
   names = SOURCE_NAMES,
 }: {
   sources: string[];
@@ -31,6 +32,7 @@ export function SourcePicker({
   change: (value: string) => void;
   statuses?: Record<string, ProviderHealth>;
   all?: string;
+  subset?: number;
   names?: Record<string, string>;
 }) {
   const snapshot = useAppStore((s) => s.providerHealthSnapshot);
@@ -64,7 +66,8 @@ export function SourcePicker({
         ))}
       </div>
       <Select
-        size="sm" ariaLabel="筛选来源" value={value} onChange={change} align="end"
+        size="sm" ariaLabel="筛选来源" value={subset == null ? value : ''} onChange={change} align="end"
+        placeholder={subset == null ? all : '已选 ' + subset + ' 个来源'}
         options={[{ value: 'all', label: all, badge: String(sources.length) }, ...options]}
       />
     </div>
@@ -83,8 +86,8 @@ export function QueryNotice({ query, empty }: { query: ReturnType<typeof useMedi
       )}
       {empty && !query.loading && (
         <EmptyState
-          title="没有匹配的资源"
-          description={issue || '请调整关键词或放宽筛选条件。'}
+          title={query.data?.partial ? '已获取的资源暂未匹配' : '没有匹配的资源'}
+          description={issue || (query.data?.partial ? '继续查找可以保留当前条件，检索后续页面。' : '请调整关键词或放宽筛选条件。')}
           action={issue ? { label: '重试', onClick: query.refresh } : undefined}
         />
       )}

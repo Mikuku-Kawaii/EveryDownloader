@@ -15,6 +15,8 @@ from app.engines import manager
 from app.engines.ytdlp_engine import YtDlpEngine
 from app.main import create_app
 from app.providers.audio import register_audio_providers
+from app.providers.audio.asmr_feeds import ASMR_FEEDS
+from app.providers.audio.japanese_asmr import CATALOG
 from app.providers.audio.asmr_one import AsmrOneProvider, MIRRORS
 from app.providers.audio.bandcamp import BandcampProvider
 from app.providers.audio.khinsider import KhinsiderProvider
@@ -235,6 +237,10 @@ async def test_registered_http_routes(tmp_path, respx_mock, ytdlp_process):
     respx_mock.get("https://www.youtube.com/feeds/videos.xml").respond(text='<feed xmlns="http://www.w3.org/2005/Atom"/>')
     respx_mock.get("https://www.spreaker.com/show/5347561/episodes/feed").respond(text="<rss><channel/></rss>")
     respx_mock.get("https://www.carnation.jp/archives/category/forsleep/feed/podcast").respond(text="<rss><channel/></rss>")
+    for _, feeds in ASMR_FEEDS.values():
+        for url in feeds.values():
+            respx_mock.get(url).respond(text="<rss><channel/></rss>")
+    respx_mock.get(CATALOG).respond(text='<ul class="site-archive-posts"></ul>')
     respx_mock.get("https://librivox.org/api/feed/audiobooks").respond(json={"books": []})
     async with app.router.lifespan_context(app):
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as api:

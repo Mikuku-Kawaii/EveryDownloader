@@ -4,6 +4,7 @@ import type {
   AppUpdateCheckResponse,
   AppUpdateDownloadState,
   AppUpdateInstallResponse,
+  AsmrTag,
   AsmrWorkDetail,
   AutoConfigureResponse,
   BangumiDetailResponse,
@@ -230,10 +231,11 @@ const neteaseAccount = '/api/music/accounts/netease';
 const qqmusicAccount = '/api/music/accounts/qqmusic';
 const youtubeMusicAccount = '/api/music/accounts/youtube_music';
 
-function query(params: Record<string, string | number | boolean | undefined | null>) {
+function query(params: Record<string, string | number | boolean | string[] | undefined | null>) {
   const qs = new URLSearchParams();
   for (const [key, value] of Object.entries(params)) {
-    if (value !== undefined && value !== null && value !== '') qs.set(key, String(value));
+    if (Array.isArray(value)) value.forEach((item) => qs.append(key, item));
+    else if (value !== undefined && value !== null && value !== '') qs.set(key, String(value));
   }
   return qs.size ? '?' + qs.toString() : '';
 }
@@ -323,6 +325,7 @@ export const api = {
     return request<SubtitleSearchResponse>(`/api/subtitles/search?${qs.toString()}`);
   },
 
+  asmrTags: (refresh = false) => request<AsmrTag[]>('/api/asmr/tags' + query({ refresh: refresh || undefined })),
   asmrTracks: (workId: string) =>
     request<AsmrWorkDetail>(`/api/asmr/${encodeURIComponent(workId)}/tracks`),
 
@@ -535,10 +538,11 @@ export const api = {
     folder_id?: string;
     account_id?: string | null;
     save_history?: boolean;
-  }) =>
+  }, signal?: AbortSignal) =>
     request<CloudParseResponse>('/api/cloud/parse', {
       method: 'POST',
       body: JSON.stringify(body),
+      signal,
     }),
 
   resolveCloudDownload: (body: {
@@ -547,10 +551,11 @@ export const api = {
     passcode?: string;
     account_id?: string | null;
     item: CloudFileEntry;
-  }) =>
+  }, signal?: AbortSignal) =>
     request<CloudResolveDownloadResponse>('/api/cloud/resolve-download', {
       method: 'POST',
       body: JSON.stringify(body),
+      signal,
     }),
 
   cloudCatalog: (refresh = false) => {

@@ -21,6 +21,15 @@ export type ThemePreference = 'system' | 'light' | 'dark';
 export type AccentName = 'sakura' | 'mono' | 'cobalt' | 'emerald' | 'amber' | 'violet' | 'slate';
 
 export interface MediaItemMetadata {
+  work_tags?: Pick<AsmrTag, 'name' | 'label'>[];
+  subtitle_known?: boolean;
+  rating?: number | null;
+  rating_count?: number | null;
+  sales?: number | null;
+  release_date?: string | null;
+  release_year?: number | null;
+  language?: string | null;
+  episode?: number | null;
   source_url?: string;
   access_mode?: 'download' | 'account_download' | 'preview' | 'platform' | 'discover_only';
   subgroup?: string | null;
@@ -165,6 +174,14 @@ export interface AsmrTrackGroup {
   size_text: string;
   default_selected: boolean;
   files: AsmrFileItem[];
+}
+
+export interface AsmrTag {
+  id: string;
+  name: string;
+  label: string;
+  aliases: string[];
+  count: number;
 }
 
 export interface AsmrWorkDetail {

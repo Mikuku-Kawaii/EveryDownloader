@@ -1,301 +1,264 @@
-import { useEffect, useId, useRef, useState } from 'react';
-import { RotateCcw, SlidersHorizontal } from 'lucide-react';
-import { MOVIE_SOURCES, MUSIC_SOURCES, SEEDER_OPTIONS, SOURCE_NAMES } from '@/utils/useMediaSearch';
-import {
-  countActiveStageFilters,
-  type FilterStageKey,
-  type StageFilterValues,
-  useAppStore,
-} from '@/store/useAppStore';
-
-interface FieldDef {
-  key: string;
-  label: string;
-  options: string[];
-  labels?: Record<string, string>;
-}
-
-/**
- * 所有筛选字段均与后端真实查询/过滤参数 1:1 映射，不保留任何无效占位选项
- */
-const FILTER_SCHEMA: Record<FilterStageKey, { title: string; fields: FieldDef[] }> = {
-  wall: {
-    title: '番剧封面墙 · 筛选与排序',
-    fields: [
-      { key: 'updates', label: '更新状态', options: ['全部番剧', '今日有更新'] },
-      { key: 'sort', label: '每季排列', options: ['播出顺序', '标题升序', '标题降序'] },
-    ],
-  },
-  anime: {
-    title: '动画种子 · 筛选与排序',
-    fields: [
-      {
-        key: 'resolution',
-        label: '分辨率与封装',
-        options: ['全部规格', '4K', '1080P', '720P 轻量', '1080P HEVC', '4K / BDRip 无损'],
-      },
-      {
-        key: 'subtitle',
-        label: '字幕语言',
-        options: ['全部字幕', '简繁双语', '仅简体中文', '繁体中文', '英文', '外挂 / 生肉 Raw'],
-      },
-      { key: 'minSeeders', label: '最低做种数', options: SEEDER_OPTIONS },
-      { key: 'sort', label: '排序方式', options: ['做种数优先', '最新发布时间', '文件体积升序', '标题升序'] },
-    ],
-  },
-  movie: {
-    title: '电影与字幕 · 筛选与排序',
-    fields: [
-      {
-        key: 'source',
-        label: '电影来源',
-        options: ['all', 'bt', 'http', ...MOVIE_SOURCES],
-        labels: { ...SOURCE_NAMES, all: '全部来源', bt: '全部 BT 种子', http: '全部直链' },
-      },
-      {
-        key: 'quality',
-        label: '画质',
-        options: ['全部画质', '4K', '1080P', '720P', '4K REMUX', '4K WEB-DL', '1080P BluRay', '剧集合集'],
-      },
-      { key: 'minSeeders', label: '最低做种数', options: SEEDER_OPTIONS },
-      { key: 'sort', label: '电影排序', options: ['相关度', '做种数优先', '最新发布', '体积升序', '标题升序'] },
-      {
-        key: 'subSource',
-        label: '优先字幕来源',
-        options: ['all', 'opensubtitles_v3', 'xunlei', 'subhd', 'yifysubtitles', 'zimuku', 'opensubtitles'],
-        labels: {
-          ...SOURCE_NAMES,
-          all: '自动匹配',
-          subhd: 'SubHD',
-          yifysubtitles: 'YIFY',
-          zimuku: '字幕库',
-          opensubtitles: 'OpenSubtitles',
-        },
-      },
-      { key: 'subLang', label: '字幕语言偏好', options: ['简英双语优先', '仅简体中文', '繁体中文', '不限语言'] },
-    ],
-  },
-  audio: {
-    title: '专辑 / OST · 筛选',
-    fields: [
-      {
-        key: 'source',
-        label: '音乐来源',
-        options: ['all', ...MUSIC_SOURCES, 'slskd'],
-        labels: { ...SOURCE_NAMES, all: '全部来源' },
-      },
-      {
-        key: 'kind',
-        label: '作品类型',
-        options: ['album', 'single', 'ost'],
-        labels: { album: '综合', single: '单曲', ost: '原声 / OST' },
-      },
-      { key: 'audioQuality', label: '音质规格', options: ['全部音质', 'Hi-Res 24bit', '无损 FLAC', '有损 MP3'] },
-      {
-        key: 'genre',
-        label: '音乐风格',
-        options: ['全部风格', 'ACG / 游戏 OST', '电子 / Synthwave', '独立 / 流行', '古典 / 爵士'],
-      },
-      {
-        key: 'downloadableOnly',
-        label: '下载方式',
-        options: ['仅看可下载', '包含仅外链曲库'],
-      },
-      { key: 'sort', label: '结果排序', options: ['来源推荐', '最新发布', '体积升序', '标题升序'] },
-    ],
-  },
-  asmr: {
-    title: 'ASMR 音声 · 筛选与排序',
-    fields: [
-      { key: 'lrcOnly', label: '字幕要求', options: ['全部作品', '仅看带 LRC / VTT 字幕'] },
-      {
-        key: 'duration',
-        label: '本页作品时长',
-        options: ['不限时长', '不足 30 分钟', '30–60 分钟', '至少 1 小时'],
-      },
-      { key: 'sort', label: '排序方式', options: ['销量 / 热度优先', '最新上架', '好评率优先', '标题升序'] },
-      { key: 'treePreset', label: '文件树默认勾选', options: ['FLAC + LRC', 'MP3 + LRC', '全部原盘'] },
-    ],
-  },
-  podcasts: {
-    title: '播客与有声书 · 筛选与排序',
-    fields: [
-      {
-        key: 'duration',
-        label: '本页作品时长',
-        options: ['不限时长', '不足 30 分钟', '30–60 分钟', '至少 1 小时'],
-      },
-      { key: 'sort', label: '排序方式', options: ['来源推荐', '最新上架', '标题升序', '体积升序'] },
-    ],
-  },
-  streaming: {
-    title: '流媒体解析 · 轨道偏好',
-    fields: [
-      { key: 'tracks', label: '显示轨道', options: ['全部轨道', '仅视频', '仅音频'] },
-      {
-        key: 'codec',
-        label: '视频编码优先',
-        options: ['auto', 'hevc', 'av1', 'h264', 'vp9'],
-        labels: { auto: '自动', hevc: 'HEVC (H.265)', av1: 'AV1', h264: 'AVC (H.264)', vp9: 'VP9' },
-      },
-      {
-        key: 'audio',
-        label: '音频轨道优先',
-        options: ['auto', 'flac', 'opus', 'aac', 'dolby'],
-        labels: { auto: '自动', flac: '无损 FLAC', opus: 'Opus', aac: 'AAC', dolby: '杜比音频' },
-      },
-      {
-        key: 'proxyPolicy',
-        label: '网络代理策略',
-        options: ['auto', 'proxy', 'direct'],
-        labels: { auto: '跟随全局代理', proxy: '强制代理', direct: '强制直连' },
-      },
-    ],
-  },
-  cloud: {
-    title: '网盘资源 · 筛选与排序',
-    fields: [
-      { key: 'validity', label: '链接状态', options: ['全部状态', '已验证有效', '待验证', '已失效'] },
-      { key: 'passcode', label: '提取码', options: ['不限提取码', '附提取码', '未附提取码'] },
-      { key: 'sort', label: '结果排序', options: ['来源推荐', '最近更新', '标题升序'] },
-    ],
-  },
-};
+import { useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from 'react';
+import { createPortal } from 'react-dom';
+import { Check, Pin, PinOff, RotateCcw, Search, SlidersHorizontal, X } from 'lucide-react';
+import { countActiveStageFilters, DEFAULT_STAGE_FILTERS, useAppStore, type FilterStageKey } from '@/store/useAppStore';
+import { ASMR_TAG_LIMIT, selectAsmrSource, usesAsmrIndex, withFacets } from '@/store/stageFilters';
+import { filterText } from '@/utils/filterText';
+import type { MediaItem } from '@/types/api';
+import { ExtraFilters, rangeError } from './ExtraFilters';
+import { AsmrTagPicker } from './AsmrTagPicker';
+import { activeFilters, applyFilters, FilterChips, type FilterValues } from './FilterSummary';
+import { FILTER_SCHEMA, seasonLabel } from './filterSchema';
 
 interface FilterPopoverButtonProps {
   stage: FilterStageKey;
   label?: string;
+  seasons?: string[];
+  items?: MediaItem[];
+  shortcut?: boolean;
 }
 
-/**
- * 原生 Popover API 专属筛选按钮与可视化芯片组弹层
- * - 点选任意芯片即刻生效，免去原生 select 二次下拉与手动点确认的繁琐步骤
- * - 支持 CSS Anchor Positioning（原生 position-area），并在不支持时使用轻量兜底定位
- */
-export function FilterPopoverButton({ stage, label = '筛选' }: FilterPopoverButtonProps) {
-  const popoverId = `ed-filter-${stage}-${useId().replace(/:/g, '')}`;
-  const btnRef = useRef<HTMLButtonElement>(null);
-  const popRef = useRef<HTMLDivElement>(null);
+/** 只让来源支持的条件一起生效，切换同类选项时保留其余草稿。 */
+export function changeOption(draft: FilterValues, key: string, option: string): FilterValues {
+  if ('tags' in draft && key === 'source') return selectAsmrSource(draft, option);
+  if (key === 'source') return withFacets({ ...draft, [key]: option }, { sources: [], omitSources: [] });
+  if (key === 'duration') return withFacets({ ...draft, [key]: option }, { minMinutes: '', maxMinutes: '' });
+  if (['resolution', 'quality', 'audioQuality'].includes(key)) return withFacets({ ...draft, [key]: option }, { formats: [] });
+  if ('platform' in draft) {
+    if (key === 'platform') return { ...draft, group: '', platform: option };
+    if (key === 'group') return { ...draft, platform: 'all', group: option };
+  }
+  return { ...draft, [key]: option };
+}
 
-  const stageFilters = useAppStore((s) => s.stageFilters);
-  const setStageFilter = useAppStore((s) => s.setStageFilter);
-  const resetStageFilter = useAppStore((s) => s.resetStageFilter);
-  const showToast = useAppStore((s) => s.showToast);
-
+function FilterPanel({ stage, seasons, items = [], trigger, id, close }: FilterPopoverButtonProps & {
+  trigger: RefObject<HTMLButtonElement | null>;
+  id: string;
+  close: (restoreFocus: boolean) => void;
+}) {
+  const committed = useAppStore((s) => s.stageFilters[stage]);
+  const [draft, setDraft] = useState<FilterValues>(committed);
+  const [tab, setTab] = useState(stage === 'asmr' ? '作品标签' : '来源与排序');
+  const showTags = tab === '作品标签';
+  const advanced = tab === '更多条件';
+  const [pinned, pin] = useState(false);
+  const [wide, setWide] = useState(window.innerWidth >= 1280);
+  const dock = pinned && wide ? trigger.current?.closest('.workbench') : null;
+  const error = rangeError(draft.facets, stage);
+  useEffect(() => {
+    const resize = () => setWide(window.innerWidth >= 1280);
+    window.addEventListener('resize', resize);
+    return () => window.removeEventListener('resize', resize);
+  }, []);
+  useEffect(() => { setDraft(committed); }, [committed]);
+  function update(next: FilterValues) {
+    if ('tags' in next && usesAsmrIndex(next)) {
+      setDraft(withFacets({ ...next, source: next.source === 'all' ? 'all' : 'asmr_one' }, { sources: [], omitSources: [] }));
+    } else setDraft(next);
+  }
+  const [query, setQuery] = useState('');
+  const panel = useRef<HTMLDivElement>(null);
+  const input = useRef<HTMLInputElement>(null);
   const schema = FILTER_SCHEMA[stage];
-  const currentValues = stageFilters[stage] as Record<string, string>;
-  const activeCount = countActiveStageFilters(stage, stageFilters);
+  const entries = activeFilters(stage, draft, update);
+  const asmr = 'tags' in draft ? draft : null;
+  const indexed = asmr && usesAsmrIndex(asmr);
+  const search = query.trim();
+  const matches = filterText(search);
+  const fields = schema.fields.flatMap((field) => {
+    if (stage === 'asmr' && ['age', 'lrcOnly'].includes(field.key)) return [];
+    const season = field.key === 'season';
+    const options = season ? (seasons?.length ? ['', ...seasons] : []) : field.options;
+    const label = (option: string) => season ? seasonLabel(option) : field.labels?.[option] ?? option;
+    const shown = options.filter((option) => matches(field.label, label(option), option));
+    return shown.length ? [{ ...field, shown, display: label }] : [];
+  });
 
-  const [supportsAnchor, setSupportsAnchor] = useState(false);
+  useLayoutEffect(() => {
+    if (dock) return;
+    const pop = panel.current!;
+    const button = trigger.current!;
+    pop.showPopover?.();
+    const place = () => {
+      const r = button.getBoundingClientRect();
+      const below = window.innerHeight - r.bottom - 20;
+      const above = r.top - 20;
+      const up = below < 320 && above > below;
+      const centered = Math.max(above, below) < 320;
+      const left = Math.max(12, Math.min(r.right - pop.offsetWidth, window.innerWidth - pop.offsetWidth - 12));
+      pop.style.left = left + 'px';
+      pop.style.maxHeight = Math.min(640, centered ? window.innerHeight - 24 : up ? above : below) + 'px';
+      pop.style.top = centered ? '12px' : up ? 'auto' : r.bottom + 8 + 'px';
+      pop.style.bottom = up && !centered ? window.innerHeight - r.top + 8 + 'px' : 'auto';
+    };
+    place();
+    window.addEventListener('resize', place);
+    window.addEventListener('scroll', place, true);
+    return () => {
+      window.removeEventListener('resize', place);
+      window.removeEventListener('scroll', place, true);
+      pop.hidePopover?.();
+    };
+  }, [trigger, dock]);
+
+  useLayoutEffect(() => { input.current?.focus({ preventScroll: true }); }, [tab, dock]);
+  useLayoutEffect(() => {
+    // 删除已聚焦的条件后，将键盘焦点留在面板中。
+    if (document.activeElement === document.body) input.current?.focus({ preventScroll: true });
+  }, [draft]);
 
   useEffect(() => {
-    setSupportsAnchor(
-      typeof HTMLElement.prototype.showPopover === 'function' &&
-        typeof CSS !== 'undefined' &&
-        typeof CSS.supports === 'function' &&
-        CSS.supports('position-area: block-end'),
-    );
-  }, []);
+    function outside(event: Event) {
+      if (dock) return;
+      if (event.target instanceof Node && !panel.current?.contains(event.target) && !trigger.current?.contains(event.target)) close(false);
+    }
+    // 浏览器可能在控件被移除或禁用时把焦点交给页面，此时仍应能取消草稿。
+    function cancel(event: KeyboardEvent) {
+      if (dock && !panel.current?.contains(event.target as Node)) return;
+      if (event.key !== 'Escape' || event.isComposing || event.defaultPrevented) return;
+      event.preventDefault();
+      event.stopPropagation();
+      close(true);
+    }
+    document.addEventListener('keydown', cancel, true);
+    document.addEventListener('pointerdown', outside);
+    document.addEventListener('focusin', outside);
+    return () => {
+      document.removeEventListener('keydown', cancel, true);
+      document.removeEventListener('pointerdown', outside);
+      document.removeEventListener('focusin', outside);
+    };
+  }, [trigger, close, dock]);
 
-  const positionFallback = () => {
-    const btn = btnRef.current;
-    const pop = popRef.current;
-    if (!btn || !pop || supportsAnchor) return;
-    const r = btn.getBoundingClientRect();
-    const width = Math.min(368, window.innerWidth - 24);
-    pop.style.position = 'fixed';
-    pop.style.margin = '0';
-    pop.style.top = `${Math.round(r.bottom + 6)}px`;
-    pop.style.left = `${Math.max(12, Math.min(r.right - width, window.innerWidth - width - 12))}px`;
-  };
+  function apply() {
+    if (error) return;
+    applyFilters(stage, draft);
+    if (!dock) close(true);
+  }
 
-  const handleToggle = () => {
-    const pop = popRef.current as (HTMLDivElement & { togglePopover?: () => void }) | null;
-    if (!pop) return;
-    positionFallback();
-    if (typeof pop.togglePopover === 'function') pop.togglePopover();
-    else pop.toggleAttribute('data-open');
-  };
-
-  const handleSelectOption = (key: string, value: string) => {
-    const next = { ...currentValues, [key]: value };
-    setStageFilter(stage, next as StageFilterValues[typeof stage]);
-  };
-
-  const handleReset = () => {
-    resetStageFilter(stage);
-    showToast('已恢复默认筛选');
-  };
-
-  const handleClose = () => {
-    const pop = popRef.current as (HTMLDivElement & { hidePopover?: () => void }) | null;
-    pop?.removeAttribute('data-open');
-    pop?.hidePopover?.();
-  };
-
-  return (
-    <>
-      <button
-        ref={btnRef}
-        type="button"
-        className={`ml-button sm ${activeCount > 0 ? 'has-filter' : ''}`}
-        {...(supportsAnchor ? ({ popoverTarget: popoverId } as Record<string, unknown>) : {})}
-        onClick={supportsAnchor ? undefined : handleToggle}
-      >
-        <SlidersHorizontal />
-        <span>{label}</span>
-        {activeCount > 0 && <span className="filter-count">{activeCount}</span>}
-      </button>
-
-      <div
-        ref={popRef}
-        id={popoverId}
-        {...({ popover: 'auto' } as Record<string, unknown>)}
-        data-anchored={supportsAnchor ? 'css' : 'js'}
-        className="dropdown-popover"
-      >
-        <div className="filter-popover-head">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
-            <strong style={{ fontSize: 13 }}>{schema.title}</strong>
-            {activeCount > 0 && <span className="badge info">{activeCount} 项已选</span>}
-          </div>
-          <button type="button" className="ml-button sm ghost" disabled={activeCount === 0} onClick={handleReset}>
-            <RotateCcw style={{ width: 12, height: 12 }} />
-            <span>重置</span>
-          </button>
+  return createPortal(
+    <div ref={panel} id={id} role="dialog" aria-label={schema.title + '筛选'} popover={dock ? undefined : 'manual'}
+      className={'dropdown-popover' + (dock ? ' browse-dock' : '')} data-open="" onKeyDown={(event) => {
+        event.stopPropagation();
+        if (event.nativeEvent.isComposing) return;
+        if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
+          event.preventDefault();
+          apply();
+        } else if (event.target === input.current && event.key === 'ArrowDown') {
+          event.preventDefault();
+          panel.current?.querySelector<HTMLButtonElement>('.filter-scroll button:enabled')?.focus();
+        }
+      }}>
+      <header className="filter-popover-head">
+        <SlidersHorizontal size={16} aria-hidden />
+        <strong>{schema.title}</strong>
+        {showTags && asmr
+          ? <small className="numeric" role="status">已选 {asmr.tags.length} / {ASMR_TAG_LIMIT}</small>
+          : <small role="status">{entries.length ? '已选 ' + entries.length + ' 项' : '筛选与排序'}</small>}
+        {wide && stage !== 'streaming' && <button className="icon-btn-30" type="button"
+          onClick={() => pin(!pinned)} title={dock ? '取消固定' : '固定到侧边'} aria-label={dock ? '取消固定' : '固定到侧边'}>
+          {dock ? <PinOff /> : <Pin />}</button>}
+        <button className="icon-btn-30" type="button" onClick={() => close(true)} aria-label="关闭筛选"><X /></button>
+      </header>
+      {stage !== 'wall' && stage !== 'streaming' && (
+        <div role="group" aria-label="筛选类别" className="filter-switch">
+          {[...(asmr ? ['作品标签'] : []), '来源与排序', '更多条件'].map((label) => (
+            <button key={label} type="button" data-tab={label} aria-pressed={tab === label}
+              onClick={() => { setTab(label); setQuery(''); }}>{label}</button>
+          ))}
         </div>
-
-        <div style={{ display: 'grid', gap: 12 }}>
-          {schema.fields.map((field) => {
-            const selected = currentValues[field.key] ?? field.options[0];
+      )}
+      <div className="filter-find">
+        <Search size={15} aria-hidden />
+        <input ref={input} type="search" aria-label={showTags ? '搜索标签' : '搜索筛选条件'}
+          placeholder={showTags ? '搜索标签、原名或译名' : '搜索筛选条件'} value={query}
+          onChange={(event) => setQuery(event.currentTarget.value)} />
+      </div>
+      <FilterChips entries={entries} draft />
+      {showTags && asmr ? (
+        <AsmrTagPicker value={asmr} query={query} change={update} />
+      ) : advanced ? (
+        <div className="filter-scroll filter-fields" key="extra">
+          <ExtraFilters stage={stage} draft={draft} query={query} change={update} items={items} />
+        </div>
+      ) : (
+        <div className="filter-scroll filter-fields" key={search}>
+          {fields.map((field) => {
+            const current = (draft as Record<string, unknown>)[field.key];
+            const subset = draft.facets?.sources || draft.facets?.omitSources;
+            const selected = field.key !== 'source' ? current : indexed ? 'asmr_one' : subset ? null : current;
             return (
               <fieldset key={field.key} className="filter-section">
                 <legend className="filter-section-label">{field.label}</legend>
                 <div className="filter-chip-grid">
-                  {field.options.map((opt) => (
-                    <button
-                      key={opt}
-                      type="button"
-                      className="filter-chip"
-                      aria-pressed={selected === opt}
-                      onClick={() => handleSelectOption(field.key, opt)}
-                    >
-                      {field.labels?.[opt] ?? opt}
+                  {field.shown.map((option) => (
+                    <button key={option} type="button" className="filter-chip" aria-pressed={selected === option}
+                      onClick={() => update(changeOption(draft, field.key, option))}>
+                      {selected === option && <Check size={13} aria-hidden />}
+                      {field.display(option)}
                     </button>
                   ))}
                 </div>
               </fieldset>
             );
           })}
+          {!fields.length && <p className="filter-empty" role="status">没有匹配的条件，请换个关键词</p>}
         </div>
+      )}
+      {asmr && (
+        <small className="filter-hint">{showTags
+          ? (draft.facets?.tagMode === 'any' ? '匹配任一标签。' : '同时匹配所选标签。') + '数量为 asmr.one 全站作品数。'
+          : '选择其他来源会清除 asmr.one 专属条件。'}
+          {indexed && ' 当前仅检索 asmr.one。'}
+        </small>
+      )}
+      {error && <small role="alert" className="filter-range-error">{error}</small>}
+      <footer className="filter-popover-foot">
+        <button type="button" className="ml-button sm ghost" disabled={!entries.length}
+          onClick={() => {
+            input.current?.focus({ preventScroll: true });
+            setDraft(DEFAULT_STAGE_FILTERS[stage]);
+            setQuery('');
+          }}>
+          <RotateCcw />清空选择
+        </button>
+        <button type="button" className="ml-button sm primary" onClick={apply} disabled={!!error}
+          title="应用筛选 (Ctrl+Enter)" aria-keyshortcuts="Control+Enter">应用筛选</button>
+      </footer>
+    </div>,
+    dock || document.body,
+  );
+}
 
-        <div className="filter-popover-foot">
-          <span style={{ fontSize: 11.5, color: 'var(--ed-text-muted)' }}>点选条件即刻生效</span>
-          <button type="button" className="ml-button sm" onClick={handleClose}>
-            完成
-          </button>
-        </div>
-      </div>
+/** 打开时创建草稿，点按外部或按 Escape 均不提交。 */
+export function FilterPopoverButton({ stage, label = '筛选', seasons, items, shortcut }: FilterPopoverButtonProps) {
+  const id = useId();
+  const trigger = useRef<HTMLButtonElement>(null);
+  const [open, setOpen] = useState(false);
+  const count = useAppStore((s) => countActiveStageFilters(stage, s.stageFilters));
+  const activeStage = useAppStore((s) => s.activeStage);
+  useEffect(() => { setOpen(false); }, [stage, activeStage]);
+  function close(restoreFocus: boolean) {
+    setOpen(false);
+    if (restoreFocus) trigger.current?.focus({ preventScroll: true });
+  }
+
+  return (
+    <>
+      <button ref={trigger} type="button" className={'ml-button sm ' + (shortcut ? 'quick-trigger' : 'filter-trigger') + (count && !shortcut ? ' has-filter' : '')}
+        aria-label={count && !shortcut ? label + '，已应用 ' + count + ' 项' : label}
+        aria-expanded={open} aria-controls={open ? id : undefined} aria-haspopup="dialog"
+        onClick={() => {
+          const existing = trigger.current?.closest('.workbench')?.querySelector('.browse-dock');
+          if (existing && !open) {
+            existing.querySelector<HTMLButtonElement>(shortcut ? '[data-tab="作品标签"]' : '[data-tab="来源与排序"]')?.click();
+            existing.querySelector<HTMLInputElement>('input[type="search"]')?.focus();
+          } else setOpen(!open);
+        }}>
+        {!shortcut && <SlidersHorizontal />}<span>{label}</span>
+        {!shortcut && count > 0 && <span className="filter-count">{count}</span>}
+      </button>
+      {open && <FilterPanel key={stage} id={id} stage={stage} trigger={trigger} close={close} seasons={seasons} items={items} />}
     </>
   );
 }

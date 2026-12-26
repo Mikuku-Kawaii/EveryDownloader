@@ -3,6 +3,12 @@ import { Bookmark, ChevronRight, Copy, Download, File, Folder, FolderOpen } from
 import { api } from '@/api/client';
 import { useAppStore } from '@/store/useAppStore';
 import type { CloudFileEntry, CloudParseResponse, ExtractedCloudLink } from '@/types/api';
+import { buildCloudTask } from '@/utils/cloudDownload';
+import { filterText } from '@/utils/filterText';
+import { ListFilters } from './FilterSummary';
+import { useListOrder } from './ListOrder';
+import { FilterSelect, ListSearch, ResultToolbar } from './ResultToolbar';
+import { inPeriod, inRange } from '@/utils/resourceOrder';
 import { copyText } from '@/utils/media';
 import { deleteViewCache } from '@/utils/viewCache';
 import { useViewQuery } from '@/utils/useViewQuery';
@@ -43,12 +49,23 @@ export function CloudDirectory({
   const [folder, setFolder] = useState<CloudParseResponse>();
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
-  const [resolving, setResolving] = useState(false);
+  const [progress, setProgress] = useState<{ text: string; cancel?: () => void } | null>(null);
+  const resolving = !!progress;
+  const preparation = useRef<AbortController | null>(null);
   const [selected, select] = useState(new Set<string>());
   const [term, search] = useState('');
+  const [size, setSize] = useState('');
+  const [recent, setRecent] = useState('');
+  const [foldersFirst, prioritize] = useState(true);
+  const order = useListOrder<CloudFileEntry>('目录', {
+    文件名: (f) => f.name, 大小: (f) => f.size_bytes, 修改时间: (f) => Date.parse(f.updated_at || ''),
+    类型: (f) => fileTypes[f.file_type],
+  }, '文件名', ['文件名', '类型']);
   const [type, filter] = useState('');
   const seq = useRef(0);
+  useEffect(() => () => preparation.current?.abort(), []);
   const parse = useCallback(async (url: string, passcode: string, account: string, folder_id = '', root = true) => {
+    preparation.current?.abort();
     const ticket = ++seq.current;
     setBusy(true);
     setError('');
@@ -97,11 +114,13 @@ export function CloudDirectory({
     }
     return trail;
   })();
-  const visible = (folder?.items || []).filter(
-    (f) => (!type || f.file_type === type) && f.name.toLowerCase().includes(term.trim().toLowerCase()),
-  );
-  const files = visible.filter((f) => !f.is_dir);
-  const picked = folder?.items.filter((f) => !f.is_dir && selected.has(f.id)) || [];
+  const matches = filterText(term);
+  const visible = (folder?.items || []).filter((f) =>
+    (!type || f.file_type === type) && matches(f.name) && inPeriod(f.updated_at, { recent }) &&
+    inRange(f.size_bytes, size, undefined, 1048576),
+  ).sort((a, b) => (foldersFirst && a.is_dir !== b.is_dir ? Number(b.is_dir) - Number(a.is_dir) : order.compare(a, b)));
+  const currentFolder = crumbs[crumbs.length - 1];
+  const picked = folder?.items.filter((f) => selected.has(f.id)) || [];
   const toggle = (items: CloudFileEntry[], checked?: boolean) => {
     const next = new Set(selected);
     for (const item of items) {
@@ -111,67 +130,32 @@ export function CloudDirectory({
     select(next);
   };
   const visit = (id: string) => folder && void parse(folder.share_url, folder.passcode, account, id, false);
-const SENSITIVE_TASK_HEADERS = new Set(['cookie', 'authorization', 'proxy-authorization']);
 
-function stripSensitiveHeaders(headers?: Record<string, string>) {
-  const clean: Record<string, string> = {};
-  let stripped = false;
-  for (const [key, val] of Object.entries(headers || {})) {
-    if (SENSITIVE_TASK_HEADERS.has(key.toLowerCase())) {
-      stripped = true;
-      continue;
-    }
-    clean[key] = val;
-  }
-  return { clean, stripped };
-}
-
-  const download = async (items: CloudFileEntry[]) => {
+  const download = async (items: CloudFileEntry[], directoryName?: string) => {
     if (!folder || resolving || !items.length) return;
-    setResolving(true);
+    const ticket = seq.current;
+    const controller = new AbortController();
+    preparation.current = controller;
+    const onProgress = (text: string) => setProgress({ text, cancel: () => controller.abort() });
+    onProgress('正在准备下载');
     setError('');
     try {
-      const files = [];
-      for (const item of items) {
-        const result = await api.resolveCloudDownload({
-          platform: folder.platform,
-          share_url: folder.share_url,
-          passcode: folder.passcode,
-          account_id: account || null,
-          item,
-        });
-        if (!result.ok || !result.download_url) throw new Error(result.message || item.name + ' 暂时无法下载');
-        // 剥离 Cookie/Authorization，由后端按 share_url/account_id 在运行时重解析，避免明文凭据落盘
-        const { clean, stripped } = stripSensitiveHeaders(result.headers);
-        files.push({
-          id: item.id,
-          extra: item.extra,
-          path: result.filename,
-          url: result.download_url,
-          headers: clean,
-          size_bytes: result.size_bytes,
-          requires_runtime_auth: stripped,
-        });
-      }
-      const task = await enqueueTask({
-        category: 'cloud',
-        title: files.length === 1 ? files[0].path : folder.share_title,
-        provider: folder.platform,
-        engine: 'http_tree',
-        engine_badge: folder.platform_label,
-        payload: {
-          files,
-          share_url: folder.share_url,
-          passcode: folder.passcode || '',
-          account_id: account || null,
-        },
-        options: { selected_files: files.map((file) => file.path) },
+      const request = await buildCloudTask(folder, items, {
+        accountId: account || null,
+        directoryName,
+        signal: controller.signal,
+        onProgress,
       });
-      if (task) select(new Set());
+      if (controller.signal.aborted) return;
+      preparation.current = null;
+      setProgress({ text: '正在加入队列' });
+      const task = await enqueueTask(request);
+      if (task && ticket === seq.current) toggle(items, false);
     } catch (e) {
-      setError(e instanceof Error ? e.message : '无法解析文件直链');
+      if (!controller.signal.aborted) showToast(e instanceof Error ? e.message : '无法解析文件直链', 'error');
     } finally {
-      setResolving(false);
+      preparation.current = null;
+      setProgress(null);
     }
   };
   const favorite = async () => {
@@ -277,7 +261,7 @@ function stripSensitiveHeaders(headers?: Record<string, string>) {
       {!busy && folder?.ok && !folder.requires_account && (
         <section className="ed-card directory">
           <header className="list-entry stack">
-            <div className="line">
+            <div className="line wrap">
               <span className="badge">{folder.platform_label}</span>
               <strong className="grow ellipsis">{folder.share_title}</strong>
               <button className="ml-button sm" onClick={favorite}>
@@ -295,89 +279,133 @@ function stripSensitiveHeaders(headers?: Record<string, string>) {
                 <Copy />
                 复制链接
               </button>
-            </div>
-            <nav className="cloud-breadcrumbs" aria-label="目录层级">
-              <ol>
-                {crumbs.map((crumb, idx) => {
-                  const current = idx === crumbs.length - 1;
-                  return (
-                    <li key={`${crumb.id || 'root'}-${idx}`}>
-                      {idx > 0 && <ChevronRight size={13} className="crumb-sep" aria-hidden="true" />}
-                      {current ? (
-                        <span className="crumb-current" aria-current="page" title={crumb.name}>
-                          {crumb.isRoot && <FolderOpen size={13} aria-hidden="true" />}
-                          <span className="ellipsis">{crumb.name}</span>
-                        </span>
-                      ) : (
-                        <button
-                          type="button"
-                          className="crumb-link"
-                          disabled={resolving}
-                          title={crumb.name}
-                          onClick={() => visit(crumb.id)}
-                        >
-                          {crumb.isRoot && <FolderOpen size={13} aria-hidden="true" />}
-                          <span className="ellipsis">{crumb.name}</span>
-                        </button>
-                      )}
-                    </li>
-                  );
-                })}
-              </ol>
-            </nav>
-            <div className="line wrap">
-              <input
-                type="search"
-                aria-label="搜索当前目录"
-                placeholder="搜索当前目录"
-                value={term}
-                onChange={(e) => search(e.target.value)}
-              />
-              <Select ariaLabel="文件类型" value={type} onChange={filter} options={[
-                { value: '', label: '全部类型' },
-                ...Object.entries(fileTypes).map(([value, label]) => ({ value, label })),
-              ]} />
-              <button className="ml-button sm ghost" onClick={() => toggle(files, true)}>
-                全选
-              </button>
-              <button className="ml-button sm ghost" onClick={() => toggle(files)}>
-                反选
-              </button>
               <button
-                className="ml-button sm primary push"
-                disabled={!picked.length || resolving}
-                onClick={() => void download(picked)}
+                className="ml-button sm"
+                disabled={resolving || !folder.items.length}
+                title="下载当前目录中的所有文件和子目录，不受筛选条件影响"
+                onClick={() => void download(folder.items, currentFolder.isRoot ? undefined : currentFolder.name)}
               >
-                {resolving ? '正在解析直链' : '下载所选 (' + picked.length + ')'}
+                <Download />
+                下载当前目录
               </button>
             </div>
+            <div className="line wrap directory-navigation">
+              <nav className="cloud-breadcrumbs" aria-label="目录层级">
+                <ol>
+                  {crumbs.map((crumb, idx) => {
+                    const current = idx === crumbs.length - 1;
+                    return (
+                      <li key={`${crumb.id || 'root'}-${idx}`}>
+                        {idx > 0 && <ChevronRight size={13} className="crumb-sep" aria-hidden="true" />}
+                        {current ? (
+                          <span className="crumb-current" aria-current="page" title={crumb.name}>
+                            {crumb.isRoot && <FolderOpen size={13} aria-hidden="true" />}
+                            <span className="ellipsis">{crumb.name}</span>
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            className="crumb-link"
+                            disabled={resolving}
+                            title={crumb.name}
+                            onClick={() => visit(crumb.id)}
+                          >
+                            {crumb.isRoot && <FolderOpen size={13} aria-hidden="true" />}
+                            <span className="ellipsis">{crumb.name}</span>
+                          </button>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ol>
+              </nav>
+              <div className="browse-quick push">
+                <button className="ml-button sm ghost" disabled={resolving || !visible.length}
+                  onClick={() => toggle(visible, true)}>全选</button>
+                <button className="ml-button sm ghost" disabled={resolving || !visible.length}
+                  onClick={() => toggle(visible)}>反选</button>
+              </div>
+              {progress ? (
+                <div className="line" role="status">
+                  <small>{progress.text}</small>
+                  {progress.cancel && (
+                    <button className="ml-button sm" onClick={progress.cancel}>取消解析</button>
+                  )}
+                </div>
+              ) : (
+                <button
+                  className="ml-button sm primary"
+                  disabled={!picked.length}
+                  onClick={() => void download(picked)}
+                >
+                  下载所选 ({picked.length})
+                </button>
+              )}
+            </div>
+            <ResultToolbar
+              heading={<>
+                <h3>目录内容</h3>
+                <small className="browse-count">{folder.items.length} 项</small>
+              </>}
+              actions={order.controls}
+            >
+              <div className="browse-quick">
+                <FilterSelect ariaLabel="文件类型" value={type} onChange={filter} options={[
+                  { value: '', label: '全部类型' },
+                  ...Object.entries(fileTypes).map(([value, label]) => ({ value, label })),
+                ]} />
+                <FilterSelect ariaLabel="文件大小" value={size} onChange={setSize}
+                  options={['', '1', '100', '1024', '4096'].map((value) => ({ value, label: value ? '至少 ' + value + ' MiB' : '大小不限' }))} />
+                <FilterSelect ariaLabel="修改时间" value={recent} onChange={setRecent}
+                  options={['', '7', '30', '365'].map((value) => ({ value, label: value ? '近 ' + value + ' 天' : '修改时间不限' }))} />
+                <button className="ml-button sm ghost" aria-pressed={foldersFirst}
+                  onClick={() => prioritize(!foldersFirst)}>文件夹优先</button>
+              </div>
+              <ListSearch label="搜索当前目录" value={term} onChange={search} />
+            </ResultToolbar>
+            <ListFilters matched={visible.length} hiddenSelected={picked.length - visible.filter((item) => selected.has(item.id)).length}
+              fields={[
+                ['类型', fileTypes[type] || '', () => filter('')],
+                ['大小', size && '至少 ' + size + ' MiB', () => setSize('')],
+                ['修改时间', recent && '近 ' + recent + ' 天', () => setRecent('')],
+                ['关键词', term, () => search('')],
+              ]} />
           </header>
-          {!visible.length && <EmptyState title="此目录下没有匹配的文件" />}
+          {!visible.length && <EmptyState title={folder.items.length ? '没有匹配的文件或文件夹' : '此目录为空'} />}
           {visible.map((f) => (
             <div className="line list-entry" key={f.id}>
               {f.is_dir ? (
-                <button className="grow line" disabled={resolving} onClick={() => visit(f.id)}>
-                  <Folder size={16} />
-                  {f.name}
-                </button>
+                <>
+                  <input
+                    type="checkbox"
+                    aria-label={f.name}
+                    checked={selected.has(f.id)}
+                    disabled={resolving}
+                    onChange={() => toggle([f])}
+                  />
+                  <button className="grow line" disabled={resolving} onClick={() => visit(f.id)}>
+                    <Folder size={16} />
+                    {f.name}
+                  </button>
+                </>
               ) : (
                 <label className="line grow">
-                  <input type="checkbox" checked={selected.has(f.id)} onChange={() => toggle([f])} />
+                  <input type="checkbox" checked={selected.has(f.id)} disabled={resolving} onChange={() => toggle([f])} />
                   <File size={15} />
                   {f.name}
                 </label>
               )}
               <small>{f.size_text}</small>
-              {!f.is_dir && (
-                <button
-                  className="icon-btn-30"
-                  disabled={resolving}
-                  onClick={() => void download([f])}
-                  aria-label={'下载 ' + f.name}
-                >
-                  <Download />
-                </button>
-              )}
+              {f.updated_at && <small title={f.updated_at}>{f.updated_at.slice(0, 10)}</small>}
+              <button
+                className="icon-btn-30"
+                disabled={resolving}
+                onClick={() => void download([f])}
+                aria-label={'下载 ' + f.name}
+                title={f.is_dir ? '下载整个文件夹' : '下载文件'}
+              >
+                <Download />
+              </button>
             </div>
           ))}
         </section>

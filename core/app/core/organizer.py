@@ -11,6 +11,7 @@ from threading import Lock
 
 from app.config import safe_join, sanitize_filename
 from app.core.models import AppSettings, DownloadTask
+from app.engines.manager import task_directory
 
 VIDEO_TYPES = {".mkv", ".mp4", ".m4v", ".webm", ".avi", ".mov", ".ts", ".flv"}
 _YEAR = re.compile(r"(?<!\d)((?:19|20)\d{2})(?!\d)")
@@ -160,6 +161,11 @@ class MediaOrganizer:
         elif task.category == "cloud":
             # 两份分享可能包含同名文件，以任务编号隔开各自的归档。
             parts = ["Cloud", task.provider, f"{task.title[:100]}-{task.id}"]
+            # 文件树只有一个文件时，引擎返回文件本身，需补回它在任务目录下的父级路径。
+            if task.engine == "http_tree" and source.is_file():
+                staging = task_directory(task, settings)
+                if source.is_relative_to(staging):
+                    parts.extend(source.parent.relative_to(staging).parts)
         elif task.category == "audio" and task.subtype == "asmr":
             name = re.sub(r"\s*\[(?:仅 FLAC \+ LRC|轻量 MP3|自定义目录)\]$", "", task.title)
             code = options.get("rj_code") or options.get("work_id")

@@ -110,8 +110,16 @@ export function clearAllViewCache(): void {
   listeners.forEach((group) => group.forEach((notify) => notify()));
 }
 
+const accountRevisions = new Map<string, number>();
+
+/** 让已聚合的多页结果也跟随登录状态失效。 */
+export function mediaGeneration(sources: string) {
+  return viewKey(generation, ...sources.split(',').map((source) => accountRevisions.get(source) || 0));
+}
+
 /** 登录变化只重取包含该音乐平台的结果，其余平台与封面继续复用。 */
 export function invalidateMusicSource(source: string): void {
+  accountRevisions.set(source, (accountRevisions.get(source) || 0) + 1);
   for (const key of Array.from(entries.keys())) {
     if (!key.startsWith('["media-search",')) continue;
     const sources = JSON.parse(key)[3] as string;

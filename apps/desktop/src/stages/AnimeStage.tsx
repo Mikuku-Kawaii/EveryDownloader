@@ -2,8 +2,12 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { loadBangumiWeek } from '@/api/client';
 import { CoverImage } from '@/components/CoverImage';
 import { AnimeDetails, RssList, prefetchBangumiDetail } from '@/components/AnimeDetails';
-import { FilterPopoverButton } from '@/components/FilterPopover';
-import { QueryNotice, Refresh, SourcePicker, TorrentList } from '@/components/MediaTools';
+import { BrowseTools, gridStyle, useBrowse } from '@/components/BrowseTools';
+import { MediaResults } from '@/components/MediaResults';
+import { permittedSources } from '@/utils/resourceOrder';
+import { changeOption, FilterPopoverButton } from '@/components/FilterPopover';
+import { applyFilters, FilterSummary } from '@/components/FilterSummary';
+import { QueryNotice, Refresh, SourcePicker } from '@/components/MediaTools';
 import { SearchPages } from '@/components/SearchPages';
 import { GridSkeleton, RowsSkeleton } from '@/components/Skeleton';
 import { EmptyState } from '@/components/ui/EmptyState';
@@ -17,18 +21,7 @@ import { copyText } from '@/utils/media';
 import { useViewQuery } from '@/utils/useViewQuery';
 import { ANIME_SOURCES as sources, minimumSeeders, useMediaSearch } from '@/utils/useMediaSearch';
 
-const days = {
-  all: '全部',
-  mon: '周一',
-  tue: '周二',
-  wed: '周三',
-  thu: '周四',
-  fri: '周五',
-  sat: '周六',
-  sun: '周日',
-  movie: '剧场版',
-  ova: 'OVA',
-};
+import { days, seasonLabel } from '@/components/filterSchema';
 
 export function AnimeStage({ active = true }: { active?: boolean }) {
   const q = useAppStore((s) => s.stageSubmittedQueries.anime);
@@ -40,9 +33,12 @@ export function AnimeStage({ active = true }: { active?: boolean }) {
   const pendingBangumi = useAppStore((s) => s.pendingBangumi);
   const clearPendingBangumi = useAppStore((s) => s.clearPendingBangumi);
   const setMode = (animeMode: typeof mode) => useAppStore.setState({ animeMode });
-  const [day, setDay] = useState('all');
-  const [source, setSource] = useState('all');
-  const [season, setSeason] = useState('');
+  const { day, season } = wall;
+  const { compare } = useBrowse('anime');
+  const { view: wallView, compare: wallCompare } = useBrowse('wall');
+  const { source } = anime;
+  const setFilter = useAppStore((s) => s.setStageFilter);
+  const setDay = (value: string) => setFilter('wall', { ...wall, day: value });
   const [seasons, setSeasons] = useState<string[]>([]);
   const [selected, select] = useState('');
   const [selectedCard, setSelectedCard] = useState<BangumiCard | null>(null);
@@ -80,10 +76,9 @@ export function AnimeStage({ active = true }: { active?: boolean }) {
   useEffect(() => {
     if (nonce) {
       closeDetail();
-      setDay('all');
-      setSeason('');
+      setFilter('wall', { ...useAppStore.getState().stageFilters.wall, day: 'all', season: '' });
     }
-  }, [nonce, closeDetail]);
+  }, [nonce, closeDetail, setFilter]);
   const load = useCallback(
     (refresh: boolean, publish: (week: BangumiListResponse) => void) =>
       loadBangumiWeek(q ? { q } : { season: season || undefined }, refresh, publish),
@@ -101,6 +96,7 @@ export function AnimeStage({ active = true }: { active?: boolean }) {
   );
   if (wall.sort !== '播出顺序')
     cards.sort((a, b) => (wall.sort === '标题升序' ? 1 : -1) * a.title.localeCompare(b.title, 'zh-CN'));
+  if (wallCompare.reverse) cards.reverse();
   const seeds = useMediaSearch(
     {
       category: 'anime',
@@ -110,8 +106,8 @@ export function AnimeStage({ active = true }: { active?: boolean }) {
       quality: anime.resolution === '全部规格' ? undefined : anime.resolution,
       subtitle_lang: anime.subtitle === '全部字幕' ? undefined : anime.subtitle,
     },
-    source === 'all' ? sources.join(',') : source,
-    { enabled: enabled && mode === 'seeds', retryKey: nonce },
+    source === 'all' ? permittedSources(sources, anime.facets).join(',') : source,
+    { enabled: enabled && mode === 'seeds', retryKey: nonce, pageSize: 20, browse: compare },
   );
   const items = seeds.data?.items || [];
   const picked = cards.find((card) => card.bangumi_id === selected);
@@ -173,17 +169,17 @@ export function AnimeStage({ active = true }: { active?: boolean }) {
               disabled={!!q}
               value={season}
               onChange={(value) => {
-                setSeason(value);
+                setFilter('wall', { ...wall, season: value });
                 closeDetail();
               }}
               options={[
                 { value: '', label: q ? '搜索结果' : '本季' },
                 ...seasons.map((value) => ({
-                  value, label: value.replace(/-Q([1-4])/, (_, n) => ' ' + '冬春夏秋'[Number(n) - 1] + '季'),
+                  value, label: seasonLabel(value),
                 })),
               ]}
             />
-            <FilterPopoverButton stage="wall" />
+            <FilterPopoverButton stage="wall" seasons={q ? [] : seasons} />
             <Refresh busy={week.loading} onClick={week.refresh} />
           </>
         ) : mode === 'seeds' ? (
@@ -191,25 +187,24 @@ export function AnimeStage({ active = true }: { active?: boolean }) {
             <SourcePicker
               sources={sources}
               value={source}
-              change={setSource}
+              subset={anime.facets?.sources || anime.facets?.omitSources ? permittedSources(sources, anime.facets).length : undefined}
+              change={(value) => applyFilters('anime', changeOption(anime, 'source', value))}
               statuses={seeds.data?.provider_status}
             />
-            <FilterPopoverButton stage="anime" />
+            <FilterPopoverButton stage="anime" items={seeds.data?.candidates} />
             <Refresh onClick={seeds.refresh} busy={seeds.loading} />
           </>
         ) : (
           <Refresh onClick={useAppStore.getState().refreshRss} />
         )}
       </div>
+      {mode === 'seeds' && <BrowseTools title="聚合种子表" stage="anime" scope={q} data={seeds.data} />}
+      {mode === 'wall' && <BrowseTools stage="wall" scope={q}
+        title={day === today ? '今日放送' : day === 'all' ? '番剧放送' : days[day as keyof typeof days]}
+        summary={<>{cards.length} 部<span className="browse-updates"> · 今日更新 {cards.filter((c) => c.updated_today).length} 部</span></>} />}
+      {mode !== 'rss' && <FilterSummary stage={mode === 'wall' ? 'wall' : 'anime'} />}
       {mode === 'wall' && (
         <div className="work-body stack view-swap-enter">
-          <div className="line">
-            <h2>{day === today ? '今日放送' : day === 'all' ? '番剧放送' : days[day as keyof typeof days]}</h2>
-            <small>
-              {cards.length} 部 · {cards.filter((c) => c.updated_today).length} 部今日更新
-            </small>
-            {!!cards.length && <small className="muted push-hint">点击任意番剧进入详情页查看字幕组与分集</small>}
-          </div>
           {(week.error || week.data?.is_fallback) && (
             <InlineAlert level="warn" actions={[{ label: '刷新', onClick: week.refresh }]}>
               {week.error?.message || week.data?.message || '当前为离线快照'}
@@ -220,7 +215,7 @@ export function AnimeStage({ active = true }: { active?: boolean }) {
           ) : !cards.length ? (
             <EmptyState title="暂无匹配的番剧" action={{ label: '搜索种子', onClick: () => setMode('seeds') }} />
           ) : (
-            <div className="poster-grid">
+            <div className={'poster-grid browse-grid layout-' + wallView.layout} style={gridStyle(wallView)}>
               {cards.map((card) => (
                 <button
                   className="ed-card media-tile"
@@ -267,10 +262,9 @@ export function AnimeStage({ active = true }: { active?: boolean }) {
       )}
       {mode === 'seeds' && (
         <div className="work-body stack view-swap-enter">
-          <h2>聚合种子表</h2>
           <QueryNotice query={seeds} empty={!items.length} />
-          {seeds.loading && !items.length ? <RowsSkeleton /> : !!items.length && <TorrentList items={items} />}
-          <SearchPages {...seeds} count={items.length} />
+          {seeds.loading && !items.length ? <RowsSkeleton /> : !!items.length && seeds.data && <MediaResults stage="anime" data={seeds.data} />}
+          <SearchPages {...seeds} count={items.length} total={seeds.poolTotal} />
         </div>
       )}
       {mode === 'rss' && <RssList />}

@@ -56,6 +56,13 @@
 - `subtype`: `null | "album" | "ost" | "single" | "asmr"`
 - `preferred_engine`: `"aria2" | "qbit" | "http_tree" | "ytdlp" | "bbdown" | "slskd"`
 
+资源比较使用 `metadata` 可选扩展字段。无可信数据时省略或返回 null，客户端不得把未知数据当成零参与筛选和排序。
+
+- `work_tags` 为音声标签数组，元素包含检索原名 `name` 和显示名 `label`。未提供标签目录的来源不参与按标签包含或排除的检索。
+- `rating` 为原站评分，asmr.one 满分 5，影视满分 10。`rating_count` 为评价人数，`sales` 为站点公布的销量，均为非负整数。asmr.one 的 `published_at` 取上架日期，缺失时使用发行日期。`release_date` 保留原发行日期。
+- `release_year` 为影片上映年份。`language` 为节目语言，`episode` 为节目序号，`subtitle_known` 表示来源明确提供了字幕状态。
+- 标签“满足任一”由客户端分别按单标签请求相同页码并合并去重。排除、范围、声优和社团等条件在已取得的数据上先筛选再分页，支持分批补取，计数只覆盖已获取资源。
+
 ### 2.2 `SubtitleItem`
 ```json
 {
@@ -251,7 +258,7 @@
 
 ### 系统与健康
 
-- `GET /api/health` → `{ "status": "ok", "version": "1.1.2", "uptime_sec": 12.3, "free_disk_bytes": 448824082432, "free_disk_text": "418 GB" }`
+- `GET /api/health` → `{ "status": "ok", "version": "1.1.3", "uptime_sec": 12.3, "free_disk_bytes": 448824082432, "free_disk_text": "418 GB" }`
 - `POST /api/system/shutdown` → `{ "ok": true }`
 - `GET /api/system/clipboard` 返回 `{ "text": "…" }`。读取 Windows 剪贴板的 Unicode 纯文本，最多 8192 个字符。剪贴板为空、暂时无法读取或运行在其他平台时返回 `{ "text": "" }`。
 - `GET /api/system/update/check`：检查 GitHub Releases（`Mikuku-Kawaii/EveryDownloader`）最新正式版本。可选查询参数 `refresh`（布尔值，默认 `false`，`true` 忽略 10 分钟内存缓存）。响应字段：`ok`、`status`（`up_to_date|available|error`）、`current_version`、`latest_version`、`update_available`、`repo`、`release_name`、`release_notes`、`published_at`、`release_url`、`asset_name`、`asset_size`、`download_url`、`sha256`、`downloaded_path`、`checked_at`、`message`。网络错误或限流时返回 `ok=false`、`status="error"` 与中文提示，不抛出 HTTP 500。
@@ -263,6 +270,7 @@
 ### 万能嗅探
 
 - `POST /api/sniff`
+  - 识别 `https://japaneseasmr.com/{数字编号}/` 为 `kind=asmr`、`provider=japanese_asmr`、`action=asmr`、`engine=ytdlp`。`code` 是站内文章编号，`normalized_url` 是作品链接。通过该来源的搜索获取单部作品，无需请求 asmr.one 文件树。站点首页使用 `code=null`，仅打开目录。
   - 启用 `cloud_auto_sniff` 后，匹配到网盘分享时返回 `kind="cloud"`、`action="cloud"`、`engine="http_tree"`。`provider` 为平台标识，`normalized_url` 为分享地址，`code` 为提取码或 `null`。
   - Body: `{ "text": "https://www.bilibili.com/video/BV1xx411c7mD" }`
   - Response:
@@ -292,11 +300,14 @@
   - **严格 `is_fallback` 语义**：仅当当前请求所有有效参与源均未命中真实数据而退回离线快照时 `is_fallback=true`；单个未配置（如 `slskd`）或反爬熔断源绝不连坐污染整页 `is_fallback`。
   - 电影检索接受中文译名、原片名和 IMDb 影片编号，可用括号附上发行年份。资源检索和影片资料共用片名匹配缓存。可确认译名时按来源使用原片名或 IMDb 编号，保留按用户原词检索的路径，并剔除与查询无关的榜单回包。明确指定编号或年份时排除已知冲突的版本。电影及动画种子的 `min_seeders` 在截取本地候选页前应用。
   - 电影关键词结果的 `metadata.search_relevance` 为匹配等级，3 表示 IMDb 编号一致，2 表示完整片名一致，1 表示关键词命中。默认和 `sort=相关度` 按此等级排列。音频明确指定 `subtype=single` 或 `ost` 时只返回对应类型的作品。
-  - 动画种子源为 `nyaa`、`mikan`、`dmhy`、`bangumi_moe`、`acgrip`、`tokyotosho`、`subsplease`、`acgnx`、`kisssub`、`comicat`、`knaben_anime`。电影/剧集源为 `tpb`、`yts`、`knaben`、`eztv`、`torrents_csv`、`knaben_tv`、`archive_movies`、`blender`、`nyaa_live`（真人影视）、`nasa`（航天纪录影像）。专辑和原声源为 `bilibili_music`、`youtube_music`、`nyaa_audio`、`bandcamp`、`slskd`、`dmhy_music`、`zophar`、`ocremix`、`archive_audio`、`deezer`、`openverse_audio`、`hearthis`、`knaben_audio`（`khinsider` 因 CF 403 熔断降级，保留诊断标识）。ASMR/播客/有声书源为 `asmr_one`、`youtube`、`youtube_channels`、`podcasts`、`librivox`。
+  - 动画种子源为 `nyaa`、`mikan`、`dmhy`、`bangumi_moe`、`acgrip`、`tokyotosho`、`subsplease`、`acgnx`、`kisssub`、`comicat`、`knaben_anime`。电影/剧集源为 `tpb`、`yts`、`knaben`、`eztv`、`torrents_csv`、`knaben_tv`、`archive_movies`、`blender`、`nyaa_live`（真人影视）、`nasa`（航天纪录影像）。专辑和原声源为 `bilibili_music`、`youtube_music`、`nyaa_audio`、`bandcamp`、`slskd`、`dmhy_music`、`zophar`、`ocremix`、`archive_audio`、`deezer`、`openverse_audio`、`hearthis`、`knaben_audio`（`khinsider` 因 CF 403 熔断降级，保留诊断标识）。ASMR/播客/有声书源为 `asmr_one`、`japanese_asmr`、`ximalaya_asmr`、`firstory_asmr`、`asmr_jp`、`asmr_en`、`youtube`、`youtube_channels`、`podcasts`、`librivox`。
 - 音乐目录 `netease`、`qqmusic`、`youtube_music` 在综合音频视图（`album`）和单曲视图（`single`）返回 `subtype="single"`。空关键词读取平台榜单，关键词检索曲名及艺人。每首包含 `metadata.source_url` 原站地址。`metadata.access_mode` 为 `download`、`account_download`、`preview` 或 `platform`。仅提供试听或官网访问时下载载荷为空。网易云和 QQ 音乐公开可下载曲目的 `http_tree` 任务载荷为 `{"music_id":"歌曲标识"}`，执行和重试时重新校验权限、获取当时的音频地址。YouTube Music 的公开曲目提交原始音乐链接给 `ytdlp`，使用 `audio_only=true`。平台将曲目标为不可用且仍提供编号时，返回 `platform` 并保留准确的歌曲原页。
   - 流媒体嗅探与解析支持 `youtube_music`、`vimeo`、`dailymotion`、`nicovideo`、`soundcloud`、`peertube`、`archive_video`，复用 `ytdlp` 或 `bbdown`。YouTube Music 保留歌曲或歌单原链接。
   - 聚合结果按磁链的 BT 信息哈希或同一视频去重，`provider_status` 保留各来源原始回执。BT 条目可在 `metadata.info_hash` 中提供规范的十六进制哈希。HTTP 影片、播客和游戏原声提供可交给 `http_tree` 的单文件或 `files` 载荷。一个来源失败时仍返回其他来源的条目。
   - `youtube_channels` 读取创作者公开的频道订阅，按作品元数据筛选 ASMR，并与关键词检索共用视频主键。`podcasts` 通过 iTunes Podcasts API 动态检索全网播客 RSS 音频附件。`librivox` 提供有声书 ZIP 直下。三者在仅看 LRC 时跳过。
+  - `audio/asmr` 另支持 `ximalaya_asmr`（喜马拉雅）、`firstory_asmr`（Firstory）、`asmr_jp`（日语节目）、`asmr_en`（英语节目）。四个来源按标题和节目名筛选公开 RSS，每页 24 期。提供时长时填写 `metadata.duration_text`。使用 `http_tree` 下载 `download_payload.url`，文件大小以实际 HTTP 响应为准。喜马拉雅的 MP3 和 M4A 按实际文件头归档。
+  - 在 `category=audio&subtype=asmr` 时，`provider=asmr_one` 或 `all` 可重复传入 `asmr_tag`（标签原名，最多 5 个不同值）和可选 `asmr_age=general|adult`。指定任一条件后仅查询支持它们的 asmr.one，在分页之前同时匹配关键词、全部标签、分级和 `has_lrc_only`。分级和字幕不计入标签数。标签名限 1 至 100 字，组合检索的关键词限 200 字，均不可含控制字符或 `$`。组合条件无效返回 400。
+  - `japanese_asmr`（Japanese ASMR）默认分页浏览全年龄目录。站内搜索需要验证，关键词、RJ 编号和声优在公开目录中本地匹配，每次检索连续三页。`q` 也可直接传入作品链接。结果的 `download_payload.url` 保留作品页地址。下载时重新读取公开播放器，以 `ytdlp` 和 FFmpeg 将完整 HLS 音频保存为 M4A。没有可用播放器的详情只提供原页入口。上述五个来源在仅看 LRC 时都跳过。
   - 在 `audio/asmr` 分类中，`youtube` 查询前 8 个候选视频，返回有 ASMR 元数据线索的作品。每个条目的 `download_payload.url` 是固定的视频原链接，`metadata.artist` 和 `metadata.duration_text` 在来源提供时填写。该来源仅提供第一页，启用 `has_lrc_only` 时跳过。引擎缺失或上游不可用时返回空列表及对应的 `provider_status.youtube` 故障原因。
   - Response:
     ```json
@@ -318,6 +329,8 @@
   - Response: `{ "items": [ ...SubtitleItem ], "total": 3, "primary_source": "SubHD", "is_fallback": false, "provider_status": {} }`
 
 ### ASMR 文件树
+- `GET /api/asmr/tags`
+  - 返回 asmr.one 公开标签数组，每项包含字符串 `id`、原名 `name`、中文显示名 `label`、其他语言名称数组 `aliases` 和非负整数 `count`（站点作品总数）。按代理配置缓存 30 分钟，`refresh=true` 重新读取。上游不可用时返回 502，仍可使用其他筛选。
 - `GET /api/asmr/{work_id}/tracks`
   - Response: `AsmrWorkDetail`
 
@@ -601,7 +614,9 @@ Windows 使用当前系统用户的 DPAPI 加密保存全部音乐凭证，其�
 
 浏览分享时，`url` 可传分享地址或包含它的文案，解析使用首条匹配链接。显式传入的非空 `passcode` 优先。首次打开使用默认 `folder_id`，进入子目录时传所选目录的 `id`，可设 `save_history=false` 避免重复记入历史。省略 `account_id` 时优先选用同平台默认账号，其次选用该平台最早保存的账号。
 
-下载单个文件时，先获取直链并确认 `ok=true`，再通过第 3 节的任务创建接口入队。设置 `category="cloud"`、`provider` 为平台标识、`engine="http_tree"`。每个 `payload.files[]` 条目用响应的 `filename` 填 `path`、`download_url` 填 `url`，一并传递 `headers` 和已知的 `size_bytes`。目录条目须先展开再选择文件。
+下载文件夹或当前目录时，客户端递归调用 `/api/cloud/parse` 展开子目录。每次沿用原分享地址、提取码和账号，传入子目录的 `folder_id` 并设置 `save_history=false`。仅对文件调用 `/api/cloud/resolve-download`。全部文件解析成功后，通过第 3 节的任务创建接口一次入队。空目录不生成文件条目，整批为空或任一目录、文件解析失败时不创建任务。
+
+任务设置 `category="cloud"`、`provider` 为平台标识、`engine="http_tree"`。`payload` 保留 `share_url`、`passcode`、`account_id`。每个 `files[]` 条目保留文件的 `id` 和 `extra`，用直链响应的 `filename` 和上级目录名组成安全相对路径 `path`，用 `download_url` 填 `url`，并传递 `headers` 和已知的 `size_bytes`。桌面端移除 Cookie、Authorization、Proxy-Authorization 等敏感请求头，移除时设 `requires_runtime_auth=true`，由引擎在下载时重新鉴权。`options.selected_files` 与文件路径清单一致。仅下载单个文件时 `path` 为文件名，下载目录时保留目录层级，即使目录中只有一个文件。
 
 公开文件库 `internet_archive`、`huggingface`（Datasets & Models）、`modelscope`、`github_search`、`gutendex`、`openlibrary`、`standard_ebooks`、`arxiv`、`wikimedia`、`openverse`、`fdroid` 支持资源广场目录与搜索。可粘贴 `https://archive.org/details/{identifier}` 查看馆藏文件，或粘贴 `https://huggingface.co/datasets/{所有者}/{名称}` 与 `https://huggingface.co/{所有者}/{模型名}` 浏览目录。文件库只列出公开条目，下载时复核所选文件。
 

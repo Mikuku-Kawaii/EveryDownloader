@@ -44,7 +44,7 @@ _ENGINE_ROLES = {
     EngineType.SLSKD: "Soulseek 音频下载",
     EngineType.FFMPEG: "媒体转码与封装",
 }
-_MEDIA_SUFFIXES = {".mp3", ".flac", ".wav", ".mp4", ".mkv", ".zip", ".ass", ".srt", ".lrc"}
+_MEDIA_SUFFIXES = {".mp3", ".m4a", ".flac", ".wav", ".mp4", ".mkv", ".zip", ".ass", ".srt", ".lrc"}
 
 
 @dataclass(slots=True)

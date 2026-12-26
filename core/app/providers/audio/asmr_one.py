@@ -10,10 +10,11 @@ import httpx
 
 from app.config import sanitize_filename
 from app.core.models import (
-    AppSettings, AsmrFileItem, AsmrNodeKind, AsmrTrackGroup, AsmrWorkDetail,
+    AppSettings, AsmrFileItem, AsmrNodeKind, AsmrTag, AsmrTrackGroup, AsmrWorkDetail,
     AudioSubtype, EngineType, MediaCategory, MediaItem, MediaMetadata, ProviderHealth, format_bytes,
 )
 from app.providers.base import AsmrProvider, BaseProvider, build_http_client
+from app.providers.anime.nyaa import _published_at
 from app.providers.runtime import build_health
 from app.providers.streaming.sniffer import YOUTUBE_VIDEO_ID, has_asmr_hint, ytdlp_info
 from . import SourceUnavailable, duration_text, failure_message, http_url, item_id
@@ -88,6 +89,34 @@ def work_code(value: str) -> tuple[str, str]:
     return "RJ" + digits.zfill(width), number
 
 
+def _work_facets(work: dict) -> dict[str, Any]:
+    """只保留站点明确提供的标签、销量和评价，不把未评分当成低分。"""
+    facets: dict[str, Any] = {"subtitle_known": isinstance(work.get("has_subtitle"), bool)}
+    if isinstance(work.get("tags"), list):
+        tags = {}
+        for tag in work["tags"]:
+            if not isinstance(tag, dict) or not isinstance(tag.get("name"), str):
+                continue
+            name = tag["name"].strip()
+            if not name or len(name) > 100 or _UNSAFE_TERM.search(name):
+                continue
+            locales = tag.get("i18n")
+            chinese = locales.get("zh-cn") if isinstance(locales, dict) else None
+            label = chinese.get("name") if isinstance(chinese, dict) else None
+            tags[name] = {"name": name, "label": label.strip() if isinstance(label, str) and label.strip() else name}
+        facets["work_tags"] = list(tags.values())
+    for key, field in (("rate_count", "rating_count"), ("dl_count", "sales")):
+        value = work.get(key)
+        if type(value) is int and value >= 0:
+            facets[field] = value
+    rating = work.get("rate_average_2dp")
+    if type(rating) in (int, float) and 0 < rating <= 5 and facets.get("rating_count") != 0:
+        facets["rating"] = rating
+    if isinstance(work.get("release"), str):
+        facets["release_date"] = work["release"]
+    return facets
+
+
 def work_item(work: dict, base: str = MIRRORS[0]) -> MediaItem:
     """将 Kikoeru 作品与演职信息映射为音声卡片。"""
     code, number = work_code(str(work.get("source_id") or work["id"]))
@@ -114,10 +143,12 @@ def work_item(work: dict, base: str = MIRRORS[0]) -> MediaItem:
         rj_code=code, circle=circle_name or work.get("name"),
         cv_list=[actor["name"] for actor in work.get("vas") or [] if actor.get("name")],
         duration_text=duration_text(work.get("duration")), has_lrc=bool(work.get("has_subtitle")),
+        **_work_facets(work),
     )
     return MediaItem(
         id=f"asmr_one-{code}", provider="asmr_one", category=MediaCategory.AUDIO, subtype=AudioSubtype.ASMR,
         title=work["title"], subtitle=meta.circle or "", preferred_engine=EngineType.HTTP_TREE,
+        published_at=_published_at(str(work.get("create_date") or work.get("release") or "")),
         metadata=meta, cover_url=cover,
         cover_theme=_COVER_THEMES[int(theme_seed[-8:], 16) % len(_COVER_THEMES)], cover_word=code,
         quality_tags=["LRC"] if meta.has_lrc else [],
@@ -258,6 +289,51 @@ class YoutubeAsmrProvider(BaseProvider):
         return items, build_health(ok=True, count=len(items), status="healthy")
 
 
+_UNSAFE_TERM = re.compile(r"[$\x00-\x1f\x7f-\x9f]")
+
+
+def asmr_filter_terms(query: str, tags: list[str], age: str | None) -> tuple[str, ...]:
+    """校验组合检索，去重排序后让不同选择顺序共用缓存键。"""
+    names = tuple(sorted({tag.strip() for tag in tags}))
+    if len(names) > 5 or age not in (None, "general", "adult"):
+        raise ValueError("普通标签最多可选 5 个，请检查分级和标签")
+    if len(query) > 200 or any(not name or len(name) > 100 for name in names):
+        raise ValueError("关键词最多 200 字，标签名需为 1 至 100 字")
+    if any(_UNSAFE_TERM.search(value) for value in (query, *tags)):
+        raise ValueError("筛选条件不能包含 $ 或控制字符")
+    return names
+
+
+def _parse_tags(rows: list) -> list[AsmrTag]:
+    """以检索原名去重，保留中文、日文和英文别名供本地搜索。"""
+    result = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        key, name, count = row.get("id"), row.get("name"), row.get("count")
+        if type(key) not in (int, str) or not str(key).strip() or type(count) is not int or count < 0:
+            continue
+        if not isinstance(name, str) or _UNSAFE_TERM.search(name):
+            continue
+        name = name.strip()
+        if not name or len(name) > 100 or name in result or name.casefold() in {"r18", "带字幕"}:
+            continue
+        translations = row.get("i18n")
+        localized = {
+            locale: entry["name"].strip()
+            for locale, entry in (translations.items() if isinstance(translations, dict) else ())
+            if isinstance(entry, dict) and isinstance(entry.get("name"), str) and entry["name"].strip()
+        }
+        label = localized.get("zh-cn", name)
+        result[name] = AsmrTag(
+            id=str(key), name=name, label=label, count=count,
+            aliases=sorted(set(localized.values()) - {name, label}),
+        )
+    if rows and not result:
+        raise SourceUnavailable("标签目录缺少名称或作品数，请稍后重试")
+    return sorted(result.values(), key=lambda tag: (-tag.count, tag.name))
+
+
 class AsmrOneProvider(BaseProvider, AsmrProvider):
     name = "asmr_one"
     display_name = "asmr.one"
@@ -268,6 +344,12 @@ class AsmrOneProvider(BaseProvider, AsmrProvider):
         """让直接聚合调用与注册表使用同一个 YouTube 来源。"""
         self.youtube = YoutubeAsmrProvider(bin_dir)
 
+    async def list_tags(self, settings: AppSettings) -> list[AsmrTag]:
+        """读取公开标签列表，沿用作品检索的备用站点和代理。"""
+        async with build_http_client(settings, timeout=5) as client:
+            rows, _ = await api_json(client, "/tags/", list)
+        return _parse_tags(rows)
+
     async def search(
         self, query: str, filters: dict[str, Any], page: int, settings: AppSettings
     ) -> tuple[list[MediaItem], ProviderHealth]:
@@ -277,7 +359,9 @@ class AsmrOneProvider(BaseProvider, AsmrProvider):
         provider = filters.get("provider", self.name)
         videos = []
         youtube_status = ProviderHealth(ok=True)
-        if provider in {"all", "youtube"}:
+        tags = filters.get("asmr_tags") or ()
+        age = filters.get("asmr_age")
+        if provider in {"all", "youtube"} and not (tags or age):
             videos, youtube_status = await self.youtube.search(query, filters, page, settings)
             if provider == "youtube":
                 return videos, youtube_status
@@ -285,10 +369,13 @@ class AsmrOneProvider(BaseProvider, AsmrProvider):
         order = "dl_count"
         if "最新" in sort or sort in ("latest", "new", "create_date"):
             order = "create_date"
-        elif "好评" in sort or sort in ("rating", "rate_average_2dp"):
+        elif "好评" in sort or sort in ("评分", "rating", "rate_average_2dp"):
             order = "rate_average_2dp"
         params = {"page": page, "order": order, "sort": "desc", "subtitle": int(bool(filters.get("has_lrc_only")))}
-        keyword = query.strip()
+        terms = [query.strip(), *(f"$tag:{name}$" for name in tags)]
+        if age:
+            terms.append(f"$age:{age}$")
+        keyword = " ".join(filter(None, terms))
         path = "/search/" + quote(keyword, safe="") if keyword else "/works"
         try:
             async with build_http_client(settings, timeout=5.0) as client:
@@ -300,7 +387,7 @@ class AsmrOneProvider(BaseProvider, AsmrProvider):
         except (KeyError, TypeError, ValueError, httpx.HTTPError) as exc:
             sample = work_item(SAMPLE_WORK)
             labels = " ".join((sample.title, sample.metadata.rj_code or "", sample.metadata.circle or "", *sample.metadata.cv_list))
-            items = [sample] if page == 1 and keyword.casefold() in labels.casefold() else []
+            items = [sample] if not (tags or age) and page == 1 and keyword.casefold() in labels.casefold() else []
             message = failure_message(exc)
         items.extend(videos)
         message = message or youtube_status.message

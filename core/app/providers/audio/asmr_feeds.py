@@ -1,13 +1,15 @@
 """ASMR 创作者频道、动态 iTunes 播客搜索与公开订阅。"""
 
+import re
 from itertools import zip_longest
+from urllib.parse import urlsplit
 
 from defusedxml import ElementTree
 
 from app.config import sanitize_filename
 from app.core.models import AudioSubtype, EngineType, MediaCategory, MediaItem
 from app.providers.anime.nyaa import _published_at, _text
-from app.providers.audio import http_url, item_id
+from app.providers.audio import duration_text, http_url, item_id
 from app.providers.public_catalog import CatalogProvider, page_items
 from app.providers.streaming.sniffer import YOUTUBE_VIDEO_ID, has_asmr_hint
 
@@ -23,7 +25,53 @@ PODCASTS = {
     "1459683796": "https://www.spreaker.com/show/5347561/episodes/feed",
     "1496315862": "https://www.carnation.jp/archives/category/forsleep/feed/podcast",
 }
+# 按节目固定公开订阅，沿用播客目录的节目编号，避免依赖实时检索排名。
+ASMR_FEEDS = {
+    "ximalaya_asmr": ("喜马拉雅 ASMR", {
+        "1748928079": "https://www.ximalaya.com/album/81988998.xml",
+        "6795923546": "https://www.ximalaya.com/album/126218494.xml",
+    }),
+    "firstory_asmr": ("Firstory ASMR", {
+        "1595781731": "https://feed.firstory.me/rss/user/ckvkq86621hms0995ph3hl7sx",
+        "1567737918": "https://feed.firstory.me/rss/user/ckobm0jwi48j40828ygkglaee",
+    }),
+    "asmr_jp": ("日语 ASMR", {
+        "1561785730": "https://anchor.fm/s/50cc6384/podcast/rss",
+        "1724061892": "https://anchor.fm/s/f0152e80/podcast/rss",
+        "1653736339": "https://anchor.fm/s/ca71125c/podcast/rss",
+    }),
+    "asmr_en": ("英语 ASMR", {
+        "1508050037": "https://anchor.fm/s/1c698c20/podcast/rss",
+        "1596046279": "https://anchor.fm/s/74a37e78/podcast/rss",
+    }),
+}
+_TRIGGERS = (
+    ("掏耳", "采耳", "採耳", "耳かき", "耳掻き", "ear cleaning"),
+    ("低语", "低語", "轻语", "輕語", "耳语", "耳語", "囁き", "ささやき", "whisper"),
+    ("敲击", "敲擊", "タッピング", "tapping"),
+    ("键盘", "鍵盤", "打字", "キーボード", "typing", "keyboard"),
+)
+_ALIASES = {word: group for group in _TRIGGERS for word in group}
 _ITUNES_SEARCH = "https://itunes.apple.com/search"
+
+
+def asmr_matches(query: str, text: str) -> bool:
+    """在作品标题和创作者中匹配关键词，兼容常用触发音的中日英称呼。"""
+    text = text.casefold()
+    return all(
+        any(alias in text for alias in _ALIASES.get(word, (word,)))
+        for word in query.casefold().split() if word != "asmr"
+    )
+
+
+def _duration(value: str) -> str | None:
+    """兼容公开订阅中使用的秒数、分秒和时分秒。"""
+    if not re.fullmatch(r"[0-9]{1,6}(?::[0-5][0-9]){0,2}", value):
+        return None
+    seconds = 0
+    for part in value.split(":"):
+        seconds = seconds * 60 + int(part)
+    return duration_text(seconds)
 
 
 class AsmrFeedProvider(CatalogProvider):
@@ -31,38 +79,27 @@ class AsmrFeedProvider(CatalogProvider):
     audio_subtypes = (AudioSubtype.ASMR,)
 
     def __init__(self, name, cache=None):
-        """分别注册视频频道和可动态检索的全网播客音频。"""
+        """分别注册视频频道、精选音声订阅与可动态检索的播客。"""
         super().__init__(cache)
         self.name = name
         self.video = name == "youtube_channels"
-        self.display_name = "YouTube 频道" if self.video else "播客发现"
+        self.display_name, self.feeds = ASMR_FEEDS.get(name, ("YouTube 频道" if self.video else "播客发现", {}))
         self.preferred_engine = EngineType.YTDLP if self.video else EngineType.HTTP_TREE
 
     async def fetch(self, reader, query, filters, page):
-        """视频频道读公开订阅；播客在有关键词时通过 iTunes Podcasts API 动态搜全网 feedUrl。"""
+        """交错展示各节目，在完整精选目录上筛选和分页。"""
+        dynamic_feeds = {}
         if self.video:
             feeds = await reader.gather(self._channel(reader, key) for key in CHANNELS)
-            words = [w for w in query.casefold().split() if w != "asmr"]
-            items = [
-                item
-                for group in zip_longest(*feeds)
-                for item in group
-                if item and all(word in (item.title + " " + item.subtitle).casefold() for word in words)
-            ]
         else:
-            dynamic_feeds = await self._discover_podcasts(reader, query) if query else {}
-            target_feeds = dynamic_feeds or PODCASTS
+            if query and not self.feeds:
+                dynamic_feeds = await self._discover_podcasts(reader, query)
+            target_feeds = self.feeds or dynamic_feeds or PODCASTS
             feeds = await reader.gather(self._podcast(reader, key, url) for key, url in target_feeds.items())
-            if dynamic_feeds:
-                items = [item for group in zip_longest(*feeds) for item in group if item]
-            else:
-                words = [w for w in query.casefold().split() if w != "asmr"]
-                items = [
-                    item
-                    for group in zip_longest(*feeds)
-                    for item in group
-                    if item and all(word in (item.title + " " + item.subtitle).casefold() for word in words)
-                ]
+        items = [
+            item for group in zip_longest(*feeds) for item in group
+            if item and (dynamic_feeds or asmr_matches(query, f"{item.title} {item.subtitle}"))
+        ]
         if filters.get("sort") in ("最新发布时间", "最新发布", "最新上架", "published_at"):
             items.sort(key=lambda item: item.published_at.timestamp() if item.published_at else 0, reverse=True)
         return page_items(items, page)
@@ -120,20 +157,37 @@ class AsmrFeedProvider(CatalogProvider):
             "audio/ogg": "ogg", "audio/flac": "flac", "audio/aac": "aac",
         }
         items = []
-        for row in channel.findall("{*}item")[:15]:
+        seen = set()
+        rows = channel.findall("{*}item")
+        if not self.feeds:
+            rows = rows[:15]
+        for row in rows:
             enc = row.find("{*}enclosure")
             title = _text(row, "title")
             if enc is None or not title:
                 continue
             ext = formats.get(enc.get("type", "").partition(";")[0].lower())
             media = http_url(url, enc.get("url"))
-            if not ext or not media:
+            if not ext or not media or (self.feeds and not media.startswith("https://")):
                 continue
             identity = item_id(self.name, key + "/" + (_text(row, "guid") or media))
+            if identity in seen:
+                continue
+            seen.add(identity)
+            # 双后缀的格式到落盘时再确认。订阅标称长度可能是转码前的大小，以 HTTP 响应为准。
+            ambiguous = self.name == "ximalaya_asmr" and urlsplit(media).path.lower().endswith(".mp3.m4a")
+            filename = sanitize_filename(title[:80] if self.feeds else title)
+            if self.feeds:
+                filename += f" [{identity[-8:]}]"
+            episode = _text(row, "episode")
             items.append(MediaItem(
                 id=identity, provider=self.name, category=MediaCategory.AUDIO, subtype=AudioSubtype.ASMR,
                 title=title, subtitle=show, cover_url=cover, published_at=_published_at(_text(row, "pubDate")),
-                metadata={"artist": show, "formats": [ext.upper()]}, preferred_engine=self.preferred_engine,
-                download_payload={"url": media, "filename": sanitize_filename(title) + "." + ext},
+                metadata={"artist": show, "formats": [] if ambiguous else [ext.upper()],
+                          "language": _text(channel, "language") or None,
+                          "episode": int(episode) if episode and episode.isdecimal() and len(episode) < 9 else None,
+                          "duration_text": _duration(_text(row, "duration"))},
+                preferred_engine=self.preferred_engine,
+                download_payload={"url": media, "filename": f"{filename}.{ext}"},
             ))
         return items

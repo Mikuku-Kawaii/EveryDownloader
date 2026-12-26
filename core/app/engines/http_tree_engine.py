@@ -83,6 +83,23 @@ class _File:
     done: bool = False
     cloud_ctx: _CloudContext | None = None
     requires_runtime_auth: bool = False
+    detect_audio: bool = False
+
+
+def _audio_target(file: _File) -> Path:
+    """喜马拉雅部分 MP3/M4A 的后缀和响应类型都不准确，续传完成后按文件头确定格式。"""
+    with file.partial.open("rb") as stream:
+        header = stream.read(12)
+    if header[4:8] == b"ftyp":
+        suffix = ".m4a"
+    elif header.startswith(b"ID3") or (len(header) >= 2 and header[0] == 0xFF and header[1] & 0xE0 == 0xE0):
+        suffix = ".mp3"
+    else:
+        raise EngineError("喜马拉雅未返回可识别的音频，请重新获取链接")
+    target = file.target.with_suffix(suffix)
+    if safe_join(target.parent, target.name) != target or (target != file.target and target.exists()):
+        raise EngineError("音频文件路径冲突，请检查任务目录")
+    return target
 
 
 class HttpTreeEngine(BasicHttpTreeEngine):
@@ -211,6 +228,7 @@ class HttpTreeEngine(BasicHttpTreeEngine):
                 files.append(_File(
                     target, partial_path, url, expected, expected, headers,
                     cloud_ctx=cloud_ctx, requires_runtime_auth=requires_runtime_auth,
+                    detect_audio=task.provider == "ximalaya_asmr" and len(nodes) == 1,
                 ))
             if any(any(parent in paths for parent in path.parents) for path in paths):
                 raise ValueError("有文件与目录同名")
@@ -357,6 +375,8 @@ class HttpTreeEngine(BasicHttpTreeEngine):
                     raise EngineError("文件接收不完整，可以重试下载")
                 if total is None or file.written == total:
                     break
+        if file.detect_audio:
+            file.target = await asyncio.to_thread(_audio_target, file)
         await asyncio.to_thread(file.partial.replace, file.target)
         file.total = file.written
         file.done = True

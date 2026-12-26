@@ -472,6 +472,8 @@ class StreamSniffer(StreamSnifferProtocol):
 
     async def sniff(self, text: str, settings: AppSettings) -> SniffResponse:
         """提取分享文本中的媒体链接、磁力链接或独立编号。"""
+        from app.providers.audio.japanese_asmr import SITE, japanese_work_url
+
         value = text.strip()
         for match in URL.finditer(value):
             url = match[0].rstrip(".,;!)]）")
@@ -480,6 +482,13 @@ class StreamSniffer(StreamSnifferProtocol):
                     return recognized(url, "magnet", settings)
             elif _is_torrent_link(url):
                 return recognized(url, "torrent", settings)
+            elif (work := japanese_work_url(url)) or url.rstrip("/").lower() == SITE.rstrip("/"):
+                return SniffResponse(
+                    matched=True, kind="asmr", provider="japanese_asmr", action="asmr",
+                    engine=EngineType.YTDLP, engine_badge="Japanese ASMR · M4A",
+                    title="Japanese ASMR 作品" if work else "Japanese ASMR 目录",
+                    normalized_url=work or SITE, code=work.split("/")[-2] if work else None,
+                )
             elif provider := platform(url):
                 return recognized(url, provider, settings)
         if settings.cloud_auto_sniff and (links := extract_links(value)):

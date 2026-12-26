@@ -4,6 +4,17 @@ import { api } from '@/api/client';
 import { useAppStore } from '@/store/useAppStore';
 import { attachDialogLightDismissFallback } from '@/utils/dialogFallback';
 
+const quality = '1080P';
+const language = '简|CHS|简繁';
+const combined = '^(?=.*' + quality + ')(?=.*(?:' + language + '))';
+const excludePreset = '繁体|CHT|BIG5|720P';
+
+function includePreset(withQuality: boolean, withLanguage: boolean) {
+  if (withQuality && withLanguage) return combined;
+  if (withQuality) return quality;
+  return withLanguage ? language : '';
+}
+
 export function RssAddDialog() {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const interval = useAppStore((s) => s.settings.rss_interval_minutes);
@@ -15,8 +26,10 @@ export function RssAddDialog() {
   const [title, setTitle] = useState('');
   const [subgroup, setSubgroup] = useState('LoliHouse');
   const [feedUrl, setFeedUrl] = useState('');
-  const [includeRegex, setIncludeRegex] = useState('1080P');
+  const [includeRegex, setIncludeRegex] = useState(quality);
   const [excludeRegex, setExcludeRegex] = useState('');
+  const hasQuality = includeRegex === quality || includeRegex === combined;
+  const hasLanguage = includeRegex === language || includeRegex === combined;
   const [scheduleHint, setScheduleHint] = useState('每周更新');
   const [saving, setSaving] = useState(false);
 
@@ -153,29 +166,34 @@ export function RssAddDialog() {
             </label>
           </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-            <span style={{ fontSize: 11.5, color: 'var(--ed-text-muted)' }}>快捷过滤：</span>
+          <div className="browse-quick rss-quick" role="group" aria-label="快捷筛选">
+            <strong>快捷筛选</strong>
             <button
               type="button"
-              className="filter-chip"
-              onClick={() => setIncludeRegex('1080P')}
+              className="ml-button sm ghost"
+              aria-pressed={hasQuality}
+              onClick={() => setIncludeRegex(includePreset(!hasQuality, hasLanguage))}
             >
               仅 1080P
             </button>
             <button
               type="button"
-              className="filter-chip"
-              onClick={() => setIncludeRegex('简|CHS|简繁')}
+              className="ml-button sm ghost"
+              aria-pressed={hasLanguage}
+              onClick={() => setIncludeRegex(includePreset(hasQuality, !hasLanguage))}
             >
               仅简中/双语
             </button>
             <button
               type="button"
-              className="filter-chip"
-              onClick={() => setExcludeRegex('繁体|CHT|BIG5|720P')}
+              className="ml-button sm ghost"
+              aria-pressed={excludeRegex === excludePreset}
+              onClick={() => setExcludeRegex(excludeRegex === excludePreset ? '' : excludePreset)}
             >
               排除繁体与 720P
             </button>
+            <button type="button" className="ml-button sm ghost push" disabled={!includeRegex && !excludeRegex}
+              onClick={() => { setIncludeRegex(''); setExcludeRegex(''); }}>清空筛选</button>
           </div>
         </div>
 

@@ -31,6 +31,7 @@ import {
 } from '@/utils/theme';
 
 import { DEFAULT_STAGE_FILTERS, type FilterStageKey, type StageFilterValues } from './stageFilters';
+import { initialStageFilters } from './explorer';
 export {
   DEFAULT_STAGE_FILTERS,
   countActiveStageFilters,
@@ -376,7 +377,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   resolvedTheme: resolveTheme(DEFAULT_SETTINGS.theme),
   accent: DEFAULT_SETTINGS.accent,
 
-  stageFilters: structuredClone(DEFAULT_STAGE_FILTERS),
+  stageFilters: initialStageFilters(),
 
   tasks: [],
   taskSummary: {
@@ -390,7 +391,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   rssList: [],
 
   settings: DEFAULT_SETTINGS,
-  appVersion: '1.1.2',
+  appVersion: '1.1.3',
   updateInfo: null,
   updateDownload: null,
   updateDialogOpen: false,
@@ -806,7 +807,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       applyAccentPreference(settings.accent);
       set({
         backendOnline: true,
-        appVersion: health.version || '1.1.2',
+        appVersion: health.version || '1.1.3',
         settings,
         themePref: settings.theme,
         resolvedTheme: resolved,

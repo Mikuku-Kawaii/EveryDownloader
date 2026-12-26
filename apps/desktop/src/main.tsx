@@ -7,6 +7,7 @@ import '@/styles/base.css';
 import '@/styles/shell.css';
 import '@/styles/components.css';
 import '@/styles/stages.css';
+import '@/styles/explorer.css';
 
 applyAccentPreference(readStoredAccentPreference());
 

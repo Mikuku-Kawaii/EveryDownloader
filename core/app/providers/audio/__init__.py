@@ -100,7 +100,8 @@ class AlbumProvider(BaseProvider):
 def register_audio_providers(registry: ProviderRegistry, bin_dir: Path | None = None, *, cache=None) -> None:
     """注册专辑、OST、ASMR、播客与有声书全部音频来源。"""
     from .asmr_one import AsmrOneProvider
-    from .asmr_feeds import AsmrFeedProvider
+    from .asmr_feeds import ASMR_FEEDS, AsmrFeedProvider
+    from .japanese_asmr import JapaneseAsmrProvider
     from .bandcamp import BandcampProvider
     from .bilibili_music import BilibiliMusicProvider
     from .chinese_music import ChineseMusicProvider
@@ -128,6 +129,8 @@ def register_audio_providers(registry: ProviderRegistry, bin_dir: Path | None = 
         SlskdSearchProvider(),
         asmr,
         asmr.youtube,
+        JapaneseAsmrProvider(cache),
+        *(AsmrFeedProvider(name, cache) for name in ASMR_FEEDS),
         AnimeFeedProvider(
             "dmhy_music",
             "动漫花园音乐",

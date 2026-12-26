@@ -16,10 +16,14 @@ import { api } from '@/api/client';
 import { useAppStore, type ContextMenuState } from '@/store/useAppStore';
 import { openContextMenu } from '@/components/ui/ContextMenu';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
+import { ListFilters } from '@/components/FilterSummary';
+import { useListOrder } from '@/components/ListOrder';
+import { filterText } from '@/utils/filterText';
+import { SOURCE_NAMES } from '@/utils/useMediaSearch';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { InlineAlert } from '@/components/ui/InlineAlert';
 import { ProgressBar } from '@/components/ui/ProgressBar';
-import { Select } from '@/components/ui/Select';
+import { FilterSelect, ListSearch, ResultToolbar } from '@/components/ResultToolbar';
 import { Segments } from '@/components/ui/Segments';
 import type { DownloadTask, TaskStatus } from '@/types/api';
 import { formatBytes, formatEta, formatSpeed } from '@/utils/format';
@@ -242,6 +246,12 @@ export function TransferCenterStage({ active = true }: { active?: boolean }) {
   const [term, setTerm] = useState('');
   const [status, setStatus] = useState('全部');
   const [category, setCategory] = useState('');
+  const [engine, setEngine] = useState('');
+  const engines = new Map(tasks.map((task) => [task.engine, task.engine_badge || task.engine]));
+  const order = useListOrder<DownloadTask>('任务', {
+    添加时间: (t) => Date.parse(t.created_at), 下载速度: (t) => t.speed_bps, 进度: (t) => t.progress,
+    剩余时间: (t) => t.eta_seconds, 大小: (t) => t.total_bytes, 任务名称: (t) => t.title,
+  }, '添加时间', ['剩余时间', '任务名称']);
   const [confirm, setConfirm] = useState(false);
   const [deleteFiles, setDeleteFiles] = useState(false);
   const [pendingDeleteTask, setPendingDeleteTask] = useState<DownloadTask | null>(null);
@@ -259,15 +269,15 @@ export function TransferCenterStage({ active = true }: { active?: boolean }) {
     setPendingDeleteTask(task);
   };
   const failedCount = tasks.filter((t) => t.status === 'failed' || t.status === 'cancelled').length;
-  const visible = tasks.filter(
+  const matches = filterText(term);
+  const candidates = tasks.filter(
     (task) =>
-      (status === '全部' || tabs[status].includes(task.status)) &&
       (!category || task.category === category) &&
-      [task.title, task.engine, task.engine_badge, task.save_path, task.provider]
-        .join(' ')
-        .toLowerCase()
-        .includes(term.trim().toLowerCase()),
+      (!engine || task.engine === engine) &&
+      matches(task.title, task.engine, task.engine_badge, task.save_path, task.provider,
+        SOURCE_NAMES[task.provider], categories[task.category], statuses[task.status]),
   );
+  const visible = candidates.filter((task) => status === '全部' || tabs[status].includes(task.status)).sort(order.compare);
   return (
     <section className="stage-view">
       <div className="transfer-overview ed-card">
@@ -379,29 +389,32 @@ export function TransferCenterStage({ active = true }: { active?: boolean }) {
           <span>同时删除任务文件（不可撤销）</span>
         </label>
       </ConfirmDialog>
-      <div className="line transfer-controls">
-        <Segments variant="pills" ariaLabel="传输任务状态">
-          {Object.entries(tabs).map(([name, values]) => (
-            <button key={name} aria-pressed={name === status} onClick={() => setStatus(name)}>
-              {name} {values.length ? tasks.filter((t) => values.includes(t.status)).length : tasks.length}
-            </button>
-          ))}
-        </Segments>
-        <Select
-          size="sm" className="push" ariaLabel="任务分类" value={category} onChange={setCategory}
-          options={[
-            { value: '', label: '全部分类' },
-            ...Object.entries(categories).map(([value, label]) => ({ value, label })),
-          ]}
-        />
-        <input
-          type="search"
-          value={term}
-          onChange={(e) => setTerm(e.target.value)}
-          placeholder="搜索任务或引擎"
-          aria-label="搜索任务"
-        />
-      </div>
+      <ResultToolbar
+        heading={
+          <Segments variant="tabs" className="transfer-status-tabs" ariaLabel="传输任务状态">
+            {Object.entries(tabs).map(([name, values]) => (
+              <button key={name} aria-pressed={name === status} onClick={() => setStatus(name)}>
+                {name} <span>{values.length ? candidates.filter((t) => values.includes(t.status)).length : candidates.length}</span>
+              </button>
+            ))}
+          </Segments>
+        }
+        actions={order.controls}
+      >
+        <div className="browse-quick">
+          <FilterSelect ariaLabel="任务分类" value={category} onChange={setCategory}
+            options={[{ value: '', label: '全部分类' }, ...Object.entries(categories).map(([value, label]) => ({ value, label }))]} />
+          <FilterSelect ariaLabel="下载引擎" value={engine} onChange={setEngine}
+            options={[{ value: '', label: '全部引擎' }, ...Array.from(engines, ([value, label]) => ({ value, label }))]} />
+        </div>
+        <ListSearch label="搜索任务" placeholder="搜索任务、来源或引擎" value={term} onChange={setTerm} />
+      </ResultToolbar>
+      <ListFilters matched={visible.length} fields={[
+        ['状态', status === '全部' ? '' : status, () => setStatus('全部')],
+        ['引擎', engines.get(engine as DownloadTask['engine']) || engine, () => setEngine('')],
+        ['分类', categories[category as keyof typeof categories] || '', () => setCategory('')],
+        ['关键词', term, () => setTerm('')],
+      ]} />
       <div className="ed-card">
         {!tasks.length ? (
           <EmptyState
@@ -422,6 +435,7 @@ export function TransferCenterStage({ active = true }: { active?: boolean }) {
                 setTerm('');
                 setStatus('全部');
                 setCategory('');
+                setEngine('');
               },
             }}
           />

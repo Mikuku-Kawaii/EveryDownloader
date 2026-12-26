@@ -93,7 +93,8 @@ async def test_default_video_search(default_app, respx_mock):
 async def test_default_audio_channels(default_app, respx_mock, monkeypatch):
     """使用前端的筛选参数验证专辑、原声与 ASMR 条目不会串台。"""
     app, config = default_app
-    from app.providers.audio.asmr_feeds import PODCASTS
+    from app.providers.audio.asmr_feeds import ASMR_FEEDS, PODCASTS
+    from app.providers.audio.japanese_asmr import CATALOG
 
     respx_mock.get("https://music.163.com/api/search/get").respond(json={"code": 200, "result": {"songs": []}})
     respx_mock.get("https://c.y.qq.com/soso/fcgi-bin/client_search_cp").respond(json={"code": 0, "data": {"song": {"list": []}}})
@@ -105,6 +106,11 @@ async def test_default_audio_channels(default_app, respx_mock, monkeypatch):
     respx_mock.get("https://www.youtube.com/feeds/videos.xml").respond(text='<feed xmlns="http://www.w3.org/2005/Atom"/>')
     for url in PODCASTS.values():
         respx_mock.get(url).respond(text="<rss><channel/></rss>")
+    for _, feeds in ASMR_FEEDS.values():
+        for url in feeds.values():
+            respx_mock.get(url).respond(text="<rss><channel/></rss>")
+    for suffix in ("", "page/2/", "page/3/"):
+        respx_mock.get(CATALOG + suffix).respond(text='<ul class="site-archive-posts"></ul>')
     nyaa_audio = respx_mock.get("https://nyaa.si/", params={"page": "rss", "c": "2_1", "q": "雨"}).respond(text="""
         <rss><channel><item><title>雨声专辑 [FLAC]</title>
           <link>https://nyaa.si/download/43.torrent</link>

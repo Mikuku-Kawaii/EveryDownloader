@@ -231,6 +231,16 @@ class AsmrTrackGroup(BaseModel):
     files: list[AsmrFileItem] = Field(default_factory=list)
 
 
+class AsmrTag(BaseModel):
+    """保留站点检索原名与本地化名称，数量为该标签的全站作品数。"""
+
+    id: str
+    name: str
+    label: str
+    aliases: list[str] = Field(default_factory=list)
+    count: int = Field(ge=0)
+
+
 class AsmrWorkDetail(BaseModel):
     work_id: str
     title: str

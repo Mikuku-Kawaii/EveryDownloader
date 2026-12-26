@@ -11,6 +11,7 @@ import { CoverImage } from '@/components/CoverImage';
 import { AudioStage } from '@/stages/AudioStage';
 import { TransferCenterStage } from '@/stages/TransferCenterStage';
 import { accessLabel, downloadMedia, isDownloadableMedia } from '@/utils/media';
+import { downloadSniffResult, openSniffResult, quickLocalSniff } from '@/utils/sniff';
 import type { DownloadTask, MediaItem, SearchResponse } from '@/types/api';
 import userEvent from '@testing-library/user-event';
 
@@ -141,6 +142,80 @@ it('按回车或点击搜索选项后都收起浮层，非搜索页草稿与首�
   expect(useAppStore.getState().stageSubmittedQueries.home).toBe('临时搜索');
 });
 
+it('Japanese ASMR 首页定位目录，指定该来源后输入 RJ 号会在本页检索', async () => {
+  const user = userEvent.setup();
+  const root = 'https://japaneseasmr.com/';
+  const result = quickLocalSniff(root)!;
+  expect(result).toMatchObject({ provider: 'japanese_asmr', code: null });
+  openSniffResult(result, root);
+  expect(useAppStore.getState()).toMatchObject({
+    activeStage: 'audio', audioBranch: 'asmr', stageFilters: { asmr: { source: 'japanese_asmr' } },
+  });
+  render(<OmniSearch />);
+  await user.type(screen.getByRole('textbox'), 'RJ01234567{Enter}');
+  expect(useAppStore.getState().stageSubmittedQueries.asmr).toBe('RJ01234567');
+  expect(useAppStore.getState().asmrWorkId).toBeNull();
+});
+
+it('Japanese ASMR 作品链接在详情和快速下载中使用同一作品页，按音声作品归档', async () => {
+  const url = 'https://japaneseasmr.com/123456/';
+  const result = quickLocalSniff('作品 ' + url + '?share=1')!;
+  expect(result).toMatchObject({ provider: 'japanese_asmr', code: '123456', normalized_url: url });
+  expect(quickLocalSniff('https://japaneseasmr.com.example/123456/')).toBeNull();
+  const item: MediaItem = {
+    id: 'japanese_asmr-123456', category: 'audio', provider: 'japanese_asmr', subtype: 'asmr',
+    title: '雨夜', subtitle: '雨声社', cover_url: null, cover_theme: '', cover_word: null,
+    size_bytes: null, size_text: '', seeders: null, quality_tags: [], day_of_week: null, published_at: null,
+    metadata: { circle: '雨声社', rj_code: 'RJ01234567', formats: ['M4A'] },
+    download_payload: { url }, preferred_engine: 'ytdlp',
+  };
+  const enqueueTask = vi.fn().mockResolvedValue({ id: 'work' });
+  const tracks = vi.spyOn(api, 'asmrTracks');
+  const search = vi.spyOn(api, 'search').mockResolvedValue({
+    items: [item], total: 1, page: 1, is_fallback: false, provider_status: {},
+  });
+  vi.spyOn(api, 'musicAccount').mockResolvedValue({ nickname: '', status: 'signed_out', persistent: false });
+  useAppStore.setState({ backendOnline: true, enqueueTask });
+  openSniffResult(result, url);
+  render(<AudioStage />);
+  expect(await screen.findByText('雨夜')).toBeVisible();
+  expect(search).toHaveBeenCalledOnce();
+  expect(search).toHaveBeenCalledWith(expect.objectContaining({ provider: 'japanese_asmr', q: url }));
+  fireEvent.click(screen.getByRole('button', { name: '可直下' }));
+  expect(await downloadSniffResult(result, url)).toBe(true);
+  expect(enqueueTask).toHaveBeenCalledTimes(2);
+  expect(enqueueTask.mock.calls[0][0]).toEqual(enqueueTask.mock.calls[1][0]);
+  expect(enqueueTask.mock.calls[0][0]).toMatchObject({
+    category: 'audio', subtype: 'asmr', engine: 'ytdlp', payload: { url },
+    options: { circle: '雨声社', rj_code: 'RJ01234567', audio_only: true },
+  });
+  expect(enqueueTask.mock.calls[0][0].options.route_to_asmr).toBeUndefined();
+  expect(tracks).not.toHaveBeenCalled();
+});
+
+it('Japanese ASMR 当前目录没有匹配时仍可继续翻页', async () => {
+  const url = 'https://japaneseasmr.com/';
+  openSniffResult(quickLocalSniff(url)!, url);
+  state.submitStageSearch('asmr', '耳语');
+  useAppStore.setState({ backendOnline: true });
+  vi.spyOn(api, 'musicAccount').mockResolvedValue({ nickname: '', status: 'signed_out', persistent: false });
+  const search = vi.spyOn(api, 'search').mockResolvedValue({
+    items: [], total: 0, page: 1, is_fallback: false,
+    provider_status: {
+      japanese_asmr: {
+        ok: true, count: 0, message: 'HTTP 403', status: 'healthy', error_code: null,
+        latency_ms: null, cached: false, is_fallback: false, cooldown_until: null,
+      },
+    },
+  });
+  render(<AudioStage />);
+  expect(await screen.findByText(/部分目录未能加载/)).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: '下一页' }));
+  await waitFor(() => expect(search).toHaveBeenLastCalledWith(expect.objectContaining({
+    provider: 'japanese_asmr', q: '耳语', page: 2,
+  })));
+});
+
 it('音声聚合等待慢源时只显示骨架，缺少 yt-dlp 时仍允许手选 YouTube', async () => {
   const engine = {
     name: 'yt-dlp', display_name: 'yt-dlp', installed: false, version: null, path: null, latest_version: null,
@@ -157,7 +232,9 @@ it('音声聚合等待慢源时只显示骨架，缺少 yt-dlp 时仍允许手�
   render(<AudioStage />);
   await screen.findByText('网易云 · 未登录');
   await waitFor(() => expect(useAppStore.getState().sourceReports.asmr_one?.ok).toBe(false));
-  expect(search.mock.calls.map(([params]) => params.provider)).toEqual(['asmr_one', 'youtube_channels']);
+  expect(search.mock.calls.map(([params]) => params.provider)).toEqual([
+    'asmr_one', 'ximalaya_asmr', 'firstory_asmr', 'asmr_jp', 'asmr_en', 'youtube_channels',
+  ]);
   expect(screen.getByLabelText('正在加载封面')).toBeVisible();
   expect(screen.queryByText(/当前来源均未能完成检索/)).toBeNull();
   await act(async () => finish({ items: [], total: 0, is_fallback: false, page: 1, provider_status: {} }));

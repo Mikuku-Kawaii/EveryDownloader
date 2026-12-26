@@ -73,6 +73,7 @@ class LibriVoxProvider(CatalogProvider):
                 preferred_engine=self.preferred_engine,
                 metadata={
                     "artist": author_name or None,
+                    "language": lang or None,
                     "duration_text": total_time,
                     "formats": ["MP3", "ZIP"],
                     "source_url": book.get("url_librivox") or rss_url,

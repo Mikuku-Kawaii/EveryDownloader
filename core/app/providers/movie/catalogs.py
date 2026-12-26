@@ -255,7 +255,8 @@ class YtsProvider(CatalogProvider):
                     row.get("seeds"),
                     torrent_url=http_url(str(r.url), row.get("url")),
                     subtitle=self.display_name,
-                    metadata={"imdb_id": movie.get("imdb_code")},
+                    metadata={"imdb_id": movie.get("imdb_code"), "release_year": movie.get("year"),
+                              "rating": movie.get("rating") or None, "rating_count": movie.get("rating_count")},
                     published_at=_published_at(row.get("date_uploaded") or ""),
                     cover_url=http_url(str(r.url), movie.get("medium_cover_image")),
                 )

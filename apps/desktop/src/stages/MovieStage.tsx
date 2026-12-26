@@ -3,14 +3,17 @@ import { Download, ExternalLink } from 'lucide-react';
 import { api } from '@/api/client';
 import type { MediaItem } from '@/types/api';
 import { CoverImage } from '@/components/CoverImage';
-import { FilterPopoverButton } from '@/components/FilterPopover';
+import { FilterPopoverButton, changeOption } from '@/components/FilterPopover';
+import { FilterSummary, applyFilters } from '@/components/FilterSummary';
 import { RowsSkeleton } from '@/components/Skeleton';
 import { SearchPages } from '@/components/SearchPages';
 import { InspectorPanel } from '@/components/ui/InspectorPanel';
-import { Select } from '@/components/ui/Select';
+import { BrowseTools, useBrowse } from '@/components/BrowseTools';
+import { MediaResults } from '@/components/MediaResults';
+import { permittedSources } from '@/utils/resourceOrder';
 import { Segments } from '@/components/ui/Segments';
 import { InlineAlert } from '@/components/ui/InlineAlert';
-import { QueryNotice, Refresh, SourcePicker, TorrentList } from '@/components/MediaTools';
+import { QueryNotice, Refresh, SourcePicker } from '@/components/MediaTools';
 import { minimumSeeders, MOVIE_SOURCES, SOURCE_NAMES, useMediaSearch } from '@/utils/useMediaSearch';
 import { useAppStore } from '@/store/useAppStore';
 import { canAttach, downloadMedia } from '@/utils/media';
@@ -154,7 +157,7 @@ export function MovieStage({ active = true }: { active?: boolean }) {
   const q = useAppStore((s) => s.stageSubmittedQueries.movie);
   const nonce = useAppStore((s) => s.stageSearchNonces.movie);
   const filters = useAppStore((s) => s.stageFilters.movie);
-  const setFilter = useAppStore((s) => s.setStageFilter);
+  const { compare } = useBrowse('movie');
   const online = useAppStore((s) => s.backendOnline);
   const [selected, select] = useState('');
   const { quality, source, minSeeders, sort } = filters;
@@ -166,7 +169,6 @@ export function MovieStage({ active = true }: { active?: boolean }) {
         : source === 'bt'
           ? MOVIE_SOURCES.filter((name) => !DIRECT_SOURCES.includes(name))
           : [source];
-  const series = quality === '剧集合集';
   const query = useMediaSearch(
     {
       category: 'movie',
@@ -175,15 +177,13 @@ export function MovieStage({ active = true }: { active?: boolean }) {
       min_seeders: minimumSeeders(minSeeders),
       quality: quality === '全部画质' ? undefined : quality,
     },
-    sources.join(','),
-    { enabled: active && online, retryKey: nonce, pageSize: MOVIE_PAGE_SIZE },
+    permittedSources(sources, filters.facets).join(','),
+    { enabled: active && online, retryKey: nonce, pageSize: MOVIE_PAGE_SIZE, browse: compare },
   );
-  const rows = query.data?.items || [];
-  const items = series
-    ? rows.filter((i) => /合集|全集|剧集|complete|season|S\d{1,2}\b/i.test([i.title, ...i.quality_tags].join(' ')))
-    : rows;
+  const items = query.data?.items || [];
   const totalCount = query.poolTotal ?? query.data?.total ?? items.length;
-  const item = items.find((i) => i.id === selected);
+  const item = items.flatMap((row) => query.data?.versions.get(row.provider + ':' + row.id) || [row])
+    .find((i) => i.provider + ':' + i.id === selected);
   return (
     <section className="workbench">
       <div className="stage-toolbar">
@@ -192,7 +192,7 @@ export function MovieStage({ active = true }: { active?: boolean }) {
             <button
               key={name}
               aria-pressed={quality === name}
-              onClick={() => setFilter('movie', { ...filters, quality: name })}
+              onClick={() => applyFilters('movie', changeOption(filters, 'quality', name))}
             >
               {name}
             </button>
@@ -201,30 +201,21 @@ export function MovieStage({ active = true }: { active?: boolean }) {
         <SourcePicker
           sources={MOVIE_SOURCES}
           value={source}
+          subset={filters.facets?.sources || filters.facets?.omitSources ? permittedSources(sources, filters.facets).length : undefined}
           statuses={query.data?.provider_status}
-          change={(source) => setFilter('movie', { ...filters, source })}
+          change={(source) => applyFilters('movie', changeOption(filters, 'source', source))}
         />
-        <FilterPopoverButton stage="movie" />
+        <FilterPopoverButton stage="movie" items={query.data?.candidates} />
         <Refresh onClick={query.refresh} busy={query.loading} />
       </div>
+      <BrowseTools stage="movie" title="影视资源" data={query.data} scope={q} />
+      <FilterSummary stage="movie" />
       <div className="split-view">
         <div className="work-body stack">
-          <div className="line">
-            <h2>影视资源</h2>
-            <small className="grow">
-              {totalCount > items.length ? `本页 ${items.length} 条 · 已聚合 ${totalCount} 条` : `${items.length} 条结果`}
-            </small>
-            {!item && !!items.length && <small className="muted push-hint">点击任意影片查看介绍与字幕</small>}
-            <Select
-              size="sm" ariaLabel="电影排序" align="end"
-              value={sort}
-              onChange={(sort) => setFilter('movie', { ...filters, sort })}
-              options={['相关度', '做种数优先', '最新发布', '体积升序', '标题升序'].map((value) => ({ value, label: value }))}
-            />
-          </div>
           <QueryNotice query={query} empty={!items.length} />
           {!items.length && query.loading && <RowsSkeleton />}
-          {!!items.length && <TorrentList items={items} selected={selected} select={select} />}
+          {!!items.length && query.data && <MediaResults stage="movie" data={query.data} selected={selected}
+            onSelect={(row) => select(row.provider + ':' + row.id)} />}
           <SearchPages
             {...query}
             count={items.length}
@@ -233,7 +224,7 @@ export function MovieStage({ active = true }: { active?: boolean }) {
             hasNext={query.hasNext}
           />
         </div>
-        {item && <Pairing key={item.id} active={active} item={item} close={() => select('')} />}
+        {item && <Pairing key={selected} active={active} item={item} close={() => select('')} />}
       </div>
     </section>
   );
