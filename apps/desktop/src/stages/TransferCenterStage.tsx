@@ -133,8 +133,8 @@ function TransferRow({
   }[recovery_action || 'retry'];
   return (
     <article className="transfer-row" data-status={status} onContextMenu={(event) => openContextMenu(event, menuItems)}>
-      <header>
-        <span className="badge">{task.engine_badge}</span>
+      <header className="task-line">
+        <span className="badge" title={task.engine_badge}>{task.engine_badge}</span>
         <strong className="ellipsis" title={title}>
           {title}
         </strong>
@@ -142,39 +142,43 @@ function TransferRow({
           {categories[task.category]} · {statuses[status]}
         </span>
         <span className="numeric">{+task.progress.toFixed(2)}%</span>
-        {items.map((item) => (
-          <button
-            key={item.label}
-            className="icon-btn-30"
-            title={item.label}
-            aria-label={item.label + ' ' + title}
-            onClick={item.onClick}
-          >
-            {item.label === '暂停' ? (
-              <Pause />
-            ) : item.label === '恢复' ? (
-              <Play />
-            ) : item.label === '重试' ? (
-              <RefreshCw />
-            ) : item.label === '格式转换…' ? (
-              <Clapperboard />
-            ) : item.danger ? (
-              <Trash2 />
-            ) : (
-              <FolderOpen />
-            )}
+        <div className="task-actions">
+          {items.map((item) => (
+            <button
+              key={item.label}
+              className="icon-btn-30"
+              data-folder={item.label === '打开所在目录'}
+              data-remove={item.danger}
+              title={item.label}
+              aria-label={item.label + ' ' + title}
+              onClick={item.onClick}
+            >
+              {item.label === '暂停' ? (
+                <Pause />
+              ) : item.label === '恢复' ? (
+                <Play />
+              ) : item.label === '重试' ? (
+                <RefreshCw />
+              ) : item.label === '格式转换…' ? (
+                <Clapperboard />
+              ) : item.danger ? (
+                <Trash2 />
+              ) : (
+                <FolderOpen />
+              )}
+            </button>
+          ))}
+          <button className="icon-btn-30" aria-label="更多操作" onClick={(event) => openContextMenu(event, menuItems)}>
+            <MoreHorizontal />
           </button>
-        ))}
-        <button className="icon-btn-30" aria-label="更多操作" onClick={(event) => openContextMenu(event, menuItems)}>
-          <MoreHorizontal />
-        </button>
+        </div>
       </header>
       <ProgressBar value={task.progress} />
       <div className="transfer-details">
         <span className="numeric">
           {formatBytes(task.downloaded_bytes)} / {formatBytes(task.total_bytes)}
         </span>
-        <span className="ellipsis">{task.detail_text}</span>
+        <span className="ellipsis" title={task.detail_text}>{task.detail_text}</span>
         {task.files_total != null && (
           <span className="numeric">
             {task.files_done}/{task.files_total} 文件
@@ -192,7 +196,7 @@ function TransferRow({
           <summary>文件与归档路径</summary>
           {task.sub_files?.map((file, index) => (
             <div data-status={file.status} key={index} className="transfer-details">
-              <span className="ellipsis">{file.name}</span>
+              <span className="ellipsis" title={file.name}>{file.name}</span>
               <ProgressBar value={file.progress} />
               <span className="numeric">
                 {formatBytes(file.downloaded_bytes)} / {formatBytes(file.total_bytes)}

@@ -258,7 +258,7 @@
 
 ### 系统与健康
 
-- `GET /api/health` → `{ "status": "ok", "version": "1.1.3", "uptime_sec": 12.3, "free_disk_bytes": 448824082432, "free_disk_text": "418 GB" }`
+- `GET /api/health` → `{ "status": "ok", "version": "1.1.4", "uptime_sec": 12.3, "free_disk_bytes": 448824082432, "free_disk_text": "418 GB" }`
 - `POST /api/system/shutdown` → `{ "ok": true }`
 - `GET /api/system/clipboard` 返回 `{ "text": "…" }`。读取 Windows 剪贴板的 Unicode 纯文本，最多 8192 个字符。剪贴板为空、暂时无法读取或运行在其他平台时返回 `{ "text": "" }`。
 - `GET /api/system/update/check`：检查 GitHub Releases（`Mikuku-Kawaii/EveryDownloader`）最新正式版本。可选查询参数 `refresh`（布尔值，默认 `false`，`true` 忽略 10 分钟内存缓存）。响应字段：`ok`、`status`（`up_to_date|available|error`）、`current_version`、`latest_version`、`update_available`、`repo`、`release_name`、`release_notes`、`published_at`、`release_url`、`asset_name`、`asset_size`、`download_url`、`sha256`、`downloaded_path`、`checked_at`、`message`。网络错误或限流时返回 `ok=false`、`status="error"` 与中文提示，不抛出 HTTP 500。

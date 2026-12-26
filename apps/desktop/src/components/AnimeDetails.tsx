@@ -12,7 +12,9 @@ import { formatDateTime } from '@/utils/format';
 import { filterText } from '@/utils/filterText';
 import { ListFilters } from './FilterSummary';
 import { CoverImage } from './CoverImage';
-import { Refresh, TorrentList } from './MediaTools';
+import { Refresh } from './MediaTools';
+import { EpisodeResults } from './MediaResults';
+import { ResultField, ResultTable } from './ResultTable';
 import { BangumiDetailSkeleton } from './Skeleton';
 import { FilterSelect, ListSearch, ResultToolbar } from './ResultToolbar';
 import { InlineAlert } from './ui/InlineAlert';
@@ -259,7 +261,7 @@ export function AnimeDetails({
                 ]} />
 
                 {rows.length > 0 ? (
-                  <TorrentList items={rows} hideCover />
+                  <EpisodeResults items={rows} />
                 ) : (
                   <div className="ed-card">
                     <EmptyState
@@ -312,44 +314,44 @@ export function RssList() {
           新增订阅
         </button>
       </div>
-      <div className="ed-card">
-        {!items.length && (
+      {!items.length ? (
+        <div className="ed-card">
           <EmptyState title="还没有追番订阅" icon={Rss} description="从番剧详情订阅字幕组，或直接添加 RSS 链接。" />
-        )}
-        {items.map((s) => (
-          <article className="list-entry stack-sm" key={s.id}>
-            <div className="line">
-              <div className="grow stack-xs">
-                <strong>{s.title}</strong>
-                <small>
-                  {s.subgroup} · 最新集 {s.latest_episode || '—'} · {s.status_text}
-                </small>
-              </div>
-              <label>
-                <input
-                  type="checkbox"
-                  role="switch"
-                  checked={s.enabled}
-                  onChange={() => void toggleRssEnabled(s.id, !s.enabled)}
-                />
-                启用
-              </label>
-              <button className="ml-button sm" onClick={() => void copyText(s.feed_url)}>
-                <Copy />
-                复制 RSS
-              </button>
-              <button className="icon-btn-30" aria-label={'删除订阅 ' + s.title} onClick={() => setConfirm(s.id)}>
-                <Trash2 />
-              </button>
-            </div>
-            <div className="chips">
-              <span className="mini-tag">包含 {s.include_regex || '不限'}</span>
-              <span className="mini-tag">排除 {s.exclude_regex || '无'}</span>
-              <small>上次同步 {formatDateTime(s.last_synced_at)}</small>
-            </div>
-          </article>
-        ))}
-      </div>
+        </div>
+      ) : (
+        <ResultTable name="追番订阅" title="番剧与规则" fields={[['最新集', 72], ['状态', 100], ['上次同步', 140]]} actions={166}>
+          {items.map((s) => {
+            const rules = '包含 ' + (s.include_regex || '不限') + ' · 排除 ' + (s.exclude_regex || '无');
+            return (
+              <article className="media-row" role="row" key={s.id}>
+                <div className="result-summary" role="cell">
+                  <div className="result-caption">
+                    <strong className="ellipsis" title={s.title}>{s.title}</strong>
+                    <small className="ellipsis" title={s.subgroup}>{s.subgroup}</small>
+                    <small className="ellipsis" title={rules}>{rules}</small>
+                  </div>
+                </div>
+                <ResultField>{s.latest_episode}</ResultField>
+                <ResultField>{s.status_text}</ResultField>
+                <ResultField>{formatDateTime(s.last_synced_at)}</ResultField>
+                <div className="actions" role="cell">
+                  <label className="line">
+                    <input type="checkbox" role="switch" checked={s.enabled}
+                      onChange={() => void toggleRssEnabled(s.id, !s.enabled)} />
+                    启用
+                  </label>
+                  <button className="icon-btn-30" title="复制 RSS" aria-label="复制 RSS" onClick={() => void copyText(s.feed_url)}>
+                    <Copy />
+                  </button>
+                  <button className="icon-btn-30" title="删除订阅" aria-label={'删除订阅 ' + s.title} onClick={() => setConfirm(s.id)}>
+                    <Trash2 />
+                  </button>
+                </div>
+              </article>
+            );
+          })}
+        </ResultTable>
+      )}
       <ConfirmDialog
         open={Boolean(confirmTarget)}
         title="删除追番订阅"

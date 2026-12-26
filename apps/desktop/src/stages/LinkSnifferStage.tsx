@@ -96,7 +96,7 @@ function Discover({ active, parse }: { active: boolean; parse: (url: string) => 
                 <CoverImage src={item.cover_url} alt={item.title} kind="stream" withScrim={false} />
               </span>
               <span className="tile-caption">
-                <strong className="ellipsis">{item.title}</strong>
+                <strong className="ellipsis" title={item.title}>{item.title}</strong>
                 <span className="line">
                   <small className="grow ellipsis">
                     {item.metadata.artist || item.subtitle || platforms[source]}
@@ -219,11 +219,11 @@ function TrackPicker({ data, scan }: { data: StreamParseResult; scan: StageFilte
               {visible.map((ep) => (
                 <label className="line" key={ep.id}>
                   <input type="checkbox" checked={selected.has(ep.id)} onChange={() => toggle([ep.id])} />
-                  <small>{ep.index_label}</small>
+                  <small className="ellipsis" title={ep.index_label}>{ep.index_label}</small>
                   <span className="grow ellipsis" title={ep.title}>
                     {ep.title}
                   </span>
-                  <small>{ep.duration_text}</small>
+                  <small className="numeric">{ep.duration_text}</small>
                 </label>
               ))}
             </div>

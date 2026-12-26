@@ -3,7 +3,7 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import { api } from '@/api/client';
 import { BrowseTools, Presets } from '@/components/BrowseTools';
 import { FilterPopoverButton } from '@/components/FilterPopover';
-import { MediaResults } from '@/components/MediaResults';
+import { EpisodeResults, MediaResults } from '@/components/MediaResults';
 import { initialStageFilters, useExplorer } from '@/store/explorer';
 import { DEFAULT_STAGE_FILTERS, withFacets } from '@/store/stageFilters';
 import { useAppStore } from '@/store/useAppStore';
@@ -221,4 +221,60 @@ it('展开影视版本后准确选择对应来源，点击表头再次点击切�
   expect(size).toHaveAttribute('aria-sort', 'ascending');
   fireEvent.click(size);
   expect(size).toHaveAttribute('aria-sort', 'descending');
+});
+
+it('影视长标题单行省略，主行与展开版本共用可见列，下载保留完整标题', () => {
+  const title = '山海.2026.2160p.IMAX.WEB-DL.DDP5.1.HEVC.简日双语字幕.超长发行版';
+  const rows = ['yts', 'tpb'].map((provider, i) => item(provider, {
+    provider, category: 'movie', subtype: null, title: i ? '山海' : title, quality_tags: ['4K', 'HEVC'],
+    size_text: '3.49 GiB', published_at: '2026-12-26', seeders: 4391,
+    metadata: { imdb_id: 'tt1234', release_year: 2026, rating: 8.799 },
+    download_payload: { magnet: 'magnet:?xt=urn:btih:' + String(i).repeat(40) },
+  }));
+  const enqueueTask = vi.fn();
+  const onSelect = vi.fn();
+  useAppStore.setState({ enqueueTask });
+  useExplorer.getState().setView('movie', { columns: { size: 112 }, hidden: ['seeds'] });
+  render(<MediaResults stage="movie" data={orderResults([[response(...rows)]], { group: true })} onSelect={onSelect} />);
+  click('2 个版本 · 2 个来源');
+  const table = screen.getByRole('table');
+  expect(table.style.getPropertyValue('--result-cols')).toContain('112px');
+  const [head, ...body] = within(table).getAllByRole('row');
+  expect(within(head).getAllByRole('columnheader').map((c) => c.textContent))
+    .toEqual(['作品与版本', '来源', '体积', '评分', '发布', '操作']);
+  expect(body).toHaveLength(2);
+  for (const row of body) {
+    const cells = within(row).getAllByRole('cell');
+    expect(cells).toHaveLength(6);
+    expect(cells[0]).toHaveTextContent('2026 · 4K · HEVC');
+    expect(cells[0]).not.toHaveTextContent('★');
+    expect(cells.slice(2, 5).map((c) => c.textContent)).toEqual(['3.49 GiB', '★ 8.8', '2026-12-26']);
+    expect(within(cells[5]).getByRole('button', { name: '复制磁链' })).toBeEnabled();
+    fireEvent.click(within(cells[5]).getByRole('button', { name: '下载' }));
+  }
+  expect(screen.getByText(title)).toHaveClass('ellipsis');
+  expect(screen.getByText(title)).toHaveAttribute('title', title);
+  expect(enqueueTask).toHaveBeenCalledWith(expect.objectContaining({ provider: 'yts', title }));
+  expect(enqueueTask).toHaveBeenCalledWith(expect.objectContaining({ provider: 'tpb', title: '山海' }));
+  expect(onSelect).not.toHaveBeenCalled();
+});
+
+it('番剧分集保留字幕组和完整发布日期，缺失字段不移动下载和复制按钮', () => {
+  const title = '[夏日字幕组] 海岸线的尽头 第 12 话（完结）[1080p][简日双语字幕][HEVC]';
+  const episode = item('12', {
+    title, category: 'anime', subtype: null, provider: 'mikan', metadata: { subgroup: '夏日字幕组' },
+    published_at: '2026-06-12T00:00:00Z', download_payload: { magnet: 'magnet:?xt=urn:btih:test' },
+  });
+  const enqueueTask = vi.fn();
+  useAppStore.setState({ enqueueTask });
+  render(<EpisodeResults items={[episode, { ...episode, id: '11', title: '第 11 话', download_payload: {} }]} />);
+  const [head, first, second] = within(screen.getByRole('table', { name: '分集资源' })).getAllByRole('row');
+  expect(within(head).getAllByRole('columnheader')).toHaveLength(6);
+  const cells = within(first).getAllByRole('cell');
+  expect(cells.slice(1, 5).map((cell) => cell.textContent)).toEqual(['夏日字幕组', '—', '—', '2026-06-12']);
+  expect(within(first).getByText(title)).toHaveAttribute('title', title);
+  expect(within(second).getAllByRole('cell')).toHaveLength(cells.length);
+  expect(within(second).getByRole('button', { name: '复制链接' })).toBeDisabled();
+  fireEvent.click(within(cells[5]).getByRole('button', { name: '下载' }));
+  expect(enqueueTask).toHaveBeenCalledWith(expect.objectContaining({ title, provider: 'mikan' }));
 });

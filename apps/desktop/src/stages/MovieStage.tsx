@@ -120,10 +120,10 @@ function Pairing({ item, active, close }: { item: MediaItem; active: boolean; cl
                 onChange={() => setSelectedSubId(s.id)}
               />
               <span className="grow stack-xs">
-                <strong>
+                <strong className="ellipsis">
                   {s.language} <span className="mini-tag">{s.format}</span>
                 </strong>
-                <small>{SOURCE_NAMES[s.provider] || s.provider}</small>
+                <small className="ellipsis">{SOURCE_NAMES[s.provider] || s.provider}</small>
               </span>
               <strong className="success-text numeric">{s.match_score}%</strong>
             </label>
@@ -137,7 +137,7 @@ function Pairing({ item, active, close }: { item: MediaItem; active: boolean; cl
         )}
         {external.map((s) => (
           <div className="line" key={s.id} title={s.title}>
-            <span className="warning-text grow">{SOURCE_NAMES[s.provider] || s.provider} · 仅网页外链</span>
+            <span className="warning-text grow ellipsis">{SOURCE_NAMES[s.provider] || s.provider} · 仅网页外链</span>
             {s.external_url ? (
               <button className="ml-button sm ghost" onClick={() => void open('url', s.external_url!)}>
                 <ExternalLink />

@@ -338,13 +338,9 @@ export function TorrentDownloadDialog() {
             />
             {torrentFile ? (
               <div className="torrent-file-picked" onClick={(e) => e.stopPropagation()}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-                  <FileUp style={{ width: 16, height: 16, color: 'var(--ed-accent)', flexShrink: 0 }} />
-                  <strong style={{ fontSize: 12.5, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                    {torrentFile.name}
-                  </strong>
-                  <span className="badge mono">{formatBytes(torrentFile.size)}</span>
-                </div>
+                <FileUp size={16} />
+                <strong className="ellipsis" title={torrentFile.name}>{torrentFile.name}</strong>
+                <span className="badge mono">{formatBytes(torrentFile.size)}</span>
                 <button
                   type="button"
                   className="icon-btn-30"

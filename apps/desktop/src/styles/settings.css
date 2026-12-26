@@ -123,6 +123,12 @@
 .flat-row-info small {
   overflow-wrap: anywhere;
 }
+.cloud-account-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 80px 80px 54px;
+}
+.cloud-account-row .flat-row-info { min-width: 0; }
+.cloud-account-row > .badge { justify-content: center; }
 .engine-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
@@ -191,18 +197,22 @@
   align-items: center;
   padding: 10px 8px;
   border-bottom: 1px solid var(--line);
-  grid-template-columns: minmax(56px, 1fr) auto 65px 50px auto;
+  grid-template-columns: minmax(0, 1fr) 94px 65px 54px 132px;
   font-size: 12px;
 }
 .diagnostics > div:nth-child(odd) {
-  border-right: 1px solid var(--line);
+  box-shadow: inset -1px 0 var(--line);
 }
 .diagnostics .numeric {
   color: var(--sub);
   font-size: 11px;
 }
 .diagnostics .actions {
-  gap: 1px;
+  display: grid;
+  grid-template-columns: 52px 66px;
+  justify-content: end;
+  border-left: 1px solid var(--line);
+  gap: 4px;
 }
 .cloud-account-form {
   padding: 14px;
@@ -258,12 +268,12 @@
   white-space: pre-wrap;
   word-break: break-word;
 }
-@container body (width < 900px) {
+@container body (width < 980px) {
   .diagnostics {
     grid-template-columns: minmax(0, 1fr);
   }
   .diagnostics > div:nth-child(odd) {
-    border-right: 0;
+    box-shadow: none;
   }
 }
 @container preferences (width < 860px) {

@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { api } from '@/api/client';
 import { CloudDirectory } from '@/components/CloudDirectory';
@@ -59,6 +59,27 @@ async function openDirectory() {
   click('解析目录');
   await screen.findByText(share.title);
 }
+
+it('网盘目录中文件和文件夹共用列，长名称保留原文，缺失大小和时间仍占位', async () => {
+  const folder = '山野录音集 · 原始录音与采样素材（含完整说明文档）';
+  const file = '声音档案'.repeat(15) + '.flac';
+  vi.mocked(api.parseCloudShare).mockResolvedValue(page('0', [entry('a', folder, true), entry('b', file)]));
+  await openDirectory();
+  const [head, ...rows] = within(screen.getByRole('table', { name: '目录内容' })).getAllByRole('row');
+  expect(within(head).getAllByRole('columnheader').map((cell) => cell.textContent))
+    .toEqual(['文件名', '大小', '修改时间', '操作']);
+  expect(rows).toHaveLength(2);
+  rows.forEach((row, index) => {
+    const name = index === 0 ? folder : file;
+    const cells = within(row).getAllByRole('cell');
+    expect(within(cells[0]).getByTitle(name)).toHaveClass('ellipsis');
+    expect(cells.slice(1, 3).map((cell) => cell.textContent)).toEqual(['—', '—']);
+    expect(within(cells[3]).getByRole('button', { name: '下载 ' + name })).toBeEnabled();
+  });
+  fireEvent.click(screen.getByText(file));
+  expect(screen.getByRole('checkbox', { name: file })).toBeChecked();
+  expect(enqueue).not.toHaveBeenCalled();
+});
 
 it('目录排序可调整文件夹优先级，按体积过滤不丢失隐藏文件的勾选', async () => {
   const rows = [entry('a', '子目录', true), entry('b', '2.txt'), { ...entry('c', '10.txt'), size_bytes: 2097152 }];

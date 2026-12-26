@@ -12,7 +12,7 @@ import { FilterSelect, ResultToolbar, SortControl } from './ResultToolbar';
 
 const views = [['grid', '大封面网格', Grid2X2], ['compact', '紧凑网格', Grid3X3], ['list', '详细列表', List]] as const;
 export const resultColumns = [
-  ['source', '来源', 88, '来源'], ['size', '体积', 72, '体积升序'], ['seeds', '做种', 60, '做种数优先'],
+  ['source', '来源', 94, '来源'], ['size', '体积', 76, '体积升序'], ['seeds', '做种', 60, '做种数优先'],
   ['duration', '时长', 76, '时长'], ['rating', '评分', 60, '好评率优先'], ['date', '发布', 82, '最新发布'],
 ] as const;
 

@@ -8,6 +8,7 @@ import { filterText } from '@/utils/filterText';
 import { ListFilters } from './FilterSummary';
 import { useListOrder } from './ListOrder';
 import { FilterSelect, ListSearch, ResultToolbar } from './ResultToolbar';
+import { ResultField, ResultTable } from './ResultTable';
 import { inPeriod, inRange } from '@/utils/resourceOrder';
 import { copyText } from '@/utils/media';
 import { deleteViewCache } from '@/utils/viewCache';
@@ -263,7 +264,7 @@ export function CloudDirectory({
           <header className="list-entry stack">
             <div className="line wrap">
               <span className="badge">{folder.platform_label}</span>
-              <strong className="grow ellipsis">{folder.share_title}</strong>
+              <strong className="grow ellipsis" title={folder.share_title}>{folder.share_title}</strong>
               <button className="ml-button sm" onClick={favorite}>
                 <Bookmark />
                 收藏分享
@@ -372,42 +373,39 @@ export function CloudDirectory({
               ]} />
           </header>
           {!visible.length && <EmptyState title={folder.items.length ? '没有匹配的文件或文件夹' : '此目录为空'} />}
-          {visible.map((f) => (
-            <div className="line list-entry" key={f.id}>
-              {f.is_dir ? (
-                <>
-                  <input
-                    type="checkbox"
-                    aria-label={f.name}
-                    checked={selected.has(f.id)}
-                    disabled={resolving}
-                    onChange={() => toggle([f])}
-                  />
-                  <button className="grow line" disabled={resolving} onClick={() => visit(f.id)}>
-                    <Folder size={16} />
-                    {f.name}
-                  </button>
-                </>
-              ) : (
-                <label className="line grow">
-                  <input type="checkbox" checked={selected.has(f.id)} disabled={resolving} onChange={() => toggle([f])} />
-                  <File size={15} />
-                  {f.name}
-                </label>
-              )}
-              <small>{f.size_text}</small>
-              {f.updated_at && <small title={f.updated_at}>{f.updated_at.slice(0, 10)}</small>}
-              <button
-                className="icon-btn-30"
-                disabled={resolving}
-                onClick={() => void download([f])}
-                aria-label={'下载 ' + f.name}
-                title={f.is_dir ? '下载整个文件夹' : '下载文件'}
-              >
-                <Download />
-              </button>
-            </div>
-          ))}
+          {!!visible.length && (
+            <ResultTable embedded name="目录内容" title="文件名" fields={[['大小', 90], ['修改时间', 98]]} actions={64}>
+              {visible.map((f) => {
+                const check = <input type="checkbox" aria-label={f.name} checked={selected.has(f.id)}
+                  disabled={resolving} onChange={() => toggle([f])} />;
+                const name = <strong className="ellipsis" title={f.name}>{f.name}</strong>;
+                return (
+                  <div className="media-row" role="row" key={f.id} data-picked={selected.has(f.id)}>
+                    <div className="result-summary" role="cell">
+                      {f.is_dir ? (
+                        <>
+                          {check}
+                          <button className="grow line" disabled={resolving} onClick={() => visit(f.id)}>
+                            <Folder size={16} />{name}
+                          </button>
+                        </>
+                      ) : (
+                        <label className="line grow">{check}<File size={16} />{name}</label>
+                      )}
+                    </div>
+                    <ResultField>{f.size_text}</ResultField>
+                    <ResultField title={f.updated_at || undefined}>{f.updated_at?.slice(0, 10)}</ResultField>
+                    <div className="actions" role="cell">
+                      <button className="icon-btn-30" disabled={resolving} onClick={() => void download([f])}
+                        aria-label={'下载 ' + f.name} title={f.is_dir ? '下载整个文件夹' : '下载文件'}>
+                        <Download />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </ResultTable>
+          )}
         </section>
       )}
     </div>

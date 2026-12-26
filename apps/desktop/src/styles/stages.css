@@ -577,9 +577,6 @@ nav.inline-switch {
 .list-entry {
   padding: 14px 16px;
 }
-.directory .list-entry:is(div) {
-  transition: background-color var(--dur-fast) var(--ease);
-}
 .list-entry + .list-entry,
 .library-item + .library-item,
 .track-folder {
@@ -651,15 +648,11 @@ nav.inline-switch {
   overflow: hidden;
   background: var(--l3);
 }
-.meta-block,
-.resource-title {
+.meta-block {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 12px;
   min-width: 0;
-}
-.meta-block {
-  align-items: flex-start;
 }
 .detail-art {
   width: 80px;
@@ -678,74 +671,11 @@ nav.inline-switch {
   color: var(--sub);
   font-size: 12px;
 }
-.torrent-list {
-  container: torrents / inline-size;
-  overflow: hidden;
-}
-.dense-torrent-row,
-.torrent-heading {
-  display: grid;
-  align-items: center;
-  gap: 12px;
-  padding: 12px 14px;
-  font-size: 12px;
-  text-align: left;
-  grid-template-columns: minmax(0, 1fr) 80px 80px 60px 54px 66px;
-}
-.torrent-heading {
-  height: 46px;
-  color: var(--sub);
-}
-.dense-torrent-row {
-  position: relative;
-  border-top: 1px solid var(--line);
-  transition: background-color var(--dur-instant) var(--ease), box-shadow var(--dur-fast) var(--ease);
-}
-.dense-torrent-row::before {
-  content: '';
-  position: absolute;
-  left: 4px;
-  top: 8px;
-  bottom: 8px;
-  width: 3px;
-  border-radius: var(--pill);
-  background: var(--accent);
-  opacity: 0;
-  transform: scaleY(0.4);
-  transition: opacity var(--dur-fast) var(--ease), transform var(--dur-normal) var(--ease);
-}
-.torrent-list .dense-torrent-row[aria-selected] {
-  cursor: pointer;
-}
-.dense-torrent-row:focus-visible {
-  outline: none;
-  box-shadow: inset 0 0 0 2px var(--accent);
-}
-.dense-torrent-row:hover,
-.resource-row:hover,
-.directory .list-entry:is(div):hover {
-  background: var(--hover);
-}
-.dense-torrent-row[aria-selected='true'] {
-  background: var(--selection-surface);
-}
-.dense-torrent-row[aria-selected='true']::before {
-  opacity: 1;
-  transform: scaleY(1);
-}
-.dense-torrent-row strong {
-  font-size: 13px;
-}
 .row-cover {
   width: 40px;
   aspect-ratio: 2/3;
   border-radius: 5px;
   flex: none;
-}
-.row-tags {
-  display: flex;
-  overflow: hidden;
-  gap: 5px;
 }
 .mini-tag {
   display: inline-block;
@@ -761,7 +691,6 @@ nav.inline-switch {
   border-radius: 4px;
   color: var(--sub);
 }
-.row-tags .mini-tag:first-child,
 .resource-icon {
   color: var(--accent-text);
   background: var(--active);
@@ -771,41 +700,6 @@ nav.inline-switch {
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
-}
-.condensed-meta {
-  display: none;
-}
-.dense-torrent-row.compact {
-  grid-template-columns: minmax(0, 1fr) auto;
-  padding-inline: 0;
-}
-.dense-torrent-row.compact > :not(.actions, .resource-title) {
-  display: none;
-}
-.dense-torrent-row.compact .condensed-meta {
-  display: block;
-}
-@container torrents (width < 705px) {
-  :is(.torrent-heading, .dense-torrent-row) {
-    grid-template-columns: minmax(0, 1fr) 70px 58px 66px;
-    gap: 6px;
-  }
-  :is(.torrent-heading, .dense-torrent-row) > :is(:nth-child(2), :nth-child(5)) {
-    display: none;
-  }
-}
-@container torrents (width < 500px) {
-  .torrent-heading,
-  .dense-torrent-row > :not(.actions, .resource-title) {
-    display: none;
-  }
-  .dense-torrent-row {
-    grid-template-columns: minmax(0, 1fr) auto;
-    padding: 10px;
-  }
-  .condensed-meta {
-    display: block;
-  }
 }
 .poster-grid,
 .audio-grid,
@@ -918,6 +812,8 @@ nav.inline-switch {
   transform: rotate(90deg);
 }
 .track-folder label {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr) 76px;
   padding: 10px 0 0 20px;
   color: var(--sub);
   font-size: 12px;
@@ -925,6 +821,12 @@ nav.inline-switch {
 .track-folder button {
   text-align: left;
 }
+.track-folder .numeric, .episode-list .numeric {
+  flex: none;
+  text-align: right;
+  white-space: nowrap;
+}
+.track-folder > .line svg { flex: none; }
 @container body (width < 490px) {
   .poster-grid,
   .audio-grid {
@@ -1023,23 +925,20 @@ nav.inline-switch {
   overflow: auto;
 }
 .episode-list label {
+  display: grid;
+  grid-template-columns: 18px 36px minmax(0, 1fr) 64px;
   padding: 6px 0;
   font-size: 12px;
 }
-.directory .line {
+.directory header .line {
   overflow-wrap: anywhere;
 }
+.directory .media-row .result-summary { gap: 9px; }
+.directory .media-row .result-summary strong { font-size: 13px; font-weight: 500; }
+.directory .result-labels { border-top: 1px solid var(--line); }
+.directory .media-row .result-summary button:hover { color: var(--accent-text); }
 .library-item {
   padding: 12px 0;
-}
-.resource-list {
-  overflow: hidden;
-}
-.resource-row {
-  display: grid;
-  grid-template-columns: 36px minmax(0, 1fr) minmax(70px, 14%) 84px auto;
-  align-items: center;
-  gap: 14px;
 }
 .resource-icon {
   display: grid;
@@ -1047,32 +946,6 @@ nav.inline-switch {
   width: 36px;
   height: 36px;
   border-radius: 8px;
-}
-.resource-row .actions {
-  justify-content: flex-end;
-}
-@container body (width < 710px) {
-  .resource-row {
-    gap: 8px;
-    padding: 12px;
-    grid-template-columns: 32px minmax(0, 1fr) minmax(62px, 14%) 80px auto;
-  }
-  .resource-row .resource-icon {
-    width: 32px;
-    height: 32px;
-  }
-}
-@container body (width < 580px) {
-  .resource-row {
-    grid-template-columns: minmax(0, 1fr) auto;
-    gap: 6px;
-  }
-  .resource-row .resource-icon {
-    display: none;
-  }
-  .resource-row .stack-xs:nth-of-type(2) {
-    flex-direction: row;
-  }
 }
 @container body (width < 810px) {
   .stream-grid {

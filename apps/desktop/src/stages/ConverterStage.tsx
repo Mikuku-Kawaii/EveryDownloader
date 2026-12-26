@@ -101,6 +101,7 @@ const statusLabels: Record<string, string> = {
   queued: '排队中',
   resolving: '准备中',
   downloading: '转换中',
+  paused: '已暂停',
   postprocessing: '整理输出',
   completed: '已完成',
   failed: '失败',
@@ -565,37 +566,39 @@ export function ConverterStage({ active = true }: { active?: boolean }) {
                 </div>
                 {convertTasks.slice(0, 6).map((task) => (
                   <div className="converter-task-row" key={task.id}>
-                    <div className="line">
-                      <span className="badge">{task.engine_badge}</span>
+                    <div className="task-line">
+                      <span className="badge" title={task.engine_badge}>{task.engine_badge}</span>
                       <strong className="ellipsis grow" title={task.title}>
                         {task.title}
                       </strong>
                       <small className="numeric">
                         {statusLabels[task.status] || task.status} · {+task.progress.toFixed(1)}%
                       </small>
-                      {task.save_path && (
+                      <div className="task-actions">
+                        {task.save_path && (
+                          <button
+                            type="button"
+                            className="icon-btn-30"
+                            title="打开输出目录"
+                            aria-label={`打开 ${task.title} 输出目录`}
+                            onClick={() => void systemOpen('path', task.save_path!)}
+                          >
+                            <FolderOpen />
+                          </button>
+                        )}
                         <button
                           type="button"
                           className="icon-btn-30"
-                          title="打开输出目录"
-                          aria-label={`打开 ${task.title} 输出目录`}
-                          onClick={() => void systemOpen('path', task.save_path!)}
+                          title="移除任务"
+                          aria-label={`移除 ${task.title}`}
+                          onClick={() => void deleteTask(task.id)}
                         >
-                          <FolderOpen />
+                          <Trash2 />
                         </button>
-                      )}
-                      <button
-                        type="button"
-                        className="icon-btn-30"
-                        title="移除任务"
-                        aria-label={`移除 ${task.title}`}
-                        onClick={() => void deleteTask(task.id)}
-                      >
-                        <Trash2 />
-                      </button>
+                      </div>
                     </div>
                     <ProgressBar value={task.progress} />
-                    {task.detail_text && <small className="settings-hint">{task.detail_text}</small>}
+                    {task.detail_text && <small className="settings-hint ellipsis" title={task.detail_text}>{task.detail_text}</small>}
                     {task.status === 'failed' && task.error_message && (
                       <small className="settings-error">{task.error_message}</small>
                     )}
@@ -801,8 +804,8 @@ export function ConverterStage({ active = true }: { active?: boolean }) {
                   }}
                 />
                 <span className="stack-xs grow" style={{ minWidth: 0 }}>
-                  <strong className="ellipsis">{task.title}</strong>
-                  <small className="ellipsis settings-hint">{path}</small>
+                  <strong className="ellipsis" title={task.title}>{task.title}</strong>
+                  <small className="ellipsis settings-hint" title={path}>{path}</small>
                 </span>
               </label>
             );

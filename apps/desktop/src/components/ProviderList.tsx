@@ -109,7 +109,7 @@ export function ProviderList({ compact = false }: { compact?: boolean }) {
         <div className={compact ? 'provider-grid' : 'ed-card diagnostics'}>
           {items.map((p) => (
             <div key={p.id} data-status={p.status} title={p.message || name(p)}>
-              <span className="ellipsis">{name(p)}</span>
+              <span className="ellipsis" title={name(p)}>{name(p)}</span>
               {!compact && <SourceHealthPill status={p.status} message={p.message} />}
               <span className="numeric">{p.latency_ms == null ? '—' : p.latency_ms + ' ms'}</span>
               {!compact && (

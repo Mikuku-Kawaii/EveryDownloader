@@ -6,10 +6,12 @@ import { useAppStore } from '@/store/useAppStore';
 import { useExplorer } from '@/store/explorer';
 import { accessLabel, copyText, downloadMedia, findDownloadableAudio, isDownloadableMedia, mediaLink } from '@/utils/media';
 import { ascending, itemKey, yearOf, type OrderedResults } from '@/utils/resourceOrder';
+import { formatDateTime } from '@/utils/format';
 import { SOURCE_NAMES } from '@/utils/useMediaSearch';
 import { chooseSort, columnsFor, gridStyle, useBrowse } from './BrowseTools';
 import { applyFilters } from './FilterSummary';
 import { CoverImage } from './CoverImage';
+import { ResultField, resultLayout, ResultTable } from './ResultTable';
 import { openContextMenu } from './ui/ContextMenu';
 
 type ResultStage = 'anime' | 'movie' | 'audio' | 'asmr' | 'podcasts';
@@ -62,24 +64,26 @@ function Credits({ item }: { item: MediaItem }) {
 
 function valuesFor(item: MediaItem): Record<string, string> {
   const m = item.metadata;
+  const rating = Number(m.rating || m.tmdb_rating);
   return {
     source: SOURCE_NAMES[item.provider] || item.provider,
     size: item.size_text || '—',
     seeds: item.seeders == null ? '—' : '↑ ' + item.seeders,
     date: item.published_at?.slice(0, 10) || '—',
     duration: m.duration_text || '—',
-    rating: m.rating || m.tmdb_rating ? '★ ' + (m.rating || m.tmdb_rating) : '—',
+    rating: rating ? '★ ' + Math.round(rating * 100) / 100 : '—',
   };
 }
 
-function Result({ stage, selected, onSelect, item, versions, grid }: Omit<Props, 'data'> & {
-  item: MediaItem; versions?: MediaItem[]; grid: boolean;
+function Result({ stage, selected, onSelect, item, versions, grid, columns, episode }: Omit<Props, 'data'> & {
+  item: MediaItem; versions?: MediaItem[]; grid: boolean; columns: ReturnType<typeof columnsFor>;
+  episode?: boolean;
 }) {
-  const view = useExplorer((s) => s.sections[stage].view);
   const [expanded, setExpanded] = useState(false);
   const video = stage === 'movie' || stage === 'anime';
   const m = item.metadata;
   const fields = valuesFor(item);
+  if (episode && m.subgroup) fields.source = m.subgroup;
   const label = accessLabel(item);
   const link = mediaLink(item);
   const external = !video && !isDownloadableMedia(item);
@@ -89,16 +93,20 @@ function Result({ stage, selected, onSelect, item, versions, grid }: Omit<Props,
   const copyLabel = link.startsWith('magnet:') ? '复制磁链' : '复制链接';
   const open = !!versions && expanded;
   const formats = [...new Set([...item.quality_tags, ...m.formats || []])].filter(Boolean);
+  const year = stage === 'movie' ? yearOf(item) : undefined;
+  const description = [...new Set([
+    !grid && year, !episode && (m.subgroup || m.artist || item.subtitle), ...formats.slice(0, 4),
+  ].filter(Boolean))].join(' · ');
   const caption = <div className="result-caption">
-    <strong title={item.title} className="clamp">{item.title}</strong>
+    <strong title={item.title} className={grid ? 'clamp' : 'ellipsis'}>{item.title}</strong>
     {stage === 'asmr' ? <Credits item={item} /> :
-      <small className="ellipsis">{[m.subgroup || m.artist || item.subtitle, ...formats.slice(0, 4)].filter(Boolean).join(' · ')}</small>}
+      <small className="ellipsis" title={description}>{description}</small>}
     {stage === 'asmr' && <small className="result-spec">
       {[...formats.filter((v) => v !== 'LRC'), m.has_lrc && '含字幕',
         m.sales != null && '销量 ' + m.sales.toLocaleString('zh-CN'), m.rating_count != null && m.rating_count + ' 人评价']
         .filter(Boolean).join(' · ')}
     </small>}
-    {stage === 'movie' && (m.rating || yearOf(item)) && <small>{[yearOf(item), m.rating && fields.rating].filter(Boolean).join(' · ')}</small>}
+    {grid && stage === 'movie' && (m.rating || year) && <small>{[year, m.rating && fields.rating].filter(Boolean).join(' · ')}</small>}
     {grid && <small>{[fields.source, item.size_text, stage === 'asmr' && m.rating && fields.rating,
       item.seeders != null && fields.seeds, item.published_at?.slice(0, 10)].filter(Boolean).join(' · ')}</small>}
     {versions && <button className="version-trigger" aria-expanded={expanded}
@@ -108,7 +116,7 @@ function Result({ stage, selected, onSelect, item, versions, grid }: Omit<Props,
   </div>;
   return <>
     <article role={grid ? undefined : 'row'} tabIndex={0}
-      className={grid ? 'ed-card media-tile result-tile' : 'result-row'}
+      className={grid ? 'ed-card media-tile result-tile' : 'media-row'}
       data-picked={selected === itemKey(item) || (stage === 'asmr' && selected && selected === m.rj_code)}
       data-interactive={!!onSelect} onClick={choose} onKeyDown={(e) => {
         if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
@@ -125,15 +133,19 @@ function Result({ stage, selected, onSelect, item, versions, grid }: Omit<Props,
         { label: '复制标题', onClick: () => void copyText(item.title) },
       ])}>
       <div className="result-summary" role={grid ? undefined : 'cell'}>
-        <div className={grid ? 'tile-art' : 'row-cover'}>
+        {!episode && <div className={grid ? 'tile-art' : 'row-cover'}>
           <CoverImage src={item.cover_url} alt={item.title} kind={video ? stage : stage === 'asmr' ? 'asmr' : 'audio'} withScrim={false} />
           {grid && <span className="overlay-label">{m.rj_code || fields.source}</span>}
           {grid && m.duration_text && <span className="overlay-label bottom numeric">{m.duration_text}</span>}
-        </div>
+        </div>}
         {caption}
       </div>
-      {!grid && columnsFor(stage).filter(([id]) => !view.hidden?.includes(id)).map(([id]) =>
-        <span key={id} role="cell" className={'result-field ellipsis ' + id} title={fields[id]}>{fields[id]}</span>)}
+      {!grid && columns.map(([id]) => (
+        <ResultField key={id} field={episode && id === 'source' ? 'subgroup' : id}
+          title={episode && id === 'date' ? formatDateTime(item.published_at) : undefined}>
+          {fields[id]}
+        </ResultField>
+      ))}
       <div className="actions" role={grid ? undefined : 'cell'} onClick={(e) => e.stopPropagation()}>
         {!video && external && <small>仅外链</small>}
         {video ? <>
@@ -145,37 +157,48 @@ function Result({ stage, selected, onSelect, item, versions, grid }: Omit<Props,
       </div>
     </article>
     {open && <div className="version-list" role={grid ? undefined : 'rowgroup'}>
-      {versions.slice(grid ? 0 : 1).map((v) => <Result key={itemKey(v)} stage={stage} item={v} selected={selected} onSelect={onSelect} grid={false} />)}
+      {versions.slice(grid ? 0 : 1).map((v) => <Result key={itemKey(v)} stage={stage} item={v}
+        selected={selected} onSelect={onSelect} grid={false} columns={columns} />)}
     </div>}
   </>;
 }
 
 /** 网格、表格和展开的版本行均保留实际来源、下载参数及详情入口。 */
+export function EpisodeResults({ items }: { items: MediaItem[] }) {
+  const columns = columnsFor('anime');
+  return (
+    <ResultTable name="分集资源" title="标题与发行版本" actions={88}
+      fields={columns.map(([id, label, width]) => [id === 'source' ? '字幕组' : label, width])}>
+      {items.map((item) => (
+        <Result key={itemKey(item)} stage="anime" item={item} grid={false} episode columns={columns} />
+      ))}
+    </ResultTable>
+  );
+}
+
 export function MediaResults(props: Props) {
   const { stage, data } = props;
   const { view, compare: { filters, reverse } } = useBrowse(stage);
   const sort = 'sort' in filters ? filters.sort : '';
   const grid = view.layout !== 'list';
   const columns = columnsFor(stage).filter(([id]) => !view.hidden?.includes(id));
-  const size = (key: string, width: number) => Number(view.columns?.[key]) || width;
-  const tracks = columns.map(([id, , width]) => size(id, width) + 'px');
-  const actions = stage === 'movie' || stage === 'anime' ? 72 : 116;
-  const style = { ...gridStyle(view), '--result-cols': ['minmax(180px, 1fr)', ...tracks, actions + 'px'].join(' '),
-    '--row-min': 220 + actions + columns.reduce((a, [id, , w]) => a + size(id, w) + 10, 0) + 'px' };
+  const widths = columns.map(([id, , width]) => Number(view.columns?.[id]) || width);
+  const actions = stage === 'movie' || stage === 'anime' ? 88 : 116;
+  const style = { ...gridStyle(view), ...resultLayout(widths, actions) };
   return <div role={grid ? undefined : 'table'} aria-label="资源结果" style={style}
     className={grid ? 'browse-grid audio-grid layout-' + view.layout : 'ed-card result-table'}>
-    {!grid && <div role="row" className="result-row result-labels">
+    {!grid && <div role="row" className="media-row result-labels">
       {([['title', '作品与版本', 0, '标题升序'], ...columns] as const).map(([id, label, , key]) => {
         const field = stage === 'anime' && id === 'size' ? '文件体积升序'
           : stage === 'movie' && id === 'rating' ? '评分'
           : id !== 'date' ? key : stage === 'anime' ? '最新发布时间' : ['asmr', 'podcasts'].includes(stage) ? '最新上架' : '最新发布';
         const asc = ascending(field) !== reverse;
-        return <button key={id} role="columnheader" aria-sort={sort !== field ? 'none' : asc ? 'ascending' : 'descending'}
+        return <button key={id} role="columnheader" data-field={id} aria-sort={sort !== field ? 'none' : asc ? 'ascending' : 'descending'}
           onClick={() => chooseSort(stage, field)}>{label}{sort === field && (asc ? <ArrowUp /> : <ArrowDown />)}</button>;
       })}
       <span role="columnheader">操作</span>
     </div>}
     {data.items.map((item) => <Result key={itemKey(item)} stage={stage} selected={props.selected} onSelect={props.onSelect}
-      item={item} versions={data.versions.get(itemKey(item))} grid={grid} />)}
+      item={item} versions={data.versions.get(itemKey(item))} grid={grid} columns={columns} />)}
   </div>;
 }

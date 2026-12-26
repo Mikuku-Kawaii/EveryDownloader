@@ -3,6 +3,7 @@ import { loadBangumiWeek } from '@/api/client';
 import { CoverImage } from '@/components/CoverImage';
 import { AnimeDetails, RssList, prefetchBangumiDetail } from '@/components/AnimeDetails';
 import { BrowseTools, gridStyle, useBrowse } from '@/components/BrowseTools';
+import { ResultField, ResultTable } from '@/components/ResultTable';
 import { MediaResults } from '@/components/MediaResults';
 import { permittedSources } from '@/utils/resourceOrder';
 import { changeOption, FilterPopoverButton } from '@/components/FilterPopover';
@@ -129,6 +130,60 @@ export function AnimeStage({ active = true }: { active?: boolean }) {
       </section>
     );
   }
+
+  function renderCard(card: BangumiCard) {
+    const source = week.data?.source;
+    const origin = source === 'bangumi' ? 'Bangumi' : 'Mikan';
+    const events = {
+      onMouseEnter: () => {
+        window.clearTimeout(hoverTimer.current);
+        hoverTimer.current = window.setTimeout(() => prefetchBangumiDetail(card.bangumi_id, source), 120);
+      },
+      onMouseLeave: () => window.clearTimeout(hoverTimer.current),
+      onPointerDown: () => {
+        window.clearTimeout(hoverTimer.current);
+        prefetchBangumiDetail(card.bangumi_id, source);
+      },
+      onClick: () => openDetail(card, source),
+      onContextMenu: (e: React.MouseEvent) => openContextMenu(e, [
+        { label: '查看字幕组与分集', onClick: () => openDetail(card, source) },
+        { label: '复制番剧标题', onClick: () => void copyText(card.title) },
+      ]),
+    };
+    const cover = <CoverImage alt={card.title} src={card.cover_url} kind="anime" withScrim={false} />;
+    const title = <strong className="ellipsis" title={card.title}>{card.title}</strong>;
+    if (wallView.layout === 'list') {
+      return (
+        <article key={card.bangumi_id} className="media-row" role="row" data-interactive="true" {...events}>
+          <div className="result-summary" role="cell">
+            <span className="row-cover">{cover}</span>
+            <div className="result-caption">
+              {title}
+              <small>{origin}{card.updated_today && <span className="success-text"> · 今日更新</span>}</small>
+            </div>
+          </div>
+          <ResultField>{card.day_label}</ResultField>
+          <ResultField>{card.update_text}</ResultField>
+          <div className="actions" role="cell">
+            <button className="ml-button sm" aria-label={'查看分集 ' + card.title}>查看分集</button>
+          </div>
+        </article>
+      );
+    }
+    return (
+      <button className="ed-card media-tile" key={card.bangumi_id} aria-pressed={card.bangumi_id === selected} {...events}>
+        <span className="tile-art">
+          {cover}
+          <span className="overlay-label">{origin}</span>
+          {card.updated_today && <span className="overlay-label bottom">今日更新</span>}
+        </span>
+        <span className="tile-caption">
+          {title}
+          <small className="ellipsis">{card.day_label} · {card.update_text}</small>
+        </span>
+      </button>
+    );
+  }
   return (
     <section className="workbench">
       <div className="stage-toolbar anime-tools">
@@ -214,48 +269,13 @@ export function AnimeStage({ active = true }: { active?: boolean }) {
             <GridSkeleton anime />
           ) : !cards.length ? (
             <EmptyState title="暂无匹配的番剧" action={{ label: '搜索种子', onClick: () => setMode('seeds') }} />
+          ) : wallView.layout === 'list' ? (
+            <ResultTable name="番剧放送" title="番剧" fields={[['放送日', 86], ['更新进度', 134]]} actions={108}>
+              {cards.map(renderCard)}
+            </ResultTable>
           ) : (
             <div className={'poster-grid browse-grid layout-' + wallView.layout} style={gridStyle(wallView)}>
-              {cards.map((card) => (
-                <button
-                  className="ed-card media-tile"
-                  key={card.bangumi_id}
-                  aria-pressed={card.bangumi_id === selected}
-                  onMouseEnter={() => {
-                    window.clearTimeout(hoverTimer.current);
-                    hoverTimer.current = window.setTimeout(
-                      () => prefetchBangumiDetail(card.bangumi_id, week.data?.source),
-                      120,
-                    );
-                  }}
-                  onMouseLeave={() => window.clearTimeout(hoverTimer.current)}
-                  onPointerDown={() => {
-                    window.clearTimeout(hoverTimer.current);
-                    prefetchBangumiDetail(card.bangumi_id, week.data?.source);
-                  }}
-                  onClick={() => openDetail(card, week.data?.source)}
-                  onContextMenu={(e) =>
-                    openContextMenu(e, [
-                      { label: '查看字幕组与分集', onClick: () => openDetail(card, week.data?.source) },
-                      { label: '复制番剧标题', onClick: () => void copyText(card.title) },
-                    ])
-                  }
-                >
-                  <span className="tile-art">
-                    <CoverImage alt={card.title} src={card.cover_url} kind="anime" withScrim={false} />
-                    <span className="overlay-label">{week.data?.source === 'bangumi' ? 'Bangumi' : 'Mikan'}</span>
-                    {card.updated_today && <span className="overlay-label bottom">今日更新</span>}
-                  </span>
-                  <span className="tile-caption">
-                    <strong className="ellipsis" title={card.title}>
-                      {card.title}
-                    </strong>
-                    <small className="ellipsis">
-                      {card.day_label} · {card.update_text}
-                    </small>
-                  </span>
-                </button>
-              ))}
+              {cards.map(renderCard)}
             </div>
           )}
         </div>

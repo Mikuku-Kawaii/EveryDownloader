@@ -11,7 +11,7 @@ const initial = useAppStore.getInitialState();
 const sampleUpdate = {
   ok: true,
   status: 'available' as const,
-  current_version: '1.1.3',
+  current_version: '1.1.4',
   latest_version: '1.2.0',
   update_available: true,
   repo: 'Mikuku-Kawaii/EveryDownloader',
@@ -68,7 +68,7 @@ describe('自动更新二级弹窗与分段控制器', () => {
     expect(checkSpy).toHaveBeenCalledWith(false);
     const dialog = await screen.findByRole('dialog', { name: '发现新版本' });
     expect(dialog).toHaveAttribute('open');
-    expect(within(dialog).getByText('v1.1.3')).toBeVisible();
+    expect(within(dialog).getByText('v1.1.4')).toBeVisible();
     expect(within(dialog).getByText('v1.2.0')).toBeVisible();
     expect(within(dialog).getByText('本次更新')).toBeVisible();
     expect(within(dialog).getByText('新增自动更新二级弹窗')).toBeVisible();

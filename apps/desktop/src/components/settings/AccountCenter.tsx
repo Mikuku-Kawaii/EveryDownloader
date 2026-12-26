@@ -115,10 +115,10 @@ export function AccountCenter() {
               .filter((a) => a.platform === key)
               .map((a) => (
                 <div key={a.id}>
-                  <div className="flat-row">
+                  <div className="flat-row cloud-account-row">
                     <div className="flat-row-info grow">
-                      <strong>{a.name}</strong>
-                      <small>{a.credential_preview}</small>
+                      <strong className="ellipsis" title={a.name}>{a.name}</strong>
+                      <small className="ellipsis">{a.credential_preview}</small>
                     </div>
                     <button disabled={busy} className="ml-button sm" onClick={() => void manage(a.id, 'test')}>
                       测试连通

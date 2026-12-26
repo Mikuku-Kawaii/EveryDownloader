@@ -176,8 +176,8 @@ function Tree({ detail }: { detail: AsmrWorkDetail }) {
                     }}
                   >
                     <ChevronRight size={14} />
-                    <strong className="grow">{g.label}</strong>
-                    <small>
+                    <strong className="grow ellipsis" title={g.label}>{g.label}</strong>
+                    <small className="numeric">
                       {count}/{names.length} · {formatBytes(g.size_bytes)}
                     </small>
                   </button>

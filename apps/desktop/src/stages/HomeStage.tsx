@@ -21,6 +21,7 @@ import { api, ApiError, loadBangumiWeek } from '@/api/client';
 import { CoverImage, type CoverKind } from '@/components/CoverImage';
 import { prefetchBangumiDetail } from '@/components/AnimeDetails';
 import { ProviderList } from '@/components/ProviderList';
+import { ResultField, ResultTable } from '@/components/ResultTable';
 import { InlineAlert } from '@/components/ui/InlineAlert';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { useAppStore } from '@/store/useAppStore';
@@ -133,10 +134,12 @@ function ResultRow({ item }: { item: MediaItem | CloudResourceHit }) {
   const act = () =>
     cloud ? open() : externalAudio && media ? findDownloadableAudio(media) : media ? downloadMedia(media) : undefined;
   const link = cloud ? cloud.url : media ? mediaLink(media) : '';
-  const tag = cloud ? cloud.tag : media?.quality_tags[0] || media?.metadata.formats?.[0];
+  const origin = cloud ? cloud.platformLabel : media && (SOURCE_NAMES[media.provider] || media.provider);
+  const description = cloud ? '' : [media?.subtitle, media?.quality_tags[0] || media?.metadata.formats?.[0]].filter(Boolean).join(' · ');
   return (
-    <div
-      className="result-row"
+    <article
+      className="media-row"
+      role="row"
       onContextMenu={(e) =>
         openContextMenu(e, [
           { label: '查看详情', onClick: open },
@@ -146,31 +149,24 @@ function ResultRow({ item }: { item: MediaItem | CloudResourceHit }) {
         ])
       }
     >
-      <span className="result-cover">
-        <CoverImage
-          alt={item.title}
-          src={item.cover_url}
-          kind={resolveCoverKind(cloud, media)}
-          withScrim={false}
-        />
-      </span>
-      <button className="stack-xs grow" onClick={open}>
-        <strong className="ellipsis">{item.title}</strong>
-        <span className="line">
-          <span className="mini-tag">
-            {cloud ? cloud.platformLabel : media ? SOURCE_NAMES[media.provider] || media.provider : ''}
-          </span>
-          {tag && <span className="mini-tag">{tag}</span>}
-          {!cloud && media && (
-            <small className="ellipsis">{[media.subtitle, media.size_text].filter(Boolean).join(' · ')}</small>
-          )}
+      <div role="cell" className="result-summary">
+        <span className="row-cover">
+          <CoverImage alt={item.title} src={item.cover_url} kind={resolveCoverKind(cloud, media)} withScrim={false} />
         </span>
-      </button>
-      <button className="ml-button sm" onClick={act}>
-        {label === '下载' && <Download />}
-        {label}
-      </button>
-    </div>
+        <button className="result-caption" onClick={open}>
+          <strong className="ellipsis" title={item.title}>{item.title}</strong>
+          <small className="ellipsis" title={description}>{description}</small>
+        </button>
+      </div>
+      <ResultField>{origin}</ResultField>
+      <ResultField>{cloud ? cloud.tag : media?.size_text}</ResultField>
+      <div className="actions" role="cell">
+        <button className="ml-button sm" onClick={act}>
+          {label === '下载' && <Download />}
+          {label}
+        </button>
+      </div>
+    </article>
   );
 }
 
@@ -219,11 +215,12 @@ function Results({ active, query }: { active: boolean; query: string }) {
                   <ChevronRight />
                 </button>
               </header>
-              <div className="ed-card">
+              <ResultTable name={title} title="标题" actions={116}
+                fields={key === 'public_library' ? [['平台', 94], ['信息', 76]] : [['来源', 94], ['体积', 76]]}>
                 {items.slice(0, 4).map((item) => (
                   <ResultRow key={item.id} item={item} />
                 ))}
-              </div>
+              </ResultTable>
             </section>
           );
         })}
@@ -388,7 +385,7 @@ export function HomeStage({ active }: { active: boolean }) {
               >
                 <Rss size={15} />
                 <span>
-                  <strong className="ellipsis">{sub.title}</strong>
+                  <strong className="ellipsis" title={sub.title}>{sub.title}</strong>
                   <span className="ellipsis">
                     {sub.latest_episode} · {sub.status_text}
                   </span>
@@ -403,8 +400,8 @@ export function HomeStage({ active }: { active: boolean }) {
             >
               <Download size={15} />
               <span>
-                <strong className="ellipsis">{task.title}</strong>
-                <span>
+                <strong className="ellipsis" title={task.title}>{task.title}</strong>
+                <span className="ellipsis">
                   {task.engine_badge} · {formatDateTime(task.updated_at)}
                 </span>
               </span>

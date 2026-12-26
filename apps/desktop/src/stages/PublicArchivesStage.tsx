@@ -7,6 +7,7 @@ import { FilterPopoverButton } from '@/components/FilterPopover';
 import { FilterSummary, ListFilters } from '@/components/FilterSummary';
 import { useListOrder } from '@/components/ListOrder';
 import { ListSearch } from '@/components/ResultToolbar';
+import { ResultField, ResultTable } from '@/components/ResultTable';
 import { filterText } from '@/utils/filterText';
 import { Refresh, SourcePicker } from '@/components/MediaTools';
 import { RowsSkeleton } from '@/components/Skeleton';
@@ -149,7 +150,7 @@ function Library({ active, close, drawer }: { active: boolean; close: () => void
   );
 }
 
-function ResourceRow({ hit }: { hit: CloudResourceHit }) {
+function ResourceRow({ hit, list = false }: { hit: CloudResourceHit; list?: boolean }) {
   const group = groupFor(hit.platform);
   const Icon = group.icon;
   const format = hit.url
@@ -185,9 +186,21 @@ function ResourceRow({ hit }: { hit: CloudResourceHit }) {
       'favorites',
     );
   const label = quick ? '直链下载' : '解析目录';
+  const platform = hit.platform_label || platformNames[hit.platform] || hit.platform;
+  const updated = hit.updated_at?.slice(0, 10);
+  const info = [hit.category || group.label, size, format, !list && updated].filter(Boolean).join(' · ');
+  const status = (
+    <span className="stack-xs">
+      {hit.validity === 'valid' ? <small className="success-text">● 有效</small>
+        : hit.validity === 'invalid' ? <small className="danger-text">已失效</small> : list && <small>待验证</small>}
+      {hit.passcode && <small className="ellipsis warning-text" title={hit.passcode}>提取码 {hit.passcode}</small>}
+      {direct && hit.platform === 'modelscope' && <small className="success-text">国内直连</small>}
+    </span>
+  );
   return (
     <article
-      className="resource-row list-entry"
+      className={list ? 'media-row' : 'resource-row list-entry'}
+      role={list ? 'row' : undefined}
       onContextMenu={(e) =>
         openContextMenu(e, [
           { label, onClick: act },
@@ -197,26 +210,24 @@ function ResourceRow({ hit }: { hit: CloudResourceHit }) {
         ])
       }
     >
-      <span className="resource-icon">
-        <Icon size={18} />
-      </span>
-      <div className="grow stack-xs">
-        <strong className="ellipsis" title={hit.title}>
-          {hit.title}
-        </strong>
-        <small className="ellipsis">
-          {[hit.category || group.label, size, format, hit.updated_at?.slice(0, 10)].filter(Boolean).join(' · ')}
-        </small>
+      <div className={list ? 'result-summary' : 'stack-sm'} role={list ? 'cell' : undefined}>
+        <span className={list ? 'resource-icon row-cover' : 'resource-icon'}><Icon size={18} /></span>
+        <div className={list ? 'result-caption' : 'stack-xs'}>
+          <strong className="ellipsis" title={hit.title}>{hit.title}</strong>
+          <small className="ellipsis" title={info}>{info}</small>
+        </div>
       </div>
-      <span className="mini-tag">{hit.platform_label || platformNames[hit.platform] || hit.platform}</span>
-      <div className="stack-xs">
-        {hit.validity === 'valid' && <small className="success-text">● 有效</small>}
-        {hit.validity === 'invalid' && <small className="danger-text">已失效</small>}
-        {hit.passcode && <small className="warning-text">提取码 {hit.passcode}</small>}
-        {direct && hit.platform === 'modelscope' && <small className="success-text">国内直连</small>}
-      </div>
-      <div className="actions">
-        <button className="icon-btn-30" aria-label={'收藏 ' + hit.title} onClick={favorite}>
+      {list ? (
+        <>
+          <ResultField>{platform}</ResultField>
+          <ResultField>{status}</ResultField>
+          <ResultField title={hit.updated_at || undefined}>{updated}</ResultField>
+        </>
+      ) : (
+        <><span className="mini-tag">{platform}</span>{status}</>
+      )}
+      <div className="actions" role={list ? 'cell' : undefined}>
+        <button className="icon-btn-30" aria-label={'收藏 ' + hit.title} title="收藏" onClick={favorite}>
           <Star />
         </button>
         <button className="ml-button sm" onClick={act}>
@@ -304,9 +315,12 @@ export function PublicArchivesStage({ active = true }: { active?: boolean }) {
             <RowsSkeleton />
           ) : !items.length ? (
             <EmptyState title="未找到资源" description="可在顶栏搜索项目、作品或作者。" />
+          ) : view.layout === 'list' ? (
+            <ResultTable name="公开资源" title="资源名称" fields={[['平台', 94], ['状态', 92], ['更新', 86]]} actions={148}>
+              {items.map((hit) => <ResourceRow key={hit.id} hit={hit} list />)}
+            </ResultTable>
           ) : (
-            <div className={view.layout === 'list' ? 'ed-card resource-list' : 'browse-grid archive-grid layout-' + view.layout}
-              style={gridStyle(view)}>
+            <div className={'browse-grid archive-grid layout-' + view.layout} style={gridStyle(view)}>
               {items.map((hit) => (
                 <ResourceRow key={hit.id} hit={hit} />
               ))}

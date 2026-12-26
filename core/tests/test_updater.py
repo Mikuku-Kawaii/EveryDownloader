@@ -45,14 +45,14 @@ async def open_api(app):
 
 def test_semver_parsing_and_comparison() -> None:
     """验证版本号规范化、预发布比较与新版本判定。"""
-    assert __version__ == "1.1.3"
+    assert __version__ == "1.1.4"
     assert normalize_version_tag(" v1.2.3 ") == "1.2.3"
-    assert parse_version("v1.1.3") > parse_version("1.1.3-rc.1")
-    assert is_newer_version("v1.1.3", "1.1.2") is True
+    assert parse_version("v1.1.4") > parse_version("1.1.4-rc.1")
+    assert is_newer_version("v1.1.4", "1.1.3") is True
     assert is_newer_version("1.2.0", __version__) is True
-    assert is_newer_version("v1.1.3", __version__) is False
-    assert is_newer_version("1.1.2", __version__) is False
-    assert is_newer_version("1.1.3-beta.2", __version__) is False
+    assert is_newer_version("v1.1.4", __version__) is False
+    assert is_newer_version("1.1.3", __version__) is False
+    assert is_newer_version("1.1.4-beta.2", __version__) is False
     assert is_newer_version("invalid-tag", __version__) is False
 
 
