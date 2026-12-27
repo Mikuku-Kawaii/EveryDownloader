@@ -9,7 +9,7 @@ function NavItem({ stage }: { stage: NavStageKey }) {
   const navigate = useAppStore((s) => s.setActiveStage);
   const count = useAppStore((s) => stage === 'transfers' ? s.taskSummary.active_count : 0);
   const { icon: Icon, title } = stages[stage];
-  const shortcut = 'Ctrl+' + (stageOrder.indexOf(stage) + 1);
+  const shortcut = 'Ctrl+' + ((stageOrder.indexOf(stage) + 1) % 10);
   return <button className="nav-item" aria-label={title} aria-current={active ? 'page' : undefined}
     aria-keyshortcuts={shortcut} title={title + '  ' + shortcut} onClick={() => stage === 'settings' ? useAppStore.getState().openSettings() : navigate(stage)}>
     <Icon /><span className="rail-text">{title}</span>
@@ -30,6 +30,7 @@ export function AppSidebar() {
     <nav aria-label="主导航">
       <section><h2>发现与探索</h2>
         <NavItem stage="home" /><NavItem stage="anime" /><NavItem stage="movie" /><NavItem stage="audio" />
+        <NavItem stage="games" />
       </section>
       <section><h2>解析与资源库</h2>
         <NavItem stage="sniffer" /><NavItem stage="converter" /><NavItem stage="archives" />

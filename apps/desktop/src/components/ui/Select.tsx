@@ -14,6 +14,7 @@ export interface SelectProps {
   value: string;
   onChange: (value: string) => void;
   ariaLabel: string;
+  description?: string;
   id?: string;
   size?: 'sm' | 'md';
   disabled?: boolean;
@@ -47,7 +48,7 @@ function placeMenu(button: HTMLElement, menu: HTMLElement, align: 'start' | 'end
 /** 焦点留在触发器，方向键仅移动高亮，确认时才提交受控值。 */
 export function Select({
   options, value, onChange, ariaLabel, id, size = 'md', disabled, placeholder = '请选择',
-  className = '', triggerPrefix, align = 'start', compactLabel,
+  className = '', triggerPrefix, align = 'start', compactLabel, description,
 }: SelectProps) {
   const uid = useId().replace(/:/g, '');
   const listId = 'ed-options-' + uid;
@@ -143,7 +144,7 @@ export function Select({
         type="button" role="combobox" id={id ?? 'ed-trigger-' + uid} ref={trigger}
         className="ed-select-trigger" style={{ anchorName: anchor }} popoverTarget={listId}
         aria-label={ariaLabel} aria-expanded={open} aria-controls={listId} aria-activedescendant={activeId}
-        disabled={unavailable} title={selected?.label ?? placeholder}
+        disabled={unavailable} title={description || selected?.label || placeholder} aria-description={description}
         onKeyDown={handleKey} onBlur={() => setHighlight(null)}
         onClick={(event) => {
           event.preventDefault();

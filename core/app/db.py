@@ -115,6 +115,30 @@ BEGIN
     UPDATE cloud_accounts SET is_default = 0, updated_at = NEW.updated_at
     WHERE platform = NEW.platform AND is_default = 1 AND id != NEW.id;
 END;
+CREATE TABLE IF NOT EXISTS game_library (
+    key TEXT PRIMARY KEY,
+    snapshot TEXT NOT NULL,
+    favorite INTEGER NOT NULL DEFAULT 0,
+    executable TEXT NOT NULL DEFAULT '',
+    fingerprint TEXT NOT NULL DEFAULT '',
+    seconds INTEGER NOT NULL DEFAULT 0,
+    folder TEXT NOT NULL DEFAULT '',
+    note TEXT NOT NULL DEFAULT '',
+    updated INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS game_archives (
+    task_id TEXT PRIMARY KEY,
+    game_key TEXT NOT NULL REFERENCES game_library(key) ON DELETE CASCADE,
+    folder TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    method TEXT NOT NULL,
+    provider TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS game_archives_key_idx ON game_archives(game_key);
+CREATE TABLE IF NOT EXISTS game_secrets (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS cloud_favorites (
     id TEXT PRIMARY KEY,
     title TEXT NOT NULL,
@@ -268,6 +292,8 @@ class Database:
     """管理一个异步连接及任务、设置、订阅、缓存的读写。"""
 
     def __init__(self, path: Path) -> None:
+        from app.core.game_library import GameLibrary
+        self.games = GameLibrary(self)
         self.path = path
         self._connection: aiosqlite.Connection | None = None
         self._rss_lock = asyncio.Lock()
@@ -490,6 +516,7 @@ class Database:
     async def close(self) -> None:
         """关闭 SQLite 连接。"""
         if self._connection is not None:
+            await self.games.close()
             await self._connection.close()
             self._connection = None
 

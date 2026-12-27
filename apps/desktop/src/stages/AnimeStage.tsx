@@ -15,7 +15,7 @@ import { EmptyState } from '@/components/ui/EmptyState';
 import { InlineAlert } from '@/components/ui/InlineAlert';
 import { openContextMenu } from '@/components/ui/ContextMenu';
 import { Select } from '@/components/ui/Select';
-import { Segments } from '@/components/ui/Segments';
+import { StageToolbar } from '@/components/StageToolbar';
 import { useAppStore } from '@/store/useAppStore';
 import type { BangumiCard, BangumiListResponse } from '@/types/api';
 import { copyText } from '@/utils/media';
@@ -186,37 +186,17 @@ export function AnimeStage({ active = true }: { active?: boolean }) {
   }
   return (
     <section className="workbench">
-      <div className="stage-toolbar anime-tools">
-        <Segments variant="tabs" ariaLabel="动画视图模式">
-          <button aria-pressed={mode === 'wall'} onClick={() => setMode('wall')}>
-            番剧放送墙
-          </button>
-          <button aria-pressed={mode === 'seeds'} onClick={() => setMode('seeds')}>
-            聚合种子表
-          </button>
-          <button aria-pressed={mode === 'rss'} onClick={() => setMode('rss')}>
-            RSS 自动追番 ({rssCount})
-          </button>
-        </Segments>
+      <StageToolbar label="动画视图模式" value={mode} onChange={setMode} tabs={[
+        { value: 'wall', label: '番剧放送墙' },
+        { value: 'seeds', label: '聚合种子表' },
+        { value: 'rss', label: 'RSS 自动追番 (' + rssCount + ')' },
+      ]}>
         {mode === 'wall' ? (
           <>
-            <Segments variant="pills" className="days" ariaLabel="放送星期">
-              {Object.entries(days).map(([key, label]) => (
-                <button key={key} aria-pressed={day === key} onClick={() => setDay(key)}>
-                  {label}
-                  {today === key && (
-                    <>
-                      {' '}
-                      · 今日 <i />
-                    </>
-                  )}
-                </button>
-              ))}
-            </Segments>
             <Select
-              size="sm" className="day-select" ariaLabel="放送日" value={day} onChange={setDay}
+              size="sm" ariaLabel="放送日" value={day} onChange={setDay}
               options={Object.entries(days).map(([value, label]) => ({
-                value, label, badge: today === value ? '今日' : undefined,
+                value, label: value === 'all' ? '全部日期' : label, badge: today === value ? '今日' : undefined,
               }))}
             />
             <Select
@@ -242,7 +222,7 @@ export function AnimeStage({ active = true }: { active?: boolean }) {
             <SourcePicker
               sources={sources}
               value={source}
-              subset={anime.facets?.sources || anime.facets?.omitSources ? permittedSources(sources, anime.facets).length : undefined}
+              subset={anime.facets?.sources || anime.facets?.omitSources ? permittedSources(sources, anime.facets) : undefined}
               change={(value) => applyFilters('anime', changeOption(anime, 'source', value))}
               statuses={seeds.data?.provider_status}
             />
@@ -252,7 +232,7 @@ export function AnimeStage({ active = true }: { active?: boolean }) {
         ) : (
           <Refresh onClick={useAppStore.getState().refreshRss} />
         )}
-      </div>
+      </StageToolbar>
       {mode === 'seeds' && <BrowseTools title="聚合种子表" stage="anime" scope={q} data={seeds.data} />}
       {mode === 'wall' && <BrowseTools stage="wall" scope={q}
         title={day === today ? '今日放送' : day === 'all' ? '番剧放送' : days[day as keyof typeof days]}

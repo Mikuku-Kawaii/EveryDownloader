@@ -230,6 +230,28 @@ function FilterPanel({ stage, seasons, items = [], trigger, id, close }: FilterP
   );
 }
 
+/** 弹层和独立筛选对话框使用同一个触发器及条件计数。 */
+export function FilterTrigger({ trigger, count, label = '筛选', open, id, shortcut, onClick }: {
+  trigger?: RefObject<HTMLButtonElement | null>;
+  count: number;
+  label?: string;
+  open: boolean;
+  id?: string;
+  shortcut?: boolean;
+  onClick: () => void;
+}) {
+  const showCount = !shortcut && count > 0;
+  return (
+    <button ref={trigger} type="button"
+      className={'ml-button sm ' + (shortcut ? 'quick-trigger' : 'filter-trigger') + (showCount ? ' has-filter' : '')}
+      aria-label={showCount ? label + '，已应用 ' + count + ' 项' : label}
+      aria-expanded={open} aria-controls={open ? id : undefined} aria-haspopup="dialog" onClick={onClick}>
+      {!shortcut && <SlidersHorizontal />}<span>{label}</span>
+      {showCount && <span className="filter-count">{count}</span>}
+    </button>
+  );
+}
+
 /** 打开时创建草稿，点按外部或按 Escape 均不提交。 */
 export function FilterPopoverButton({ stage, label = '筛选', seasons, items, shortcut }: FilterPopoverButtonProps) {
   const id = useId();
@@ -245,19 +267,14 @@ export function FilterPopoverButton({ stage, label = '筛选', seasons, items, s
 
   return (
     <>
-      <button ref={trigger} type="button" className={'ml-button sm ' + (shortcut ? 'quick-trigger' : 'filter-trigger') + (count && !shortcut ? ' has-filter' : '')}
-        aria-label={count && !shortcut ? label + '，已应用 ' + count + ' 项' : label}
-        aria-expanded={open} aria-controls={open ? id : undefined} aria-haspopup="dialog"
+      <FilterTrigger trigger={trigger} count={count} label={label} open={open} id={id} shortcut={shortcut}
         onClick={() => {
           const existing = trigger.current?.closest('.workbench')?.querySelector('.browse-dock');
           if (existing && !open) {
             existing.querySelector<HTMLButtonElement>(shortcut ? '[data-tab="作品标签"]' : '[data-tab="来源与排序"]')?.click();
             existing.querySelector<HTMLInputElement>('input[type="search"]')?.focus();
           } else setOpen(!open);
-        }}>
-        {!shortcut && <SlidersHorizontal />}<span>{label}</span>
-        {!shortcut && count > 0 && <span className="filter-count">{count}</span>}
-      </button>
+        }} />
       {open && <FilterPanel key={stage} id={id} stage={stage} trigger={trigger} close={close} seasons={seasons} items={items} />}
     </>
   );

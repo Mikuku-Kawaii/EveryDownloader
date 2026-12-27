@@ -1582,6 +1582,11 @@ button.badge:hover {
   z-index: 100;
   pointer-events: none;
 }
+/* 浏览页的可操作通知避开来源、筛选和刷新，弹窗内继续按原位置显示。 */
+body:has(.stage-pane.is-active .browse-toolbar) > .toast-stack {
+  inset: auto 18px 12px auto;
+  max-height: calc(100dvh - var(--topbar) - 140px);
+}
 .toast-stack:is(:popover-open, :not([popover])) { display: grid; gap: 8px; }
 .status-toast {
   display: flex;

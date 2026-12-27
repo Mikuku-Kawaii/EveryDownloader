@@ -1,5 +1,23 @@
 # Every Downloader 前后端接口契约 (`docs/api-contract.md`)
 
+## 游戏资源库
+
+以下接口沿用 X-ED-Token 会话校验。密钥、分享口令、临时地址和解压密码不进入搜索缓存或任务标题。游戏与普通网盘任务共用传输中心，不新增媒体类别。搜索可直接识别 TouchGal 条目地址和煌星次元站帖子地址。仅保留公开编号和固定域名，不将网址转交其他聚合检索服务。
+
+- `GET /api/games` 接受 `q`、`section`（all / updates / hot / new / translated / domestic / free / demo / patches）、`source`、`adult`、`cursor`、`platform`、`sort` 和可选的 `month`（YYYY-MM，用于 new 发售日历），返回 `{items: Game[], next_cursor, notices: string[], links: GameLink[]}`。发现页优先近期发行的游戏，updates 聚合各站公开更新，按作品去重。搜索按名称跨年代查找。目录层的 links 兼容保留为空数组，不返回通用站点入口。
+- `Game` 包含 key、title、original、cover、banner、intro、date、company、tags、platforms、languages、ratings、minutes、adult、free、refs、links、related。banner 为作品横图，缺失时为空。key 是来源和编号，refs 保存跨站作品编号。GameLink 包含 source、label、kind、action（page / direct / resolve）、url、resource_id、platform、language、size、count。count 是原站明确标出的资源数量，未知时为空。page 只指向对应的作品、版本、商店或资料页。direct 用于公开压缩包，resolve 仅在用户点击时取下载方式。资料和商店与下载资源分开展示。
+- `POST /api/games/detail` 请求 `{game: Game, adult: boolean}`，返回 `{game, notices}`。按关联编号合并本体、补丁与相关作品。
+- `POST /api/games/resolve` 请求 `{resource_id, adult}`，返回 `{mirrors: [{id,label,url,passcode,password,hosted}]}`。托管镜像不下发临时地址，加入队列只传资源和镜像编号。响应禁止缓存。
+- `GET /api/games/access` 返回 `{nextmoe:boolean,touchgal:boolean}`，仅表示是否已配置。
+- `PATCH /api/games/access` 请求仅含待修改的同名密钥字符串，空值清除。凭证由本地保险库保存，返回更新后的配置状态。
+- `GET /api/games/library` 返回 `{items: GameRecord[]}`。GameRecord 为 `{game, favorite, executable, seconds, folder, running, has_password, note, archives}`。archives 按任务列出已归档文件夹，每条包含 `{folder, kind, method, provider}`。method 取网盘、直链或授权取链，不含临时下载地址。
+- `POST /api/games/library` 请求 `{game, favorite?, password?}`，空密码表示清除。返回更新后的记录。
+- `POST /api/games/library/{key}/pick` 在本机选择程序，返回记录。
+- `POST /api/games/library/{key}/launch` 只启动先前明确选定且未改动的程序，返回记录。
+- `POST /api/games/library/{key}/password` 仅在用户请求查看时返回 `{password}`。
+- `DELETE /api/games/library/{key}` 仅移除记录及对应密码，返回 `{ok}`。
+- `POST /api/tasks` 仍使用 cloud 与 http_tree，options 可附加 `game_id`、`game_title`、`game_kind`、`game_extract`。payload 使用既有 files 或单个 url、filename，LetMoe 托管资源使用 `{resource_id,mirror_id,adult}`。游戏归档在下载根目录 Games 下按作品与本体、补丁等类别分开，保留任务隔离。检测分卷，按需解压，不自动运行。
+
 > 本文档为 `apps/desktop`（前端）与 `core`（Python FastAPI 后端）的**唯一接口真源**。所有字段均使用 `snake_case`（JSON）。
 
 ## 1. 服务约定与鉴权
@@ -258,7 +276,7 @@
 
 ### 系统与健康
 
-- `GET /api/health` → `{ "status": "ok", "version": "1.1.4", "uptime_sec": 12.3, "free_disk_bytes": 448824082432, "free_disk_text": "418 GB" }`
+- `GET /api/health` → `{ "status": "ok", "version": "1.1.6", "uptime_sec": 12.3, "free_disk_bytes": 448824082432, "free_disk_text": "418 GB" }`
 - `POST /api/system/shutdown` → `{ "ok": true }`
 - `GET /api/system/clipboard` 返回 `{ "text": "…" }`。读取 Windows 剪贴板的 Unicode 纯文本，最多 8192 个字符。剪贴板为空、暂时无法读取或运行在其他平台时返回 `{ "text": "" }`。
 - `GET /api/system/update/check`：检查 GitHub Releases（`Mikuku-Kawaii/EveryDownloader`）最新正式版本。可选查询参数 `refresh`（布尔值，默认 `false`，`true` 忽略 10 分钟内存缓存）。响应字段：`ok`、`status`（`up_to_date|available|error`）、`current_version`、`latest_version`、`update_available`、`repo`、`release_name`、`release_notes`、`published_at`、`release_url`、`asset_name`、`asset_size`、`download_url`、`sha256`、`downloaded_path`、`checked_at`、`message`。网络错误或限流时返回 `ok=false`、`status="error"` 与中文提示，不抛出 HTTP 500。

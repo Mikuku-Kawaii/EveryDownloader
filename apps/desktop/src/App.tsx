@@ -17,6 +17,7 @@ const views = {
   anime: lazy(() => import('@/stages/AnimeStage').then((m) => ({ default: m.AnimeStage }))),
   movie: lazy(() => import('@/stages/MovieStage').then((m) => ({ default: m.MovieStage }))),
   audio: lazy(() => import('@/stages/AudioStage').then((m) => ({ default: m.AudioStage }))),
+  games: lazy(() => import('@/stages/GameStage').then((m) => ({ default: m.GameStage }))),
   sniffer: lazy(() => import('@/stages/LinkSnifferStage').then((m) => ({ default: m.LinkSnifferStage }))),
   converter: lazy(() => import('@/stages/ConverterStage').then((m) => ({ default: m.ConverterStage }))),
   archives: lazy(() => import('@/stages/PublicArchivesStage').then((m) => ({ default: m.PublicArchivesStage }))),

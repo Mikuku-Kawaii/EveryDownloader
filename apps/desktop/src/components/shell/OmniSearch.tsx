@@ -12,17 +12,19 @@ const placeholders: Record<SearchableStage, string> = {
   asmr: '搜索音声、创作者，或粘贴作品链接、RJ 号',
   podcasts: '搜索播客、有声书，或粘贴链接',
   archives: '搜索公开资源，或粘贴网盘分享文案',
+  games: '搜索游戏名、别名，或粘贴作品页链接',
 };
 
 const scopeNames: Record<SearchableStage, string> = {
   home: '全站', anime: '动画', movie: '影视', audio: '音乐', asmr: '音声', podcasts: '播客', archives: '公开库',
+  games: '游戏',
 };
 
 export function OmniSearch() {
   const active = useAppStore((s) => s.activeStage);
   const branch = useAppStore((s) => s.audioBranch);
   const scope: SearchableStage = active === 'audio' && branch !== 'albums' ? branch
-    : active === 'anime' || active === 'audio' || active === 'movie' || active === 'archives' ? active : 'home';
+    : active === 'anime' || active === 'audio' || active === 'movie' || active === 'archives' || active === 'games' ? active : 'home';
   const scratchMode = active === 'transfers' || active === 'settings' || active === 'sniffer' || active === 'converter';
   const [scratch, setScratch] = useState('');
   const stageValue = useAppStore((s) => s.stageInputs[scope]);
@@ -31,7 +33,8 @@ export function OmniSearch() {
     s.stageFilters.asmr.source === 'japanese_asmr' && s.stageFilters.asmr.lrcOnly === '全部作品',
   );
   // 在指定来源内检索 RJ 号，避免误开 asmr.one 文件树。
-  const isLink = looksLikeLink(value) && !(scope === 'asmr' && japaneseCatalog && /^RJ\d+$/i.test(value.trim()));
+  const gamePage = scope === 'games' && /^(?:https?:\/\/)?(?:www\.)?(?:touchgal\.pro|galgames\.vip)\//i.test(value.trim());
+  const isLink = !gamePage && looksLikeLink(value) && !(scope === 'asmr' && japaneseCatalog && /^RJ\d+$/i.test(value.trim()));
   const input = useRef<HTMLInputElement>(null);
   const setStageInput = useAppStore((s) => s.setStageInput);
   const submit = useAppStore((s) => s.submitStageSearch);
@@ -84,9 +87,9 @@ export function OmniSearch() {
     }
   };
   const search = (global = false) => {
-    const target = global ? 'home' : scope;
+    const target = global && !gamePage ? 'home' : scope;
     finishSubmit();
-    submit(target, value);
+    submit(target, gamePage ? value.trim().split(/[?#]/)[0] : value);
     if (target === 'home') navigate('home');
   };
 

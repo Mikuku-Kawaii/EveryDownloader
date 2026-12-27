@@ -16,6 +16,7 @@ import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { InspectorPanel } from '@/components/ui/InspectorPanel';
 import { openContextMenu } from '@/components/ui/ContextMenu';
+import { StageToolbar } from '@/components/StageToolbar';
 import { Segments } from '@/components/ui/Segments';
 import { useAppStore } from '@/store/useAppStore';
 import type { CloudFavorite, CloudHistoryEntry, CloudResourceHit } from '@/types/api';
@@ -275,18 +276,9 @@ export function PublicArchivesStage({ active = true }: { active?: boolean }) {
   else if (reverse) items.reverse();
   return (
     <section className="workbench">
-      <div className="stage-toolbar archive-tools">
-        <Segments variant="tabs" ariaLabel="公开库分类">
-          {['', ...groups.map((g) => g.label)].map((value) => (
-            <button
-              key={value}
-              aria-pressed={value === group}
-              onClick={() => setFilter('cloud', { ...filters, group: value, platform: 'all' })}
-            >
-              {value || '全部'}
-            </button>
-          ))}
-        </Segments>
+      <StageToolbar label="公开库分类" value={group}
+        tabs={['', ...groups.map(g => g.label)].map(value => ({ value, label: value || '全部' }))}
+        onChange={value => setFilter('cloud', { ...filters, group: value, platform: 'all' })}>
         <SourcePicker
           sources={sources}
           names={platformNames}
@@ -296,7 +288,7 @@ export function PublicArchivesStage({ active = true }: { active?: boolean }) {
         />
         <FilterPopoverButton stage="cloud" />
         <Refresh onClick={query.refresh} busy={query.loading} />
-      </div>
+      </StageToolbar>
       <BrowseTools title="公开资源库" stage="cloud" scope={q} summary={items.length + ' 条'}>
         <button className="ml-button sm ghost" onClick={() => { setShow(true); setDrawer(true); }}>
           <History />

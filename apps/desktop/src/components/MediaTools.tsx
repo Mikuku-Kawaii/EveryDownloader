@@ -14,6 +14,12 @@ export function Refresh({ busy, onClick }: { busy?: boolean; onClick: () => void
   );
 }
 
+const statusNames: Record<ProviderHealth['status'], string> = {
+  healthy: '可用', degraded: '部分可用', proxy_required: '需要代理', auth_required: '需要登录',
+  blocked: '访问受限', offline: '离线', circuit_open: '暂时停用',
+};
+
+/** 聚合和多选保持中性。单选时把检测状态合并进选择器，不重复显示来源名称。 */
 export function SourcePicker({
   sources,
   value,
@@ -22,52 +28,35 @@ export function SourcePicker({
   all = '全部来源',
   subset,
   names = SOURCE_NAMES,
+  ariaLabel = '筛选来源',
+  showStatus = true,
 }: {
   sources: string[];
   value: string;
   change: (value: string) => void;
   statuses?: Record<string, ProviderHealth>;
   all?: string;
-  subset?: number;
+  subset?: string[];
+  ariaLabel?: string;
+  showStatus?: boolean;
   names?: Record<string, string>;
 }) {
-  const snapshot = useAppStore((s) => s.providerHealthSnapshot);
+  const selected = subset == null ? value : subset.length === 1 ? subset[0] : '';
+  const single = showStatus && sources.includes(selected) && selected !== 'all';
+  const snapshot = useAppStore((s) => single
+    ? s.providerHealthSnapshot?.providers.find(p => p.id === selected) : undefined);
+  const health = single ? statuses?.[selected] ?? snapshot : undefined;
+  const tone = health?.status || (health && (health.ok ? 'healthy' : 'offline'));
   const keys = value === 'all' || sources.includes(value) ? sources : [value, ...sources];
-  const options = keys.map((key) => {
-    const status = statuses?.[key] ?? snapshot?.providers.find((p) => p.id === key);
-    return {
-      value: key,
-      label: names[key] || key,
-      tone: status?.status || (status && (status.ok ? 'healthy' : 'offline')),
-      badge: statuses?.[key]?.count?.toString(),
-      message: status?.message,
-    };
-  });
-  const selected = options.find((option) => option.value === value);
-  const shortcuts = selected ? [selected, ...options.filter((option) => option !== selected)] : options;
-  return (
-    <div className="source-picker">
-      <div className="source-rail">
-        {shortcuts.slice(0, 5).map(({ value: key, tone, message, label }) => (
-          <button
-            key={key}
-            className="source-chip"
-            data-status={tone}
-            aria-pressed={key === value}
-            title={message || label}
-            onClick={() => change(value === key ? 'all' : key)}
-          >
-            <span>{label}</span>
-          </button>
-        ))}
-      </div>
-      <Select
-        size="sm" ariaLabel="筛选来源" value={subset == null ? value : ''} onChange={change} align="end"
-        placeholder={subset == null ? all : '已选 ' + subset + ' 个来源'}
-        options={[{ value: 'all', label: all, badge: String(sources.length) }, ...options]}
-      />
-    </div>
-  );
+  const options = keys.map(key => ({
+    value: key, label: names[key] || key, badge: statuses?.[key]?.count?.toString(),
+    tone: key === selected ? tone : undefined,
+  }));
+  return <Select className="toolbar-source" size="sm" compactLabel align="end"
+    ariaLabel={ariaLabel} value={selected} onChange={change}
+    description={health ? [names[selected] || selected, health.message || statusNames[health.status]].join(' · ') : undefined}
+    placeholder={subset ? '已选 ' + subset.length + ' 个来源' : all}
+    options={[{ value: 'all', label: all, badge: String(sources.length) }, ...options]} />;
 }
 
 export function QueryNotice({ query, empty }: { query: ReturnType<typeof useMediaSearch>; empty: boolean }) {

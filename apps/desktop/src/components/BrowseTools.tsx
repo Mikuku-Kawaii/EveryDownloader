@@ -48,7 +48,7 @@ function SizeRange({ label, value, min, max, step = 1, disabled, onChange }: {
     onChange={(event) => onChange(event.currentTarget.valueAsNumber)} />;
 }
 
-function CoverSize({ value, change }: { value: number; change: (n: number) => void }) {
+export function CoverSize({ value, change }: { value: number; change: (n: number) => void }) {
   const min = 115;
   const max = 320;
   return <div className="cover-size" role="group" aria-label="调整封面大小">

@@ -27,6 +27,7 @@ from app.api.convert_routes import convert_router
 from app.api.music_routes import music_router
 from app.api.cache_routes import cache_router
 from app.api.cloud_routes import cloud_router
+from app.api.game_routes import game_router
 from app.api.router import ApiError, ApiServices, RssSync, router
 from app.api.system_routes import system_router
 from app.config import Settings
@@ -278,6 +279,7 @@ def create_app(
     app.include_router(music_router)
     app.include_router(cache_router)
     app.include_router(cloud_router)
+    app.include_router(game_router)
     app.include_router(system_router)
     return app
 

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Bookmark, ChevronRight, Copy, Download, File, Folder, FolderOpen } from 'lucide-react';
 import { api } from '@/api/client';
 import { useAppStore } from '@/store/useAppStore';
-import type { CloudFileEntry, CloudParseResponse, ExtractedCloudLink } from '@/types/api';
+import type { CloudFileEntry, CloudParseResponse, CreateTaskRequest, ExtractedCloudLink } from '@/types/api';
 import { buildCloudTask } from '@/utils/cloudDownload';
 import { filterText } from '@/utils/filterText';
 import { ListFilters } from './FilterSummary';
@@ -33,12 +33,14 @@ export function CloudDirectory({
   text,
   links,
   active,
+  prepareGame,
 }: {
   text: string;
   links: ExtractedCloudLink[];
   active: boolean;
+  prepareGame?: (task: CreateTaskRequest, siblings: string[]) => Promise<CreateTaskRequest>;
 }) {
-  const pending = useAppStore((s) => s.pendingCloudShare);
+  const pending = useAppStore((s) => prepareGame ? null : s.pendingCloudShare);
   const { setPendingCloudShare, openSettings, showToast, enqueueTask } = useAppStore.getState();
   const accounts = useViewQuery('directory:accounts', readAccounts, { enabled: active });
   const [account, setAccount] = useState('');
@@ -150,7 +152,9 @@ export function CloudDirectory({
       if (controller.signal.aborted) return;
       preparation.current = null;
       setProgress({ text: '正在加入队列' });
-      const task = await enqueueTask(request);
+      const ready = prepareGame ? await prepareGame(request, folder.items.filter(i => !i.is_dir).map(i => i.name)) : request;
+      if (controller.signal.aborted) return;
+      const task = await enqueueTask(ready);
       if (task && ticket === seq.current) toggle(items, false);
     } catch (e) {
       if (!controller.signal.aborted) showToast(e instanceof Error ? e.message : '无法解析文件直链', 'error');

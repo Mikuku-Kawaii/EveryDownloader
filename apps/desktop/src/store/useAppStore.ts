@@ -102,7 +102,7 @@ export interface ToastState {
 }
 
 export type SettingsSectionKey = 'general' | 'network' | 'engines' | 'integrations' | 'cloud';
-export type SearchableStage = 'home' | 'anime' | 'movie' | 'audio' | 'asmr' | 'podcasts' | 'archives';
+export type SearchableStage = 'home' | 'anime' | 'movie' | 'audio' | 'asmr' | 'podcasts' | 'archives' | 'games';
 export type AudioBranch = 'albums' | 'asmr' | 'podcasts';
 
 interface AppState {
@@ -364,9 +364,9 @@ export const useAppStore = create<AppState>((set, get) => ({
   audioBranch: 'albums',
   animeMode: 'wall',
 
-  stageInputs: { home: '', anime: '', movie: '', audio: '', asmr: '', podcasts: '', archives: '' },
-  stageSubmittedQueries: { home: '', anime: '', movie: '', audio: '', asmr: '', podcasts: '', archives: '' },
-  stageSearchNonces: { home: 0, anime: 0, movie: 0, audio: 0, asmr: 0, podcasts: 0, archives: 0 },
+  stageInputs: { home: '', anime: '', movie: '', audio: '', asmr: '', podcasts: '', archives: '', games: '' },
+  stageSubmittedQueries: { home: '', anime: '', movie: '', audio: '', asmr: '', podcasts: '', archives: '', games: '' },
+  stageSearchNonces: { home: 0, anime: 0, movie: 0, audio: 0, asmr: 0, podcasts: 0, archives: 0, games: 0 },
   sniffResult: null,
   pendingStreamUrl: null,
   pendingCloudShare: null,
@@ -391,7 +391,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   rssList: [],
 
   settings: DEFAULT_SETTINGS,
-  appVersion: '1.1.4',
+  appVersion: '1.1.6',
   updateInfo: null,
   updateDownload: null,
   updateDialogOpen: false,
@@ -807,7 +807,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       applyAccentPreference(settings.accent);
       set({
         backendOnline: true,
-        appVersion: health.version || '1.1.4',
+        appVersion: health.version || '1.1.6',
         settings,
         themePref: settings.theme,
         resolvedTheme: resolved,

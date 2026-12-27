@@ -230,7 +230,8 @@ it('音声聚合等待慢源时只显示骨架，缺少 yt-dlp 时仍允许手�
     throw new Error('暂时不可用');
   });
   render(<AudioStage />);
-  await screen.findByText('网易云 · 未登录');
+  expect(screen.queryByText(/网易云 ·|Soulseek (未)?就绪/)).not.toBeInTheDocument();
+  expect(api.musicAccount).not.toHaveBeenCalled();
   await waitFor(() => expect(useAppStore.getState().sourceReports.asmr_one?.ok).toBe(false));
   expect(search.mock.calls.map(([params]) => params.provider)).toEqual([
     'asmr_one', 'ximalaya_asmr', 'firstory_asmr', 'asmr_jp', 'asmr_en', 'youtube_channels',

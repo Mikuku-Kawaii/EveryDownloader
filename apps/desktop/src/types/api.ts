@@ -3,7 +3,7 @@
  * 严格与 docs/api-contract.md 保持 1:1 契约一致
  */
 
-export type NavStageKey = 'home' | 'anime' | 'movie' | 'audio' | 'sniffer' | 'converter' | 'archives' | 'transfers' | 'settings';
+export type NavStageKey = 'home' | 'anime' | 'movie' | 'audio' | 'games' | 'sniffer' | 'converter' | 'archives' | 'transfers' | 'settings';
 export type MediaCategory = 'anime' | 'movie' | 'audio' | 'streaming' | 'cloud' | 'convert';
 export type AudioSubtype = 'album' | 'ost' | 'single' | 'asmr';
 export type EngineType = 'aria2' | 'qbit' | 'http_tree' | 'ytdlp' | 'bbdown' | 'slskd' | 'ffmpeg';

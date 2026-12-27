@@ -1,4 +1,5 @@
 import { clearAllViewCache, deleteViewCache, loadView } from '@/utils/viewCache';
+import type { Game, GameAccess, GameMirror, GamePage, GameRecord, GameSave } from '@/types/games';
 import type {
   AppSettings,
   AppUpdateCheckResponse,
@@ -241,6 +242,27 @@ function query(params: Record<string, string | number | boolean | string[] | und
 }
 
 export const api = {
+  games: (params: Record<string, string | boolean>, signal?: AbortSignal) =>
+    request<GamePage>('/api/games' + query(params), { signal }),
+  gameDetail: (game: Game, adult: boolean, signal?: AbortSignal) =>
+    request<{ game: Game; notices: string[] }>('/api/games/detail', {
+      method: 'POST', body: JSON.stringify({ game, adult }), signal,
+    }),
+  gameMirrors: (resource_id: string, adult: boolean) =>
+    request<{ mirrors: GameMirror[] }>('/api/games/resolve', {
+      method: 'POST', body: JSON.stringify({ resource_id, adult }), cache: 'no-store',
+    }),
+  gameAccess: () => request<GameAccess>('/api/games/access', { cache: 'no-store' }),
+  saveGameAccess: (body: Partial<Record<keyof GameAccess, string>>) =>
+    request<GameAccess>('/api/games/access', { method: 'PATCH', body: JSON.stringify(body) }),
+  gameLibrary: () => request<{ items: GameRecord[] }>('/api/games/library'),
+  saveGame: (body: GameSave) => request<GameRecord>('/api/games/library', { method: 'POST', body: JSON.stringify(body) }),
+  gameAction: (key: string, action: 'pick' | 'launch') =>
+    request<GameRecord>('/api/games/library/' + encodeURIComponent(key) + '/' + action, { method: 'POST' }),
+  gamePassword: (key: string) => request<{ password: string }>(
+    '/api/games/library/' + encodeURIComponent(key) + '/password', { method: 'POST', cache: 'no-store' }),
+  forgetGame: (key: string) =>
+    request<{ ok: boolean }>('/api/games/library/' + encodeURIComponent(key), { method: 'DELETE' }),
   shutdown: () => request<{ ok: boolean }>('/api/system/shutdown', { method: 'POST' }),
   providersHealth: () => request<ProvidersHealthResponse>('/api/providers/health'),
   probeProvider: (providerId: string) =>

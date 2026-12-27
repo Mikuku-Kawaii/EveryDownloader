@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import re
 from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -44,7 +45,7 @@ _ENGINE_ROLES = {
     EngineType.SLSKD: "Soulseek 音频下载",
     EngineType.FFMPEG: "媒体转码与封装",
 }
-_MEDIA_SUFFIXES = {".mp3", ".m4a", ".flac", ".wav", ".mp4", ".mkv", ".zip", ".ass", ".srt", ".lrc"}
+_MEDIA_SUFFIXES = {".mp3", ".m4a", ".flac", ".wav", ".mp4", ".mkv", ".zip", ".7z", ".rar", ".ass", ".srt", ".lrc"}
 
 
 @dataclass(slots=True)
@@ -118,6 +119,7 @@ def validate_download_response(response: httpx.Response, target: Path, url: str)
     # 416 响应的 HTML 正文可以是正常的范围错误页，续传逻辑会另行校验。
     if challenge or (content_type == "text/html" and response.status_code != 416 and (
         target.suffix.lower() in _MEDIA_SUFFIXES or Path(unquote(urlsplit(url).path)).suffix.lower() in _MEDIA_SUFFIXES
+        or re.fullmatch(r"\.(?:[zr]\d{2,4}|\d{3,5})", target.suffix, re.I)
     )):
         raise EngineError("下载源返回了网页或人机验证，请检查 Cookie、代理设置或更换下载源")
     if response.status_code in (202, 204, 205):

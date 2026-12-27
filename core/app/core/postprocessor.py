@@ -127,6 +127,23 @@ class PostProcessorPipeline:
                 task, source, options, settings, reserve_paths=reserved,
             )
             await self._record_archived(task.id, created, referenced)
+            if task.category == "cloud" and options.get("game_id") and self.db is not None:
+                from app.core.game_archive import process_archives
+                from app.core.games import GameArchive
+                key = options["game_id"]
+                extract = options.get("game_extract") is True
+                password = await self.db.games.secret(key) if extract else ""
+                if extract and on_progress:
+                    await on_progress(ProgressUpdate(detail_text="正在检查并解压游戏文件"))
+                expanded, note = await _file_io(process_archives, result, extract, password)
+                if expanded:
+                    await self._record_archived(task.id, expanded)
+                parts = result.relative_to(root.resolve()).parts
+                folder = root.resolve().joinpath(*parts[:2])
+                method = "授权取链" if task.provider == "letmoe" else "直链" if task.provider in ("games", "key") else "网盘"
+                archive = GameArchive(folder=str(folder.joinpath(*parts[2:4])), kind=parts[2],
+                                      provider=task.engine_badge or task.provider, method=method)
+                await self.db.games.archived(key, folder, note, task.id, archive)
             return result
         finally:
             self.organizer.release_inflight_refs(reserved)

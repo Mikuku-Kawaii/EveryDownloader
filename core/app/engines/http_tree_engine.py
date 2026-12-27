@@ -436,6 +436,15 @@ class HttpTreeEngine(BasicHttpTreeEngine):
             """执行本次文件树传输并在退出时回收全部下载协程。"""
             try:
                 resolved = payload
+                if task.provider == "letmoe" and "resource_id" in payload:
+                    from app.providers.game_sources import ERRORS, hosted_file
+                    if self.db is None:
+                        raise EngineError("请先配置 NextMoe 密钥")
+                    async with build_http_client(settings) as resolver:
+                        try:
+                            resolved = await hosted_file(resolver, self.db.games, payload)
+                        except ERRORS as exc:
+                            raise EngineError("无法读取 LetMoe 托管文件，请检查密钥和资源权限") from exc
                 if task.provider in ("netease", "qqmusic") and "music_id" in payload:
                     async with build_http_client(settings) as resolver:
                         account_session = (

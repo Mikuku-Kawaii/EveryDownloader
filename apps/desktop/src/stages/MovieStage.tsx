@@ -11,7 +11,7 @@ import { InspectorPanel } from '@/components/ui/InspectorPanel';
 import { BrowseTools, useBrowse } from '@/components/BrowseTools';
 import { MediaResults } from '@/components/MediaResults';
 import { permittedSources } from '@/utils/resourceOrder';
-import { Segments } from '@/components/ui/Segments';
+import { StageToolbar } from '@/components/StageToolbar';
 import { InlineAlert } from '@/components/ui/InlineAlert';
 import { QueryNotice, Refresh, SourcePicker } from '@/components/MediaTools';
 import { minimumSeeders, MOVIE_SOURCES, SOURCE_NAMES, useMediaSearch } from '@/utils/useMediaSearch';
@@ -186,28 +186,19 @@ export function MovieStage({ active = true }: { active?: boolean }) {
     .find((i) => i.provider + ':' + i.id === selected);
   return (
     <section className="workbench">
-      <div className="stage-toolbar">
-        <Segments variant="tabs" ariaLabel="影视画质筛选">
-          {QUALITY_PILLS.map((name) => (
-            <button
-              key={name}
-              aria-pressed={quality === name}
-              onClick={() => applyFilters('movie', changeOption(filters, 'quality', name))}
-            >
-              {name}
-            </button>
-          ))}
-        </Segments>
+      <StageToolbar label="影视画质筛选" value={quality}
+        tabs={QUALITY_PILLS.map(value => ({ value, label: value }))}
+        onChange={name => applyFilters('movie', changeOption(filters, 'quality', name))}>
         <SourcePicker
           sources={MOVIE_SOURCES}
           value={source}
-          subset={filters.facets?.sources || filters.facets?.omitSources ? permittedSources(sources, filters.facets).length : undefined}
+          subset={filters.facets?.sources || filters.facets?.omitSources ? permittedSources(sources, filters.facets) : undefined}
           statuses={query.data?.provider_status}
           change={(source) => applyFilters('movie', changeOption(filters, 'source', source))}
         />
         <FilterPopoverButton stage="movie" items={query.data?.candidates} />
         <Refresh onClick={query.refresh} busy={query.loading} />
-      </div>
+      </StageToolbar>
       <BrowseTools stage="movie" title="影视资源" data={query.data} scope={q} />
       <FilterSummary stage="movie" />
       <div className="split-view">

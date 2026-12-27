@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { Check, Settings2 } from 'lucide-react';
 import { api, type MusicAccount } from '@/api/client';
 import { AsmrTreeDrawer } from '@/components/AsmrTreeDrawer';
 import { BrowseTools, useBrowse } from '@/components/BrowseTools';
@@ -12,7 +13,7 @@ import { Refresh, SourcePicker, QueryNotice } from '@/components/MediaTools';
 import { SearchPages } from '@/components/SearchPages';
 import { GridSkeleton } from '@/components/Skeleton';
 import { InlineAlert } from '@/components/ui/InlineAlert';
-import { Segments } from '@/components/ui/Segments';
+import { StageToolbar } from '@/components/StageToolbar';
 import { useAppStore, type AudioBranch } from '@/store/useAppStore';
 import { downloadMedia } from '@/utils/media';
 import { ASMR_SOURCES, BROWSE_ONLY_MUSIC_SOURCES, MUSIC_SOURCES, useMediaSearch } from '@/utils/useMediaSearch';
@@ -49,8 +50,13 @@ export function AudioStage({ active = true }: { active?: boolean }) {
   const [failed, setFailed] = useState(false);
   const [refresh, reload] = useState(0);
   const [picked, setPicked] = useState('');
+  const { facets } = compare.filters;
+  const subset = facets?.sources || facets?.omitSources ? permittedSources(sources[branch], facets) : undefined;
+  const singleMusicSource = branch !== 'albums' ? '' :
+    subset == null ? audio.source : subset.length === 1 ? subset[0] : '';
+  const netease = singleMusicSource === 'netease';
   useEffect(() => {
-    if (!enabled) return;
+    if (!enabled || !netease) return;
     let gone = false;
     void api
       .musicAccount()
@@ -66,7 +72,7 @@ export function AudioStage({ active = true }: { active?: boolean }) {
     return () => {
       gone = true;
     };
-  }, [enabled, refresh]);
+  }, [enabled, netease, refresh]);
   const music = branch === 'albums';
   const spoken = branch === 'podcasts' ? podcasts : asmr;
   const japaneseLink = branch === 'asmr' && /^https:\/\/japaneseasmr\.com\/\d+\/$/.test(q);
@@ -112,54 +118,19 @@ export function AudioStage({ active = true }: { active?: boolean }) {
   const loadingEmpty = query.loading && !items.length;
   return (
     <section className="workbench">
-      <div className="stage-toolbar audio-tools">
-        <Segments variant="tabs" ariaLabel="音频分类">
-          {(Object.keys(titles) as AudioBranch[]).map((name) => (
-            <button
-              aria-pressed={branch === name}
-              key={name}
-              onClick={() => setAudioBranch(name)}
-            >
-              {titles[name]}
-            </button>
-          ))}
-        </Segments>
+      <StageToolbar label="音频分类" value={branch} onChange={setAudioBranch}
+        tabs={(Object.keys(titles) as AudioBranch[]).map(value => ({ value, label: titles[value] }))}>
         <SourcePicker
           value={indexed ? 'asmr_one' : provider}
+          showStatus={!indexed || provider === 'asmr_one'}
           change={(name) => {
             if (branch === 'asmr') applyFilters('asmr', selectAsmrSource(asmr, name));
             else applyFilters(key, changeOption(compare.filters, 'source', name));
           }}
           sources={sources[branch]}
-          subset={compare.filters.facets?.sources || compare.filters.facets?.omitSources
-            ? permittedSources(sources[branch], compare.filters.facets).length : undefined}
+          subset={subset}
           statuses={query.data?.provider_status}
         />
-        <button className={'badge dot ' + (connected ? 'success' : '')} onClick={() => openSettings('cloud')}>
-          网易云 · {accountStatus}
-        </button>
-        {music && (
-          <button
-            className={'badge dot ' + (directOnly ? 'success' : '')}
-            aria-pressed={directOnly}
-            title={
-              directOnly
-                ? '当前仅显示可直接下载的音频结果，点击可包含仅外链曲库'
-                : '当前包含仅外链试听/官网结果，点击切换为仅看可下载'
-            }
-            onClick={() =>
-              setStageFilter('audio', {
-                ...audio,
-                downloadableOnly: directOnly ? '包含仅外链曲库' : '仅看可下载',
-              })
-            }
-          >
-            仅看可下载
-          </button>
-        )}
-        <button className={'badge dot soul ' + (ready ? 'success' : '')} onClick={() => openSettings('engines')}>
-          Soulseek {ready ? '就绪' : '未就绪'}
-        </button>
         <FilterPopoverButton stage={key} items={query.data?.candidates} />
         <Refresh
           busy={query.loading}
@@ -168,8 +139,24 @@ export function AudioStage({ active = true }: { active?: boolean }) {
             reload(refresh + 1);
           }}
         />
-      </div>
-      <BrowseTools key={key} stage={key} scope={q} title={titles[branch]} data={query.data} />
+      </StageToolbar>
+      <BrowseTools key={key} stage={key} scope={q} title={titles[branch]} data={query.data}>
+        {music && !browseOnlySource && (
+          <button className="ml-button sm ghost download-quick" aria-pressed={directOnly}
+            title={directOnly ? '点击包含仅外链曲库' : '点击仅显示可直接下载的结果'}
+            onClick={() => setStageFilter('audio', {
+              ...audio, downloadableOnly: directOnly ? '包含仅外链曲库' : '仅看可下载',
+            })}>
+            {directOnly && <Check />}仅看可下载
+          </button>
+        )}
+        {netease && <button className="ml-button sm ghost" onClick={() => openSettings('cloud')}>
+          <Settings2 />网易云 · {accountStatus}
+        </button>}
+        {singleMusicSource === 'slskd' && <button className="ml-button sm ghost" onClick={() => openSettings('engines')}>
+          <Settings2 />Soulseek {ready ? '就绪' : '未就绪'}
+        </button>}
+      </BrowseTools>
       <FilterSummary stage={key} />
       <div className="split-view">
         <div className="work-body stack view-swap-enter" key={branch}>
@@ -186,7 +173,7 @@ export function AudioStage({ active = true }: { active?: boolean }) {
               下载 Japanese ASMR 音频需要安装 yt-dlp 和 FFmpeg。
             </InlineAlert>
           )}
-          {failed && !loadingEmpty && (
+          {netease && failed && !loadingEmpty && (
             <InlineAlert level="warn" actions={[{ label: '重试', onClick: () => reload(refresh + 1) }]}>
               暂时无法读取音乐账号
             </InlineAlert>

@@ -1,4 +1,4 @@
-import { ArrowRightLeft, Clapperboard, Film, House, Library, Link2, Music, Settings, Tv, type LucideIcon } from 'lucide-react';
+import { ArrowRightLeft, Clapperboard, Film, Gamepad2, House, Library, Link2, Music, Settings, Tv, type LucideIcon } from 'lucide-react';
 import type { NavStageKey } from '@/types/api';
 
 export const stages = {
@@ -11,6 +11,7 @@ export const stages = {
   archives: { title: '公开资源库', icon: Library },
   transfers: { title: '传输中心', icon: ArrowRightLeft },
   settings: { title: '系统设置', icon: Settings },
+  games: { title: '游戏资源库', icon: Gamepad2 },
 } satisfies Record<NavStageKey, { title: string; icon: LucideIcon }>;
 
 export const stageOrder = Object.keys(stages) as NavStageKey[];

@@ -161,6 +161,14 @@ class MediaOrganizer:
         elif task.category == "cloud":
             # 两份分享可能包含同名文件，以任务编号隔开各自的归档。
             parts = ["Cloud", task.provider, f"{task.title[:100]}-{task.id}"]
+            if options.get("game_id"):
+                from app.core.games import GAME_KEY
+                key = str(options["game_id"])
+                if not re.fullmatch(GAME_KEY, key):
+                    raise ValueError("游戏编号无效")
+                title = str(options.get("game_title") or task.title)[:48]
+                kind = str(options.get("game_kind") or "本体")[:16]
+                parts = ["Games", f"{title} [{key}]", kind, task.id]
             # 文件树只有一个文件时，引擎返回文件本身，需补回它在任务目录下的父级路径。
             if task.engine == "http_tree" and source.is_file():
                 staging = task_directory(task, settings)

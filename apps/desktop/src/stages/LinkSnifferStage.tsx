@@ -10,6 +10,7 @@ import { filterText } from '@/utils/filterText';
 import { SearchPages } from '@/components/SearchPages';
 import { RowsSkeleton } from '@/components/Skeleton';
 import { Select } from '@/components/ui/Select';
+import { StageToolbar } from '@/components/StageToolbar';
 import { Segments } from '@/components/ui/Segments';
 import { InlineAlert } from '@/components/ui/InlineAlert';
 import { EmptyState } from '@/components/ui/EmptyState';
@@ -382,16 +383,10 @@ export function LinkSnifferStage({ active = true }: { active?: boolean }) {
   const hasCloud = links.length > 0 || local?.kind === 'cloud';
   return (
     <section className="workbench">
-      <div className="stage-toolbar">
-        <Segments variant="tabs" ariaLabel="解析模式">
-          {(Object.keys(modes) as Array<keyof typeof modes>).map((name) => (
-            <button key={name} aria-pressed={name === mode} onClick={() => setMode(name)}>
-              {modes[name]}
-            </button>
-          ))}
-        </Segments>
-        <small className="push">支持分享文案、多行链接与裸 BV 号</small>
-      </div>
+      <StageToolbar label="解析模式" value={mode} onChange={setMode}
+        tabs={(Object.keys(modes) as (keyof typeof modes)[]).map(value => ({ value, label: modes[value] }))}>
+        <small className="toolbar-hint">支持分享文案、多行链接与裸 BV 号</small>
+      </StageToolbar>
       <div className="work-body stack">
         {mode === 'discover' ? (
           <Discover active={active} parse={parse} />
